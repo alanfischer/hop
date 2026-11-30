@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <vector>
 #include <hop/hop.h>
 
@@ -87,7 +88,15 @@ template <typename T> class manager_floor : public hop::manager<T> {
 public:
 	int find_solids_in_aa_box(const aa_box<T> &, solid<T> *[], int, int) override { return -1; }
 	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query &, T margin) override {
+	int trace_solid(collision<T> out[], int max_out, solid<T> * s, const segment<T> & seg, const trace_query &,
+	                T margin) override {
+		if (max_out < 1)
+			return 0;
+		out[0].reset();
+		trace_one(out[0], s, seg, margin);
+		return out[0].time < tr::one() || out[0].depth > T {} ? 1 : 0;
+	}
+	void trace_one(collision<T> & result, solid<T> * s, const segment<T> & seg, T margin) {
 		// Floor plane at z=0, inflated upward by the speculative margin so a body
 		// resting within the margin registers as an overlap. Mirrors the recipe in
 		// test_collision's traceable floor, but reports through the manager path.
@@ -2606,9 +2615,11 @@ template <typename T> class manager_room : public hop::manager<T> {
 public:
 	T half;
 	explicit manager_room(T h) : half(h) {}
-	int find_solids_in_aa_box(const aa_box<T> &, solid<T> *[], int, int) override { return -1; }
-	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query &, T margin) override {
+
+	// Each plane as (outward normal n, how far the body's leading face is past it at the
+	// segment start, and the closing speed along -n). True for a zero-length segment.
+	struct pl { vec3<T> n; T past; T closing; };
+	bool room_planes(solid<T> * s, const segment<T> & seg, T margin, pl planes[5]) const {
 		const T zero {};
 		aa_box<T> b;
 		b.mins = b.maxs = vec3<T>();
@@ -2625,18 +2636,28 @@ public:
 				b.maxs.y = tr::max_val(b.maxs.y, sb.maxs.y); b.maxs.z = tr::max_val(b.maxs.z, sb.maxs.z);
 			}
 		}
-		const bool still = seg.direction.x == zero && seg.direction.y == zero && seg.direction.z == zero;
-		// Each plane as (outward normal n, how far the body's leading face is past it at
-		// the segment start, and the closing speed along -n).
-		struct pl { vec3<T> n; T past; T closing; };
 		const T one = tr::one();
-		const pl planes[5] = {
-			{ { zero, zero, one }, (margin - (seg.origin.z + b.mins.z)), -seg.direction.z },
-			{ { -one, zero, zero }, (seg.origin.x + b.maxs.x) - (half - margin), seg.direction.x },
-			{ { one, zero, zero }, (-half + margin) - (seg.origin.x + b.mins.x), -seg.direction.x },
-			{ { zero, -one, zero }, (seg.origin.y + b.maxs.y) - (half - margin), seg.direction.y },
-			{ { zero, one, zero }, (-half + margin) - (seg.origin.y + b.mins.y), -seg.direction.y },
-		};
+		planes[0] = { { zero, zero, one }, (margin - (seg.origin.z + b.mins.z)), -seg.direction.z };
+		planes[1] = { { -one, zero, zero }, (seg.origin.x + b.maxs.x) - (half - margin), seg.direction.x };
+		planes[2] = { { one, zero, zero }, (-half + margin) - (seg.origin.x + b.mins.x), -seg.direction.x };
+		planes[3] = { { zero, -one, zero }, (seg.origin.y + b.maxs.y) - (half - margin), seg.direction.y };
+		planes[4] = { { zero, one, zero }, (-half + margin) - (seg.origin.y + b.mins.y), -seg.direction.y };
+		return seg.direction.x == zero && seg.direction.y == zero && seg.direction.z == zero;
+	}
+	int find_solids_in_aa_box(const aa_box<T> &, solid<T> *[], int, int) override { return -1; }
+	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
+	// The blocking hit first, then every other plane the body starts inside (the
+	// several-surface contract in traceable.h); with no blocking hit, the deepest of
+	// those leads.
+	int trace_solid(collision<T> out[], int max_out, solid<T> * s, const segment<T> & seg, const trace_query &,
+	                T margin) override {
+		const T zero {};
+		if (max_out < 1)
+			return 0;
+		pl planes[5];
+		const bool still = room_planes(s, seg, margin, planes);
+		collision<T> & result = out[0];
+		result.reset();
 		for (const pl & p : planes) {
 			if (p.past >= zero) { // starts inside the inflated plane
 				if ((still || p.closing > zero) && (result.time > zero || p.past > result.depth)) {
@@ -2656,6 +2677,23 @@ public:
 				}
 			}
 		}
+		const bool hit = result.time < tr::one() || result.depth > zero;
+		int n = hit ? 1 : 0;
+		for (const pl & p : planes) {
+			if (p.past < zero || n >= max_out || (hit && p.n == out[0].normal))
+				continue;
+			collision<T> & c = out[n++];
+			c.reset();
+			c.time = zero;
+			c.point.set(seg.origin);
+			c.normal = p.n;
+			c.depth = p.past;
+			c.started_inside = true;
+		}
+		for (int k = 1; !hit && k < n; ++k)
+			if (out[k].depth > out[0].depth)
+				std::swap(out[0], out[k]);
+		return n;
 	}
 	void pre_update(T) override {}
 	void post_update(T) override {}

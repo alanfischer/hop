@@ -246,7 +246,7 @@ public:
 	// to merge in external geometry (level BSP, heightfield, static trimesh)
 	// should subclass manager<T> directly and override these. See manager.h.
 	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
-	void trace_solid(collision<T> &, solid<T> *, const segment<T> &, const trace_query &, T) override {}
+	int trace_solid(collision<T>[], int, solid<T> *, const segment<T> &, const trace_query &, T) override { return 0; }
 
 	// Refresh the dynamic BVH at the start of every tick. Rebuild when
 	// topology is stale (adds/removes since last rebuild) or every

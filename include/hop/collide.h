@@ -2338,10 +2338,30 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 template <typename T>
 void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T epsilon, T margin = T {}, bool use_gjk = true,
                 intra_merge mode = intra_merge::average, bool discovery = false,
-                const trace_query & query = default_trace_query) {
+                const trace_query & query = default_trace_query, contact_list<T> * extras = nullptr) {
 	using tr = scalar_traits<T>;
 	collision<T> col;
 	col.collider = s2;
+	// A traceable's answer: out[0] into `col` (keeping who is who), and when s2 owns
+	// the traceable, its other surfaces into `extras`.
+	collision<T> out[1 + contact_list<T>::capacity];
+	auto take = [&](int n, bool keep_rest) {
+		solid<T> * collider = col.collider;
+		solid<T> * collidee = col.collidee;
+		if (n > 0) {
+			col = out[0];
+		} else {
+			col.time = tr::one();
+			col.depth = T {};
+		}
+		col.collider = collider;
+		col.collidee = collidee;
+		for (int k = 1; keep_rest && k < n && extras->count < contact_list<T>::capacity; ++k) {
+			out[k].collider = s2;
+			out[k].collidee = nullptr;
+			extras->items[extras->count++] = out[k];
+		}
+	};
 	const T one = tr::one();
 	T zero_val {};
 
@@ -2419,7 +2439,7 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
 				add(tr_origin, seg.origin, roff);
-				sh1->get_traceable()->trace_solid(col, s2, tr_origin, R, iseg, margin, query);
+				take(sh1->get_traceable()->trace_solid(out, 1, s2, tr_origin, R, iseg, margin, query), false);
 				col.invert();
 				sub(iseg.origin, col.point);
 				add(col.point, seg.origin, iseg.origin);
@@ -2430,7 +2450,8 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin, roff;
 				mul(roff, s2->get_orientation(), lp2);
 				add(tr_origin, s2->get_position(), roff);
-				sh2->get_traceable()->trace_solid(col, s1, tr_origin, R, seg, margin, query);
+				const int room = extras ? contact_list<T>::capacity - extras->count : 0;
+				take(sh2->get_traceable()->trace_solid(out, 1 + room, s1, tr_origin, R, seg, margin, query), room > 0);
 				modify_scope = true;
 			}
 			// Accurate GJK for the rounded×polytope pairs (one decision, not a guard

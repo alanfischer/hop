@@ -400,8 +400,17 @@ public:
 	// The solid half of the contract, so a body can be SIMULATED against this floor and
 	// not only probed against it. Level and unrotated like trace_segment above, and
 	// shape-agnostic: the mover's lowest point is its support point, whatever it is of.
-	void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> &,
-	                 const segment<T> & seg, T margin, const trace_query &) override {
+	int trace_solid(collision<T> out[], int max_out, solid<T> * s, const vec3<T> & position, const mat3<T> & orientation,
+	                const segment<T> & seg, T margin, const trace_query & query) override {
+		if (max_out < 1)
+			return 0;
+		out[0].reset();
+		trace_one(out[0], s, position, orientation, seg, margin, query);
+		return out[0].time < scalar_traits<T>::one() || out[0].depth > T {} ? 1 : 0;
+	}
+
+	void trace_one(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> &,
+	                 const segment<T> & seg, T margin, const trace_query &) {
 		const mat3<T> & R = s->get_orientation();
 		mat3<T> Rt;
 		transpose(Rt, R);

@@ -72,7 +72,7 @@ static hop::collision<T> probe_static(hop::trimesh_traceable<T> & mesh,
 	seg.set_start_end(center, center); // zero direction → static-overlap path
 	hop::collision<T> c; c.reset();
 	static const hop::mat3<T> identity;
-	mesh.trace_solid(c, body, vec(0, 0, 0), identity, seg, T {}, hop::default_trace_query);
+	mesh.trace_solid(&c, 1, body, vec(0, 0, 0), identity, seg, T {}, hop::default_trace_query);
 	return c;
 }
 
@@ -85,7 +85,7 @@ static hop::collision<T> probe_swept(hop::trimesh_traceable<T> & mesh,
 	seg.set_start_end(center, end);
 	hop::collision<T> c; c.reset();
 	static const hop::mat3<T> identity;
-	mesh.trace_solid(c, body, vec(0, 0, 0), identity, seg, T {}, hop::default_trace_query);
+	mesh.trace_solid(&c, 1, body, vec(0, 0, 0), identity, seg, T {}, hop::default_trace_query);
 	return c;
 }
 
@@ -434,7 +434,7 @@ static void test_box_mover_vs_rotated_mesh() {
 		hop::segment<T> seg;
 		seg.set_start_end(center, vec(center.x + motion.x, center.y + motion.y, center.z + motion.z));
 		hop::collision<T> c; c.reset();
-		mesh->trace_solid(c, box.get(), vec(0, 0, 0), Rz90, seg, T {}, hop::default_trace_query);
+		mesh->trace_solid(&c, 1, box.get(), vec(0, 0, 0), Rz90, seg, T {}, hop::default_trace_query);
 		return c;
 	};
 
@@ -549,7 +549,7 @@ static void test_trace_query() {
 		hop::segment<T> seg;
 		seg.set_start_end(from, vec(from.x + motion.x, from.y + motion.y, from.z + motion.z));
 		hop::collision<T> h; h.reset();
-		mesh->trace_solid(h, body.get(), vec(0, 0, 0), identity, seg, T {}, q);
+		mesh->trace_solid(&h, 1, body.get(), vec(0, 0, 0), identity, seg, T {}, q);
 		return h;
 	};
 	c = sweep(vec(0, 5, 0), vec(0, -10, 0), lower);
@@ -574,7 +574,7 @@ static void test_trace_query() {
 		hop::segment<T> seg;
 		seg.set_start_end(vec(3, 0, 0), vec(-3, 0, 0));
 		hop::collision<T> h; h.reset();
-		mesh->trace_solid(h, box.get(), vec(0, 0, 0), Rz90, seg, T {}, q);
+		mesh->trace_solid(&h, 1, box.get(), vec(0, 0, 0), Rz90, seg, T {}, q);
 		return h;
 	};
 	// Rz90 turns the y=2 floor into a wall at x=-2 facing -x, and y=0 into one at x=0.

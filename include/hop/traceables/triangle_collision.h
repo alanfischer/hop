@@ -314,6 +314,35 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 	}
 }
 
+// The contact a capsule spine (local p1..p2, radius) has with a triangle at the start:
+// within radius + margin of its front, with the depth against that inflated surface
+// (traceable.h). Fills `out` and returns true when there is one.
+template <typename T>
+inline bool capsule_touch(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius, T margin,
+                          const hop::vec3<T> & origin, const hop::vec3<T> & a, const hop::vec3<T> & b,
+                          const hop::vec3<T> & c, const hop::vec3<T> & face_n, hop::collision<T> & out) {
+	using tr = hop::scalar_traits<T>;
+	hop::vec3<T> cs, ct;
+	const T d2 = hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
+	const T reach = radius + margin;
+	if (d2 > reach * reach)
+		return false;
+	const T d = tr::sqrt(d2);
+	hop::vec3<T> n = face_n;
+	if (d > contact_eps<T>()) {
+		hop::sub(n, cs, ct);
+		hop::mul(n, tr::one() / d);
+	}
+	if (hop::dot(face_n, n) < T {})
+		return false;  // the front only, as recover_capsule_triangle
+	out.time = T {};
+	out.depth = reach - d;
+	out.normal = n;
+	out.point = origin;
+	out.impact = ct;
+	return true;
+}
+
 // A box or convex mover in the target's local frame, relative to the mover's origin
 // there (local_seg.origin), plus a centre to measure contact points from.
 template <typename T> struct local_polytope {
@@ -367,12 +396,14 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T> * s, hop
 
 // Per-(polytope, triangle) swept/recover in the target's local frame, for the mover
 // in `scratch.mover`. Writes local results like capsule_local_vs_triangle. `active` is
-// the triangle's active-edge mask.
+// the triangle's active-edge mask. `touch`, when given, receives the contact the mover
+// has at the start (time 0) or keeps time 1 for none: the same CSO answers both.
 template <typename T>
 inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop::segment<T> & local_seg,
                                        bool is_static, T margin, const hop::vec3<T> & a, const hop::vec3<T> & b,
                                        const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
-                                       hop::collision<T> & result, bool & found, T & best_depth) {
+                                       hop::collision<T> & result, bool & found, T & best_depth,
+                                       hop::collision<T> * touch = nullptr) {
 	using tr = hop::scalar_traits<T>;
 	const local_polytope<T> & mover = scratch.mover;
 	const hop::vec3<T> & o = local_seg.origin;
@@ -444,31 +475,48 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 		hop::closest_point_triangle(out, centre, a, b, c);
 	};
 
+	// The contact at the start, against the inflated CSO: what a zero-length segment
+	// reports.
+	auto start_contact = [&](hop::collision<T> & out) {
+		T dist;
+		const int bi = hop::cso_signed_distance(cso, hop::vec3<T>(), dist);
+		if (dist > T {})
+			return false;
+		hop::vec3<T> n = cso.planes[bi].normal;
+		on_seam(hop::vec3<T>(), n);
+		out.time = T {};
+		out.depth = -dist;
+		out.normal = n;
+		out.point = o;
+		impact_at(hop::vec3<T>(), out.impact);
+		return true;
+	};
+
 	if (is_static) {
 		if (margin > T {})
 			for (auto & p : cso.planes)
 				p.distance = p.distance + margin;
-		T dist;
-		const int bi = hop::cso_signed_distance(cso, hop::vec3<T>(), dist);
-		if (dist > T {})
+		hop::collision<T> here;
+		if (!start_contact(here))
 			return;
-		const T depth = -dist;
-		if (found && depth <= best_depth)
+		if (touch)
+			*touch = here;
+		if (found && here.depth <= best_depth)
 			return;
-		hop::vec3<T> n = cso.planes[bi].normal;
-		on_seam(hop::vec3<T>(), n);
-		best_depth = depth;
+		best_depth = here.depth;
 		found = true;
-		result.time = T {};
-		result.depth = depth;
-		result.normal = n;
-		result.point = o;
-		impact_at(hop::vec3<T>(), result.impact);
+		result.time = here.time;
+		result.depth = here.depth;
+		result.normal = here.normal;
+		result.point = here.point;
+		result.impact = here.impact;
 		return;
 	}
 
 	hop::gjk_sweep_result<T> res;
 	hop::sweep_cso(res, cso, local_seg.direction, margin, contact_eps<T>());
+	if (touch)
+		start_contact(*touch);
 	if (!res.valid || !res.hit)
 		return;
 	hop::vec3<T> x;
@@ -516,17 +564,24 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 
 // A traceable's solid trace, shared by the trimesh (BVH) and heightfield (grid)
 // traceables: transform the world query into the target's local frame by Rᵀ, reduce
-// each mover shape there, run it against each candidate triangle, and map the contact
+// each mover shape there, run it against each candidate triangle, and map the contacts
 // back to world by R. The only per-traceable difference, how candidate triangles are
 // found, is the `enumerate` callback: it receives the local query AABB and a visitor
 // `visit(a, b, c, face_n, id, active)` to call for each candidate triangle the query's
 // bits meet (in local space; `id` is the triangle's user_id, `active` its active-edge
-// mask). Facing and the veto are applied here. Results land in `result`, in world space.
+// mask). Facing and the veto are applied here.
+//
+// Fills out[0..count) in world space with traceable::trace_solid's contract: the
+// blocking hit, then the surfaces touched at the start, one per normal, the deepest of
+// each. With no blocking hit, the deepest of those comes first.
 template <typename T, typename Enumerate>
-inline void trace_solid_triangles(hop::collision<T> & result, hop::solid<T> * s,
-                                  const hop::vec3<T> & position, const hop::mat3<T> & orientation,
-                                  const hop::segment<T> & seg, T margin, const hop::trace_query & query,
-                                  Enumerate && enumerate) {
+inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::solid<T> * s,
+                                 const hop::vec3<T> & position, const hop::mat3<T> & orientation,
+                                 const hop::segment<T> & seg, T margin, const hop::trace_query & query,
+                                 Enumerate && enumerate) {
+	using tr = hop::scalar_traits<T>;
+	if (max_out < 1)
+		return 0;
 	hop::mat3<T> Rt;
 	hop::transpose(Rt, orientation);
 	hop::segment<T> local_seg;
@@ -537,10 +592,30 @@ inline void trace_solid_triangles(hop::collision<T> & result, hop::solid<T> * s,
 
 	const bool is_static = (hop::dot(seg.direction, seg.direction) == T {});
 	hop::collision<T> local;
-	local.time = result.time;
-	local.depth = result.depth;
 	bool found = false;
 	T best_depth = T {};
+
+	// The surfaces touched at the start, in local space: one per normal, the deepest.
+	const T same_surface = tr::from_milli(950);
+	const int keep = max_out - 1 < hop::contact_list<T>::capacity ? max_out - 1 : hop::contact_list<T>::capacity;
+	hop::collision<T> touches[hop::contact_list<T>::capacity];
+	int ntouch = 0;
+	auto add_touch = [&](const hop::collision<T> & t) {
+		int shallowest = -1;
+		for (int k = 0; k < ntouch; ++k) {
+			if (hop::dot(touches[k].normal, t.normal) > same_surface) {
+				if (t.depth > touches[k].depth)
+					touches[k] = t;
+				return;
+			}
+			if (shallowest < 0 || touches[k].depth < touches[shallowest].depth)
+				shallowest = k;
+		}
+		if (ntouch < keep)
+			touches[ntouch++] = t;
+		else if (shallowest >= 0 && t.depth > touches[shallowest].depth)
+			touches[shallowest] = t;
+	};
 
 	thread_local polytope_scratch<T> scratch;
 	for (const auto & sh_ptr : s->get_shapes()) {
@@ -567,29 +642,59 @@ inline void trace_solid_triangles(hop::collision<T> & result, hop::solid<T> * s,
 		                 const hop::vec3<T> & face_n, uintptr_t id, unsigned active) {
 			if (culls_solid(query, face_n, a, local_seg.origin))
 				return;
+			hop::collision<T> touch;
+			touch.time = tr::one();
 			query_triangle(query, id, local, found, best_depth, [&] {
 				if (spine)
 					capsule_local_vs_triangle(p1, p2, radius, local_seg, is_static, margin,
 					    a, b, c, face_n, local, found, best_depth);
 				else
 					polytope_local_vs_triangle(scratch, local_seg, is_static, margin, a, b, c, face_n, active,
-					    local, found, best_depth);
+					    local, found, best_depth, keep > 0 ? &touch : nullptr);
 			});
+			if (keep <= 0)
+				return;
+			if (spine && !capsule_touch(p1, p2, radius, margin, local_seg.origin, a, b, c, face_n, touch))
+				return;
+			if (touch.time == T {} && query.accepts(id)) {
+				touch.user_id = id;
+				add_touch(touch);
+			}
 		});
 	}
 
-	if (found || local.time < result.time) {
-		result.time = local.time;
-		result.depth = local.depth;
-		hop::mul(result.normal, orientation, local.normal);
+	auto to_world = [&](hop::collision<T> & w, const hop::collision<T> & l) {
+		w.reset();
+		w.time = l.time;
+		w.depth = l.depth;
+		hop::mul(w.normal, orientation, l.normal);
 		hop::vec3<T> wp;
-		hop::mul(wp, orientation, local.point);
-		hop::add(result.point, wp, position);
-		hop::vec3<T> wi;
-		hop::mul(wi, orientation, local.impact);
-		hop::add(result.impact, wi, position);
-		result.user_id = local.user_id;
+		hop::mul(wp, orientation, l.point);
+		hop::add(w.point, wp, position);
+		hop::mul(wp, orientation, l.impact);
+		hop::add(w.impact, wp, position);
+		w.user_id = l.user_id;
+	};
+
+	int n = 0;
+	int first = -1;  // the touch standing in for a missing blocking hit
+	if (found || local.time < tr::one()) {
+		to_world(out[n++], local);
+	} else {
+		for (int k = 0; k < ntouch; ++k)
+			if (first < 0 || touches[k].depth > touches[first].depth)
+				first = k;
+		if (first >= 0)
+			to_world(out[n++], touches[first]);
 	}
+	for (int k = 0; k < ntouch && n < max_out; ++k) {
+		if (k == first)
+			continue;
+		if (first < 0 && n > 0 && hop::dot(touches[k].normal, local.normal) > same_surface)
+			continue;  // the blocking hit's own surface
+		to_world(out[n++], touches[k]);
+	}
+	return n;
 }
 
 } // namespace hop::tri

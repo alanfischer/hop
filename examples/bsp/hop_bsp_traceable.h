@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "hop_bsp_format.h"
@@ -928,11 +929,39 @@ public:
 		return;
 	}
 
-	void trace_solid(hop::collision<T> &result,
-	                 hop::solid<T> *s,
-	                 const hop::vec3<T> &position,
-	                 const hop::mat3<T> &orientation,
-	                 const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
+	// out[0] is the hull trace's answer. With room for more and a speculative margin,
+	// the six axis probes add each other surface the body is within the margin of
+	// (traceable.h): in a corner, the floor and both walls.
+	int trace_solid(hop::collision<T> out[], int max_out,
+	                hop::solid<T> *s,
+	                const hop::vec3<T> &position,
+	                const hop::mat3<T> &orientation,
+	                const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
+		if (max_out < 1) return 0;
+		out[0].reset();
+		probe_frame frame;
+		trace_one(out[0], s, position, orientation, seg, margin, max_out > 1 ? &frame : nullptr);
+		int n = out[0].time < hop::scalar_traits<T>::one() || out[0].depth > T {} ? 1 : 0;
+		if (frame.valid && frame.margin_gs > 0)
+			n = add_surfaces(out, n, max_out, frame, seg.origin, position, orientation);
+		return n;
+	}
+
+private:
+	// Where trace_one traced from, kept for add_surfaces: only for a body in open space.
+	struct probe_frame {
+		bool valid = false;
+		int hull = 0;
+		double start[3] = {}, offset[3] = {}, half[3] = {};
+		hopbsp::mover_basis basis;
+		double margin_gs = 0;
+	};
+
+	void trace_one(hop::collision<T> &result,
+	               hop::solid<T> *s,
+	               const hop::vec3<T> &position,
+	               const hop::mat3<T> &orientation,
+	               const hop::segment<T> &seg, T margin, probe_frame *frame) {
 		if (model_ == nullptr) return;
 
 		// The mover's own box, in GoldSrc units, picks the hull. Its offset is what
@@ -1080,6 +1109,17 @@ public:
 		// embedded mover a clear sweep. The contents test answers the actual question,
 		// with the same STUCK_SLOP band, so a mover resting ON a surface is not "in" it.
 		const bool point_solid = inside || start_in_solid;
+		if (frame != nullptr && !point_solid) {
+			frame->valid = true;
+			frame->hull = hi;
+			for (int i = 0; i < 3; ++i) {
+				frame->start[i] = start[i];
+				frame->offset[i] = offset[i];
+				frame->half[i] = half[i];
+			}
+			frame->basis = basis;
+			frame->margin_gs = margin_gs;
+		}
 
 		// `inside` with zero depth means the mover is exactly ON a surface, not in it —
 		// the ordinary state of standing on a floor. Reporting that as an overlap returns
@@ -1284,6 +1324,7 @@ public:
 		to_world(impact_local, n_local, position, orientation, result.impact, ignored);
 	}
 
+public:
 	// Contents at a Godot-space point, for tests and callers that want the raw
 	// CONTENTS_* value rather than a trace.
 	int contents_at_godot(const hop::vec3<T> &p) const {
@@ -1559,6 +1600,61 @@ private:
 		lo[1] = (double)box.mins.z * inv_scale_;  hi[1] = (double)box.maxs.z * inv_scale_;
 		lo[2] = (double)box.mins.y * inv_scale_;  hi[2] = (double)box.maxs.y * inv_scale_;
 		for (int i = 0; i < 3; ++i) { mins[i] = lo[i]; maxs[i] = hi[i]; }
+	}
+
+	// The surfaces the six axis probes reach from `f` (see nearest_surface), one per
+	// normal, the deepest of each, appended to out[0..n) as static overlaps; one with
+	// out[0]'s normal is out[0]'s own. With no out[0], the deepest leads. Returns the
+	// new count.
+	int add_surfaces(hop::collision<T> out[], int n, int max_out, const probe_frame &f, const hop::vec3<T> &origin,
+	                 const hop::vec3<T> &position, const hop::mat3<T> &orientation) const {
+		static const double axes[6][3] = {
+			{ 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }
+		};
+		const double same_surface = 0.95;
+		struct found { double n[3]; double depth; };
+		found hits[6];
+		int nh = 0;
+		const hopbsp::hull &h = hulls_[f.hull];
+		double wh[3];
+		hopbsp::box_world_half(f.half, f.basis, wh);
+		for (int ai = 0; ai < 6; ++ai) {
+			const double limit = wh[ai / 2] + f.margin_gs;
+			double t_n[3];
+			const double gap = surface_gap(h, f.start, axes[ai], limit, t_n);
+			if (gap < 0 || limit - gap <= 0) continue;
+			int k = 0;
+			while (k < nh && t_n[0] * hits[k].n[0] + t_n[1] * hits[k].n[1] + t_n[2] * hits[k].n[2] <= same_surface) ++k;
+			if (k == nh) {
+				hits[nh].n[0] = t_n[0]; hits[nh].n[1] = t_n[1]; hits[nh].n[2] = t_n[2];
+				hits[nh++].depth = limit - gap;
+			} else if (limit - gap > hits[k].depth) {
+				hits[k].depth = limit - gap;
+			}
+		}
+		const int had = n;
+		for (int k = 0; k < nh && n < max_out; ++k) {
+			hop::collision<T> c;
+			c.time = T {};
+			c.depth = (T)(hits[k].depth * scale_);
+			hop::vec3<T> n_local = gs_dir_to_godot(hits[k].n[0], hits[k].n[1], hits[k].n[2]);
+			hop::vec3<T> p_local = gs_to_godot(f.start[0] - f.offset[0], f.start[1] - f.offset[1], f.start[2] - f.offset[2]);
+			to_world(p_local, n_local, position, orientation, c.point, c.normal);
+			c.point = origin;
+			c.impact = c.point;
+			if (f.basis.oriented) {
+				double sp[3];
+				hopbsp::box_support_point(hits[k].n, f.half, f.basis, sp);
+				hop::vec3<T> impact_local = gs_to_godot(f.start[0] + sp[0], f.start[1] + sp[1], f.start[2] + sp[2]);
+				hop::vec3<T> ignored;
+				to_world(impact_local, n_local, position, orientation, c.impact, ignored);
+			}
+			if (had > 0 && hop::dot(c.normal, out[0].normal) > (T)same_surface) continue;
+			out[n++] = c;
+		}
+		for (int k = 1; had == 0 && k < n; ++k)
+			if (out[k].depth > out[0].depth) std::swap(out[0], out[k]);
+		return n;
 	}
 
 	// Deepest blocking surface the mover's box reaches, by six axis probes: on each

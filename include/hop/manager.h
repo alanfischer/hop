@@ -22,10 +22,11 @@ template <typename T> class solid;
 //      to merge in collisions against geometry that is NOT in the simulator's
 //      solid list — e.g. a host engine's level BSP, a heightfield, or a
 //      static trimesh registered outside hop. The simulator calls these
-//      after its own per-solid loop and folds the result into the same
-//      collision<T>. Managers that only accelerate broad-phase (like
-//      bvh_manager) leave them as no-ops. `query` is the trace's, with the
-//      same contract as a traceable's (see traceable.h).
+//      after its own per-solid loop. trace_solid reports every surface the
+//      body touches, with the same contract as a traceable's (traceable.h), and
+//      each becomes a contact of its own. Managers that only accelerate
+//      broad-phase (like bvh_manager) leave them as no-ops. `query` is the
+//      trace's, with the same contract as a traceable's.
 //
 //      trace_solid takes a `margin` (0 = exact). Under the speculative-contacts
 //      pipeline the simulator passes speculative_margin during discovery so near-resting
@@ -53,8 +54,10 @@ public:
 	virtual int find_solids_in_aa_box(const aa_box<T> & box, solid<T> * solids[], int max_solids,
 	                                  int collide_with_bits = -1) = 0;
 	virtual void trace_segment(collision<T> & result, const segment<T> & seg, const trace_query & query) = 0;
-	virtual void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query & query,
-	                         T margin) = 0;
+	// Fills out[0..count) and returns count, at most max_out, with the traceable
+	// contract for several surfaces (traceable.h).
+	virtual int trace_solid(collision<T> out[], int max_out, solid<T> * s, const segment<T> & seg,
+	                        const trace_query & query, T margin) = 0;
 	virtual void pre_update(T dt) = 0;
 	virtual void post_update(T dt) = 0;
 	virtual void pre_update(solid<T> * s, T dt) = 0;
