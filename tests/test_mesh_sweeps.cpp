@@ -45,6 +45,14 @@ template <typename S> struct mesh_kit {
 		return s;
 	}
 
+	// An upright capsule of radius r, its bottom at the origin minus `below`.
+	static std::shared_ptr<hop::solid<S>> capsule(double r, double below, double height) {
+		auto s = std::make_shared<hop::solid<S>>();
+		s->add_shape(std::make_shared<hop::shape<S>>(
+		    hop::capsule<S>(vec(0, r - below, 0), vec(0, height - 2 * r, 0), num<S>(r))));
+		return s;
+	}
+
 	// An upright prism of `sides` faces, radius r, half height h: a faceted cylinder.
 	static std::shared_ptr<hop::solid<S>> prism(int sides, double r, double h) {
 		hop::convex_solid<S> cs;
@@ -102,28 +110,36 @@ static bool close_to(double a, double b, double tol) { return std::fabs(a - b) <
 
 // --- Seams: a body moving over a flat mesh never meets its internal edges ---
 
-// Swept straight across many seams, resting on the floor or a hair into it, a box and a
-// prism report no hit along the motion, yawed or not.
+// Swept straight across many seams, resting on the floor or a hair into or above it, a
+// box, a prism, a sphere and a capsule report no hit along the motion, yawed or not (#141).
 template <typename S> static void slide_over_seams_reports_nothing(const char * type) {
 	using K = mesh_kit<S>;
-	auto mesh = K::floor(-10, 10, -10, 10, 0, 20);
-	for (double yaw : {0.0, 0.3, pi / 4})
-		for (double gap : {0.0, -0.0005, 0.0005})
-			for (int kind = 0; kind < 2; ++kind) {
-				auto body = kind == 0 ? K::box(0.5, 0.5, 0.5) : K::prism(12, 0.5, 0.5);
-				body->set_orientation(K::yaw(yaw));
-				for (auto dir : {K::vec(3, 0, 0), K::vec(0, 0, 3), K::vec(1.8, 0, 2.4)}) {
-					auto c = K::sweep(*mesh, body.get(), K::vec(-2.3, 0.5 + gap, -2.1), dir);
-					const double t = dbl(c.time);
-					const bool blocked = t < 1 && t > 0;
-					const bool sideways = t < 1 && std::fabs(dbl(c.normal.y)) < 0.99;
-					if (blocked || sideways)
-						printf("  FAIL %s %s yaw=%.2f gap=%.4f: t=%.3f n=(%.2f,%.2f,%.2f)\n", type,
-						       kind ? "prism" : "box", yaw, gap, t, dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
-					assert(!blocked && "a slide over a flat mesh is not stopped");
-					assert(!sideways && "and anything it reports is the floor, not a seam");
+	for (int cells : {1, 4, 20}) {
+		if (cells == 1 && std::is_same_v<S, hop::fixed16>)
+			continue;  // a 20 m triangle is past fixed16's closest-point precision
+		auto mesh = K::floor(-10, 10, -10, 10, 0, cells);
+		for (double yaw : {0.0, 0.3, pi / 4})
+			for (double gap : {0.0, -0.0005, 0.0005})
+				for (int kind = 0; kind < 4; ++kind) {
+					const char * names[] = {"box", "prism", "sphere", "capsule"};
+					auto body = kind == 0   ? K::box(0.5, 0.5, 0.5)
+					            : kind == 1 ? K::prism(12, 0.5, 0.5)
+					            : kind == 2 ? K::sphere(0.5)
+					                        : K::capsule(0.4, 0.5, 1.8);
+					body->set_orientation(K::yaw(yaw));
+					for (auto dir : {K::vec(3, 0, 0), K::vec(0, 0, 3), K::vec(1.8, 0, 2.4)}) {
+						auto c = K::sweep(*mesh, body.get(), K::vec(-2.3, 0.5 + gap, -2.1), dir);
+						const double t = dbl(c.time);
+						const bool blocked = t < 1 && t > 0;
+						const bool sideways = t < 1 && std::fabs(dbl(c.normal.y)) < 0.99;
+						if (blocked || sideways)
+							printf("  FAIL %s %s cells=%d yaw=%.2f gap=%.4f: t=%.3f n=(%.2f,%.2f,%.2f)\n", type,
+							       names[kind], cells, yaw, gap, t, dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
+						assert(!blocked && "a slide over a flat mesh is not stopped");
+						assert(!sideways && "and anything it reports is the floor, not a seam");
+					}
 				}
-			}
+	}
 }
 
 // --- Edges: the misses #134 fixes ---
@@ -213,47 +229,112 @@ template <typename S> static void overlap_depth(const char * type) {
 }
 
 // Floor at y = 0 for x < 0, then a plane rising (deg > 0) or falling (deg < 0) from x = 0.
-// A box resting on the floor slides +x across the crease.
+// A box, sphere or capsule resting on the floor slides +x across the crease (#141).
 template <typename S> static void crease(const char * type) {
 	using K = mesh_kit<S>;
-	auto box = K::box(0.5, 0.5, 0.5);
-	auto slide = [&](double deg, double gap, double margin, bool with_floor) {
-		const double rise = 5 * std::tan(deg * pi / 180);
-		std::vector<typename K::V> v = {K::vec(-5, 0, -5), K::vec(0, 0, -5), K::vec(0, 0, 5),
-		                                K::vec(-5, 0, 5), K::vec(5, rise, -5), K::vec(5, rise, 5)};
-		std::vector<typename K::Tri> t = {{1, 2, 5}, {1, 5, 4}};
-		if (with_floor) {
-			t.push_back({0, 2, 1});
-			t.push_back({0, 3, 2});
+	for (int kind = 0; kind < 3; ++kind) {
+		auto body = kind == 0 ? K::box(0.5, 0.5, 0.5) : kind == 1 ? K::sphere(0.5) : K::capsule(0.4, 0.5, 1.8);
+		auto slide = [&](double deg, double gap, double margin, bool with_floor) {
+			const double rise = 5 * std::tan(deg * pi / 180);
+			std::vector<typename K::V> v = {K::vec(-5, 0, -5), K::vec(0, 0, -5), K::vec(0, 0, 5),
+			                                K::vec(-5, 0, 5), K::vec(5, rise, -5), K::vec(5, rise, 5)};
+			std::vector<typename K::Tri> t = {{1, 2, 5}, {1, 5, 4}};
+			if (with_floor) {
+				t.push_back({0, 2, 1});
+				t.push_back({0, 3, 2});
+			}
+			hop::trimesh_traceable<S> mesh;
+			mesh.build(v.data(), (int)v.size(), t.data(), (int)t.size());
+			return K::sweep(mesh, body.get(), K::vec(-2, 0.5 + gap, 0), K::vec(4, 0, 0), margin);
+		};
+		auto check = [&](bool ok, const hop::collision<S> & c, double deg, double gap, double margin, bool floor_on = true) {
+			if (!ok)
+				printf("  FAIL %s kind %d crease %.0f° gap %.4f margin %.3f floor %d: t=%.3f n=(%.3f,%.3f,%.3f)\n", type,
+				       kind, deg, gap, margin, (int)floor_on, dbl(c.time), dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
+			assert(ok && "a crease blocks only where the body truly runs into it");
+		};
+		for (double gap : {0.0, -0.0005}) {
+			// Into a ramp's foot, steep or gentle: it rides up the ramp's face. The crease is
+			// concave, so inactive.
+			for (double deg : {20.0, 3.0}) {
+				auto c = slide(deg, gap, 0, true);
+				check(dbl(c.time) < 1 && close_to(dbl(c.normal.x), -std::sin(deg * pi / 180), 0.01), c, deg, gap, 0);
+			}
+			// Off a crest onto a slope, gentle (an inactive edge) or sharp (an active one, met
+			// level: a graze, not a wall). Without the floor too, where the floor's own contact
+			// can't hide it, and with the speculative margin.
+			for (double deg : {-3.0, -20.0})
+				for (double margin : {0.0, 0.008})
+					for (bool with_floor : {true, false}) {
+						if (with_floor && margin > 0)
+							continue;  // inside the floor's inflated shell, the floor answers at t = 0
+						auto c = slide(deg, gap, margin, with_floor);
+						check(dbl(c.time) == 1, c, deg, gap, margin, with_floor);
+					}
 		}
-		hop::trimesh_traceable<S> mesh;
-		mesh.build(v.data(), (int)v.size(), t.data(), (int)t.size());
-		return K::sweep(mesh, box.get(), K::vec(-2, 0.5 + gap, 0), K::vec(4, 0, 0), margin);
-	};
-	auto check = [&](bool ok, const hop::collision<S> & c, double deg, double gap, double margin) {
+	}
+}
+
+// Starting 3 mm into a wall (x = 0, facing +x) and moving away from it, down onto the
+// floor 1 m below: an exact trace is not stopped by the wall it leaves but lands on the
+// floor, with the wall among the start contacts (#141). Heading into the wall, or with a
+// margin (speculative discovery), the wall still answers at time 0.
+template <typename S> static void leaves_start_overlap(const char * type) {
+	using K = mesh_kit<S>;
+	std::vector<typename K::V> v = {K::vec(0, 0, -2), K::vec(0, 0, 2), K::vec(0, 3, 2), K::vec(0, 3, -2),
+	                                K::vec(3, 0, -2), K::vec(3, 0, 2)};
+	std::vector<typename K::Tri> t = {{0, 2, 1}, {0, 3, 2}, {0, 5, 4}, {0, 1, 5}};
+	hop::trimesh_traceable<S> mesh;
+	mesh.build(v.data(), (int)v.size(), t.data(), (int)t.size());
+	for (int kind = 0; kind < 2; ++kind) {
+		auto body = kind == 0 ? K::box(0.5, 0.5, 0.5) : K::capsule(0.5, 0.5, 1.0);
+		const char * name = kind == 0 ? "box" : "capsule";
+		auto trace = [&](const typename K::V & motion, double margin, hop::collision<S> out[], int max_out) {
+			const auto from = K::vec(0.5 - 0.003, 1.5, 0);
+			body->set_position(from);
+			hop::segment<S> seg;
+			typename K::V to;
+			hop::add(to, from, motion);
+			seg.set_start_end(from, to);
+			return mesh.trace_solid(out, max_out, body.get(), typename K::V(), hop::mat3<S>(), seg, num<S>(margin),
+			                        hop::default_trace_query);
+		};
+		auto fail = [&](const char * what, int n, const hop::collision<S> & c) {
+			printf("  FAIL %s %s %s: n=%d t=%.4f depth=%.4f n=(%.3f,%.3f,%.3f)\n", type, name, what, n, dbl(c.time),
+			       dbl(c.depth), dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
+		};
+		hop::collision<S> out[4];
+		// Away and down: the floor at t = 0.5, then the wall it started in.
+		int n = trace(K::vec(1, -2, 0), 0, out, 4);
+		bool ok = n == 2 && close_to(dbl(out[0].time), 0.5, 0.01) && close_to(dbl(out[0].normal.y), 1, 1e-3) &&
+		          dbl(out[1].time) == 0 && close_to(dbl(out[1].depth), 0.003, 1e-3) && close_to(dbl(out[1].normal.x), 1, 1e-3);
 		if (!ok)
-			printf("  FAIL %s crease %.0f° gap %.4f margin %.3f: t=%.3f n=(%.3f,%.3f,%.3f)\n", type, deg, gap, margin,
-			       dbl(c.time), dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
-		assert(ok && "a crease blocks only where the box truly runs into it");
-	};
-	for (double gap : {0.0, -0.0005}) {
-		// Into a ramp's foot, steep or gentle: it rides up the ramp's face. The crease is
-		// concave, so inactive.
-		for (double deg : {20.0, 3.0}) {
-			auto c = slide(deg, gap, 0, true);
-			check(dbl(c.time) < 1 && close_to(dbl(c.normal.x), -std::sin(deg * pi / 180), 0.01), c, deg, gap, 0);
-		}
-		// Off a crest onto a slope, gentle (an inactive edge) or sharp (an active one, met
-		// level: a graze, not a wall). Without the floor too, where the floor's own contact
-		// can't hide it, and with the speculative margin.
-		for (double deg : {-3.0, -20.0})
-			for (double margin : {0.0, 0.008})
-				for (bool with_floor : {true, false}) {
-					if (with_floor && margin > 0)
-						continue;  // inside the floor's inflated shell, the floor answers at t = 0
-					auto c = slide(deg, gap, margin, with_floor);
-					check(dbl(c.time) == 1, c, deg, gap, margin);
-				}
+			fail("away and down", n, out[0]);
+		assert(ok && "moving out of the wall lands on the floor, the wall a start contact");
+		// The blocking hit alone: the floor.
+		n = trace(K::vec(1, -2, 0), 0, out, 1);
+		ok = n == 1 && close_to(dbl(out[0].time), 0.5, 0.01);
+		if (!ok)
+			fail("away and down, one result", n, out[0]);
+		assert(ok && "the blocking hit is the floor");
+		// Away along the wall, nothing ahead: the wall is the start contact.
+		n = trace(K::vec(1, 0, 2), 0, out, 4);
+		ok = n == 1 && dbl(out[0].time) == 0 && close_to(dbl(out[0].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("away", n, out[0]);
+		assert(ok && "with nothing ahead, the start contact comes first");
+		// Into the wall: stopped at once.
+		n = trace(K::vec(-1, -2, 0), 0, out, 4);
+		ok = n >= 1 && dbl(out[0].time) == 0 && close_to(dbl(out[0].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("into", n, out[0]);
+		assert(ok && "heading into the wall blocks at the start");
+		// Discovery: the wall answers at time 0 whichever way the body heads.
+		n = trace(K::vec(1, -2, 0), 0.01, out, 4);
+		ok = n >= 1 && dbl(out[0].time) == 0 && close_to(dbl(out[0].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("away with a margin", n, out[0]);
+		assert(ok && "a margin trace reports the wall it starts in");
 	}
 }
 
@@ -265,7 +346,8 @@ template <typename S> static void direct(const char * type) {
 	convex_hits_turned_mesh<S>(type);
 	overlap_depth<S>(type);
 	crease<S>(type);
-	printf("  %s: seams, creases, shelf edges, turned mesh and overlap depth ok\n", type);
+	leaves_start_overlap<S>(type);
+	printf("  %s: seams, creases, shelf edges, turned mesh, overlap depth and leaving a start overlap ok\n", type);
 }
 
 // --- Through the simulator: a frictionless box shoved across a fine flat mesh keeps its

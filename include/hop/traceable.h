@@ -80,6 +80,12 @@ template <typename T> class solid;
 // deepest. max_out == 1 asks for the blocking hit alone. Return 0 for no hit; a
 // returned entry needs no initialising by the caller.
 //
+// An exact trace (margin 0) that starts inside a surface and moves out of it, or along
+// it, is not blocked by it: out[0] is the next surface the motion meets, and the one it
+// leaves is among out[1..]. With nothing ahead, the deepest start contact is out[0], or
+// for max_out == 1 there is no hit, as for a box or plane the body moves out of. A
+// margin trace (speculative discovery) reports every start contact as a blocking hit.
+//
 // The simulator builds a contact for each surface, so a body in a corner holds the
 // floor and both walls. Report only out[0] and a crowd presses it through the
 // surfaces nobody reported.

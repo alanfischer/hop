@@ -121,6 +121,43 @@ inline bool edge_is_active(const hop::vec3<T> & n, const hop::vec3<T> & p0, cons
 	return drop * hop::length(e) > active_edge_sin<T>() * hop::length(across);
 }
 
+// Whether a contact along `n` (outward from the triangle) touches an inactive seam: the
+// triangle's feature furthest along `n` is an inactive edge, or a corner whose two edges
+// are both. The corners may be relative to any point.
+template <typename T>
+inline bool touches_seam(const hop::vec3<T> corner[3], const hop::vec3<T> & n, unsigned active) {
+	using tr = hop::scalar_traits<T>;
+	const T feature_tol = tr::from_milli(1);
+	T d[3];
+	for (int k = 0; k < 3; ++k)
+		d[k] = hop::dot(n, corner[k]);
+	const T top = tr::max_val(d[0], tr::max_val(d[1], d[2]));
+	unsigned on = 0;
+	for (int k = 0; k < 3; ++k)
+		if (d[k] >= top - feature_tol)
+			on |= 1u << k;
+	if (on == all_edges)
+		return false;  // all three corners: the face
+	// The edges the feature lies on: one for an edge, two for a corner.
+	unsigned edges = 0;
+	for (int k = 0; k < 3; ++k)
+		if ((on & ~((1u << k) | (1u << (k + 1) % 3))) == 0)
+			edges |= 1u << k;
+	return (edges & active) == 0;
+}
+
+// The face normal on the side of `x` (relative to the same point as `corner`).
+template <typename T>
+inline void face_side(hop::vec3<T> & n, const hop::vec3<T> corner[3], const hop::vec3<T> & face_n,
+                      const hop::vec3<T> & x) {
+	hop::vec3<T> rel;
+	hop::sub(rel, x, corner[0]);
+	if (hop::dot(face_n, rel) >= T {})
+		n = face_n;
+	else
+		hop::neg(n, face_n);
+}
+
 // --- capsule (and sphere) vs triangle: closest points of the spine ---
 
 // One-sided (FRONT face) static-overlap recovery of a capsule spine (explicit
@@ -129,7 +166,7 @@ inline bool edge_is_active(const hop::vec3<T> & n, const hop::vec3<T> & p0, cons
 template <typename T>
 inline bool recover_capsule_triangle(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius,
                                      const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                     const hop::vec3<T> & face_n, T margin, T & out_depth,
+                                     const hop::vec3<T> & face_n, unsigned active, T margin, T & out_depth,
                                      hop::vec3<T> & out_normal) {
 	using tr = hop::scalar_traits<T>;
 	hop::vec3<T> cs, ct;
@@ -150,6 +187,9 @@ inline bool recover_capsule_triangle(const hop::vec3<T> & p1, const hop::vec3<T>
 	// Front gate: reject the back-wound twin on mixed-winding BSP surfaces.
 	if (hop::dot(face_n, n) < T {})
 		return false;
+	const hop::vec3<T> corner[3] = {a, b, c};
+	if (touches_seam(corner, n, active))
+		n = face_n;
 	T depth = radius - d;
 	if (depth < T {})
 		depth = T {};
@@ -185,6 +225,48 @@ inline hop::gjk_sweep_result<T> sweep_capsule_triangle(const hop::vec3<T> & p1_0
 		    }
 	    });
 	return res;
+}
+
+// A contact at the start that the motion does not head into: not a blocking hit for an
+// exact trace (margin 0), which goes on to the next surface the motion meets, as
+// trace_aa_box and plane_traceable do. The contact stays among the start touches. Moving
+// away, the gap only grows (it is convex along the motion), so the triangle has no later
+// hit. Speculative discovery (margin > 0) keeps reporting it.
+template <typename T> inline bool leaves_start(T margin, T time, T approach, T tangential) {
+	return margin == T {} && time == T {} && approach <= tangential;
+}
+
+// Whether the motion from `t` on never takes the spine more than `tol` into the
+// triangle's real surface: a graze, as a ball rolling level off a crest touches the crest
+// at its bottom and passes. The gap is convex along a straight motion, so a ternary
+// search finds its least.
+template <typename T>
+inline bool spine_grazes(const hop::vec3<T> & p1, const hop::vec3<T> & p2, const hop::vec3<T> & dir, T radius,
+                         const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c, T t, T tol) {
+	using tr = hop::scalar_traits<T>;
+	auto gap = [&](T s) {
+		hop::vec3<T> q1, q2, off, cs, ct;
+		hop::mul(off, dir, s);
+		hop::add(q1, p1, off);
+		hop::add(q2, p2, off);
+		return tr::sqrt(hop::closest_segment_triangle(q1, q2, a, b, c, cs, ct, contact_eps<T>())) - radius;
+	};
+	T lo = t, hi = tr::one();
+	if (gap(hi) <= -tol)
+		return false;
+	const T len = hop::length(dir);
+	const T third = tr::one() / tr::from_int(3);
+	for (int i = 0; i < 40 && (hi - lo) * len > tol * tr::half(); ++i) {
+		const T m1 = lo + (hi - lo) * third, m2 = hi - (hi - lo) * third;
+		const T g1 = gap(m1), g2 = gap(m2);
+		if (g1 <= -tol || g2 <= -tol)
+			return false;
+		if (g1 < g2)
+			hi = m2;
+		else
+			lo = m1;
+	}
+	return true;
 }
 
 // --- trace queries ---
@@ -276,12 +358,13 @@ template <typename T>
 inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius,
                                       const hop::segment<T> & local_seg, bool is_static, T margin,
                                       const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                      const hop::vec3<T> & face_n, hop::collision<T> & result,
+                                      const hop::vec3<T> & face_n, unsigned active, hop::collision<T> & result,
                                       bool & found, T & best_depth) {
+	using tr = hop::scalar_traits<T>;
 	if (is_static) {
 		T depth;
 		hop::vec3<T> n;
-		if (recover_capsule_triangle(p1, p2, radius, a, b, c, face_n, margin, depth, n)) {
+		if (recover_capsule_triangle(p1, p2, radius, a, b, c, face_n, active, margin, depth, n)) {
 			if (!found || depth > best_depth) {
 				best_depth = depth;
 				result.time = T {};
@@ -296,21 +379,34 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 		}
 	} else {
 		auto sweep = sweep_capsule_triangle(p1, p2, local_seg.direction, radius, a, b, c, face_n, margin);
-		if (sweep.hit && (sweep.time < result.time ||
-		                  (sweep.time == result.time && sweep.depth > result.depth))) {
-			result.time = sweep.time;
-			result.depth = sweep.depth;
-			hop::mul(result.point, local_seg.direction, sweep.time);
-			hop::add(result.point, local_seg.origin);
-			result.normal = sweep.normal;
-			// The contact point on the triangle at the time of impact.
-			hop::vec3<T> p1t, p2t, cs, ct, off;
-			hop::mul(off, local_seg.direction, sweep.time);
-			hop::add(p1t, p1, off);
-			hop::add(p2t, p2, off);
-			hop::closest_segment_triangle(p1t, p2t, a, b, c, cs, ct, contact_eps<T>());
-			result.impact = ct;
-		}
+		if (!sweep.hit || !(sweep.time < result.time || (sweep.time == result.time && sweep.depth > result.depth)))
+			return;
+		// The contact points at the time of impact.
+		hop::vec3<T> p1t, p2t, cs, ct, off;
+		hop::mul(off, local_seg.direction, sweep.time);
+		hop::add(p1t, p1, off);
+		hop::add(p2t, p2, off);
+		hop::closest_segment_triangle(p1t, p2t, a, b, c, cs, ct, contact_eps<T>());
+		const T tol = hop::ca_tolerance(contact_eps<T>());
+		const hop::vec3<T> corner[3] = {a, b, c};
+		const bool seam = touches_seam(corner, sweep.normal, active);
+		if (seam)
+			face_side(sweep.normal, corner, face_n, cs);
+		const T approach = -hop::dot(local_seg.direction, sweep.normal);
+		const T tangential = hop::length(local_seg.direction) * tr::from_milli(1);
+		// Met at a seam: as on the polytope path, it blocks only a motion into the face.
+		if (seam && sweep.depth <= tol && approach <= tangential)
+			return;
+		if (sweep.depth <= tol && spine_grazes(p1, p2, local_seg.direction, radius, a, b, c, sweep.time, tol))
+			return;
+		if (leaves_start(margin, sweep.time, approach, tangential))
+			return;
+		result.time = sweep.time;
+		result.depth = sweep.depth;
+		hop::mul(result.point, local_seg.direction, sweep.time);
+		hop::add(result.point, local_seg.origin);
+		result.normal = sweep.normal;
+		result.impact = ct;
 	}
 }
 
@@ -320,7 +416,8 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 template <typename T>
 inline bool capsule_touch(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius, T margin,
                           const hop::vec3<T> & origin, const hop::vec3<T> & a, const hop::vec3<T> & b,
-                          const hop::vec3<T> & c, const hop::vec3<T> & face_n, hop::collision<T> & out) {
+                          const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
+                          hop::collision<T> & out) {
 	using tr = hop::scalar_traits<T>;
 	hop::vec3<T> cs, ct;
 	const T d2 = hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
@@ -335,6 +432,9 @@ inline bool capsule_touch(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T ra
 	}
 	if (hop::dot(face_n, n) < T {})
 		return false;  // the front only, as recover_capsule_triangle
+	const hop::vec3<T> corner[3] = {a, b, c};
+	if (touches_seam(corner, n, active))
+		n = face_n;
 	out.time = T {};
 	out.depth = reach - d;
 	out.normal = n;
@@ -438,32 +538,12 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 	// contact exists only where the mover truly touches the triangle. If what it
 	// touches is an inactive edge, or a corner on two of them, the contact takes the
 	// face's normal, on the side the mover's centre is. True when it did.
-	const T feature_tol = tr::from_milli(1);
 	auto on_seam = [&](const hop::vec3<T> & x, hop::vec3<T> & n) {
-		// The touching feature: the corners furthest along n.
-		T d[3];
-		for (int k = 0; k < 3; ++k)
-			d[k] = hop::dot(n, corner[k]);
-		const T top = tr::max_val(d[0], tr::max_val(d[1], d[2]));
-		unsigned on = 0;
-		for (int k = 0; k < 3; ++k)
-			if (d[k] >= top - feature_tol)
-				on |= 1u << k;
-		if (on == all_edges)
-			return false;  // all three corners: the face
-		// The edges the feature lies on: one for an edge, two for a corner.
-		unsigned edges = 0;
-		for (int k = 0; k < 3; ++k)
-			if ((on & ~((1u << k) | (1u << (k + 1) % 3))) == 0)
-				edges |= 1u << k;
-		if (edges & active)
+		if (!touches_seam(corner, n, active))
 			return false;
 		hop::vec3<T> centre;
 		hop::add(centre, mover.centre, x);
-		if (hop::dot(face_n, centre) >= h)
-			n = face_n;
-		else
-			hop::neg(n, face_n);
+		face_side(n, corner, face_n, centre);
 		return true;
 	};
 
@@ -542,6 +622,8 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 		if (res.depth <= tol && approach <= tangential)
 			return;
 	}
+	if (leaves_start(margin, res.time, -hop::dot(local_seg.direction, res.normal), tangential))
+		return;
 	if (!(res.time < result.time || (res.time == result.time && res.depth > result.depth)))
 		return;
 	result.time = res.time;
@@ -647,14 +729,14 @@ inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::soli
 			query_triangle(query, id, local, found, best_depth, [&] {
 				if (spine)
 					capsule_local_vs_triangle(p1, p2, radius, local_seg, is_static, margin,
-					    a, b, c, face_n, local, found, best_depth);
+					    a, b, c, face_n, active, local, found, best_depth);
 				else
 					polytope_local_vs_triangle(scratch, local_seg, is_static, margin, a, b, c, face_n, active,
 					    local, found, best_depth, keep > 0 ? &touch : nullptr);
 			});
 			if (keep <= 0)
 				return;
-			if (spine && !capsule_touch(p1, p2, radius, margin, local_seg.origin, a, b, c, face_n, touch))
+			if (spine && !capsule_touch(p1, p2, radius, margin, local_seg.origin, a, b, c, face_n, active, touch))
 				return;
 			if (touch.time == T {} && query.accepts(id)) {
 				touch.user_id = id;
