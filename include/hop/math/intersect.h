@@ -43,6 +43,27 @@ inline T find_intersection(const segment<T> & seg, const plane<T> & p, vec3<T> &
 	return tr::one();
 }
 
+namespace detail {
+// b² − a·c for |p + t·v|² = r², where a = |v|², b = p·v, c = |p|² − r². Floating point
+// only. Past 64 radii the two products cancel (a sphere 30000 away loses a radius of 1
+// entirely, and long rays overflow b²), so measure the miss distance at the closest
+// approach instead: b² − a·c = a·(r² − |p − (b/a)·v|²). Nearer starts lose at most
+// ~12 bits and keep the cheaper form.
+// Out of line, or the compiler if-converts it and every near call pays its divide.
+template <typename T> HOP_COLD T far_sphere_discriminant(const vec3<T> & p, const vec3<T> & v, T a, T b, T r) {
+	vec3<T> f;
+	mul(f, v, b / a);
+	sub(f, p, f);
+	return a * (r * r - length_squared(f));
+}
+
+template <typename T> inline T sphere_discriminant(const vec3<T> & p, const vec3<T> & v, T a, T b, T r, T c) {
+	if (c < r * r * T(4096))
+		return b * b - a * c;
+	return far_sphere_discriminant(p, v, a, b, r);
+}
+} // namespace detail
+
 // find_intersection: segment vs sphere
 template <typename T>
 inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T> & point, vec3<T> & normal) {
@@ -62,7 +83,11 @@ inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T
 	T c = length_squared(diff) - tr::square(sph.radius);
 	T time1 = tr::one();
 
-	T discr = b * b - a * c;
+	T discr;
+	if constexpr (is_fixed_scalar_v<T>)
+		discr = b * b - a * c;
+	else
+		discr = detail::sphere_discriminant(diff, sd, a, b, sph.radius, c);
 	if (discr < zero_val) {
 		return tr::one();
 	} else if (discr > zero_val) {
