@@ -3,6 +3,7 @@
 #include <hop/collision.h>
 #include <hop/math/mat3.h>
 #include <hop/math/segment.h>
+#include <hop/trace_query.h>
 
 namespace hop {
 
@@ -60,6 +61,19 @@ template <typename T> class solid;
 //                   one for traceables, so a trace that leaves impact unset
 //                   reports the origin (0,0,0).  The built-in
 //                   traceables fill it; see HopTrimeshTraceable / HopPlaneTraceable.
+//
+// QUERY (both calls): `query` says which of the traceable's features this trace
+// meets. A feature it rejects is absent: skip it and keep searching, so the next
+// nearest one can win, which is why the filter runs here and not after the trace.
+// The static-overlap and margin paths honour it too, or a filtered feature would
+// still push a body out. Test `meets()` and `cull_back_faces` before the
+// intersection, and call `accepts()` only for a feature that would beat the best
+// hit so far. The simulator has already tested collide_with_bits against the owning
+// solid, so a traceable that isn't divided into features may ignore the query.
+//
+// FEATURE ID: on a hit, set `result.user_id` to whatever names the feature hit (a
+// triangle index, a cell, a pointer). It is the value `query.accepts` is asked
+// about; hop never reads it.
 template <typename T> class traceable {
 public:
 	virtual ~traceable() = default;
@@ -68,8 +82,10 @@ public:
 	// shape_local_rotation). The geometry is authored in the traceable's local
 	// frame; implementors transform the query into that frame with its transpose
 	// and map results back. Identity (the common case) is an exact no-op.
-	virtual void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg) = 0;
-	virtual void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg, T margin) = 0;
+	virtual void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
+	                           const trace_query & query) = 0;
+	virtual void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
+	                         T margin, const trace_query & query) = 0;
 };
 
 } // namespace hop

@@ -245,8 +245,8 @@ public:
 	// trace_segment / trace_solid stay no-ops; engine integrations that want
 	// to merge in external geometry (level BSP, heightfield, static trimesh)
 	// should subclass manager<T> directly and override these. See manager.h.
-	void trace_segment(collision<T> & result, const segment<T> & seg, int collide_with_bits) override {}
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int collide_with_bits, T margin) override {}
+	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
+	void trace_solid(collision<T> &, solid<T> *, const segment<T> &, const trace_query &, T) override {}
 
 	// Refresh the dynamic BVH at the start of every tick. Rebuild when
 	// topology is stale (adds/removes since last rebuild) or every

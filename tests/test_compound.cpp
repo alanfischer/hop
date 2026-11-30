@@ -294,7 +294,7 @@ template <typename T> static void test_compound_segment_trace(const char * label
 	segL.origin = { -tr::from_int(5), T {}, T {} };
 	segL.direction = { tr::from_int(10), T {}, T {} };
 	collision<T> colL;
-	sim.trace_segment(colL, segL, -1);
+	sim.trace_segment(colL, segL);
 	float impactLx = tr::to_float(colL.impact.x);
 	printf("impactL.x=%.3f ", impactLx);
 	assert(approx(impactLx, -2.5f, 0.1f));
@@ -304,7 +304,7 @@ template <typename T> static void test_compound_segment_trace(const char * label
 	segR.origin = { tr::from_int(5), T {}, T {} };
 	segR.direction = { -tr::from_int(10), T {}, T {} };
 	collision<T> colR;
-	sim.trace_segment(colR, segR, -1);
+	sim.trace_segment(colR, segR);
 	float impactRx = tr::to_float(colR.impact.x);
 	printf("impactR.x=%.3f ", impactRx);
 	assert(approx(impactRx, 2.5f, 0.1f));

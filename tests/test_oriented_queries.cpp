@@ -289,14 +289,14 @@ template <typename T> static void trace_solid_broadphase_is_oriented(const char 
 	zseg.set_start_end(at, at);
 	collision<T> col;
 	col.reset();
-	sim.trace_solid(col, mover.get(), zseg, 1);
+	sim.trace_solid(col, mover.get(), zseg, {1});
 	assert(f(col.time) < 1.0f);
 
 	// Control: unrotated, the same box lies along X and misses.
 	mover->set_orientation(mat3<T>());
 	collision<T> miss;
 	miss.reset();
-	sim.trace_solid(miss, mover.get(), zseg, 1);
+	sim.trace_solid(miss, mover.get(), zseg, {1});
 	assert(f(miss.time) >= 1.0f);
 	printf("t=%.3f OK\n", f(col.time));
 }

@@ -63,7 +63,7 @@ template <typename T> static void test_trigger_scope() {
 	collision<T> r;
 	segment<T> probe;
 	probe.set_start_dir(player->get_position(), { T {}, T {}, T {} });
-	sim->trace_solid(r, player.get(), probe, -1);
+	sim->trace_solid(r, player.get(), probe);
 	assert(r.trigger_scope == 0);
 	printf("  trigger_scope outside: trigger_scope=0x%x (expected 0)\n", r.trigger_scope);
 
@@ -71,7 +71,7 @@ template <typename T> static void test_trigger_scope() {
 	player->set_position({ T {}, T {}, T {} });
 	r.reset();
 	probe.set_start_dir(player->get_position(), { T {}, T {}, T {} });
-	sim->trace_solid(r, player.get(), probe, -1);
+	sim->trace_solid(r, player.get(), probe);
 	assert(r.trigger_scope == 0x4);
 	printf("  trigger_scope inside: trigger_scope=0x%x (expected 0x4)\n", r.trigger_scope);
 	printf("  trigger_scope: OK\n");
@@ -86,8 +86,8 @@ template <typename T> class manager_floor : public hop::manager<T> {
 
 public:
 	int find_solids_in_aa_box(const aa_box<T> &, solid<T> *[], int, int) override { return -1; }
-	void trace_segment(collision<T> &, const segment<T> &, int) override {}
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int, T margin) override {
+	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
+	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query &, T margin) override {
 		// Floor plane at z=0, inflated upward by the speculative margin so a body
 		// resting within the margin registers as an overlap. Mirrors the recipe in
 		// test_collision's traceable floor, but reports through the manager path.
@@ -2607,8 +2607,8 @@ public:
 	T half;
 	explicit manager_room(T h) : half(h) {}
 	int find_solids_in_aa_box(const aa_box<T> &, solid<T> *[], int, int) override { return -1; }
-	void trace_segment(collision<T> &, const segment<T> &, int) override {}
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int, T margin) override {
+	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
+	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query &, T margin) override {
 		const T zero {};
 		aa_box<T> b;
 		b.mins = b.maxs = vec3<T>();
@@ -2783,7 +2783,7 @@ static void test_crowd_stays_out_of_walls(const char * label, int kind, float li
 			collision<T> c;
 			segment<T> seg;
 			seg.set_start_dir(a->get_position(), {});
-			sim.trace_solid(c, a.get(), seg, WORLD);
+			sim.trace_solid(c, a.get(), seg, {WORLD});
 			if (c.time == T {})
 				worst = std::max(worst, tr::to_float(c.depth));
 		}

@@ -383,7 +383,7 @@ public:
 		result.maxs.set((T)50, T {}, (T)50);
 	}
 	void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> &,
-	                   const segment<T> & seg) override {
+	                   const segment<T> & seg, const trace_query &) override {
 		const T y = position.y;
 		if (seg.direction.y >= T {})
 			return;
@@ -401,7 +401,7 @@ public:
 	// not only probed against it. Level and unrotated like trace_segment above, and
 	// shape-agnostic: the mover's lowest point is its support point, whatever it is of.
 	void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> &,
-	                 const segment<T> & seg, T margin) override {
+	                 const segment<T> & seg, T margin, const trace_query &) override {
 		const mat3<T> & R = s->get_orientation();
 		mat3<T> Rt;
 		transpose(Rt, R);
@@ -556,10 +556,10 @@ static void test_a_lying_capsule_on_traceable_geometry_has_two_points() {
 class ledge_traceable : public plane_traceable {
 public:
 	void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> & R,
-	                   const segment<T> & seg) override {
+	                   const segment<T> & seg, const trace_query & query) override {
 		collision<T> hit;
 		hit.reset();
-		plane_traceable::trace_segment(hit, position, R, seg);
+		plane_traceable::trace_segment(hit, position, R, seg, query);
 		if (hit.time < (T)1 && hit.point.z <= T {})
 			result = hit;
 	}

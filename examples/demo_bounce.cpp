@@ -471,7 +471,7 @@ template <typename T> void run() {
 		hop::collision<T> r;
 		hop::segment<T> probe;
 		probe.set_start_dir(body->get_position(), hop::vec3<T>());
-		sim.trace_solid(r, body.get(), probe, TRIGGER_BIT);
+		sim.trace_solid(r, body.get(), probe, {TRIGGER_BIT});
 		return (r.trigger_scope & TRIGGER_BIT) != 0;
 	};
 

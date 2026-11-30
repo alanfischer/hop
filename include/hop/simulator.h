@@ -467,26 +467,32 @@ public:
 	}
 
 	// Trace / test
+	// `query` picks what the trace meets: its collide_with_bits filter whole solids by
+	// collision_scope, and the whole query reaches every traceable (see trace_query.h).
 	void trace_segment(collision<T> & result,
 	                   const segment<T> & seg,
-	                   int collide_with_bits = -1,
+	                   const trace_query & query = default_trace_query,
 	                   solid<T> * ignore = nullptr);
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int collide_with_bits = -1) {
-		trace_solid(result, s, seg, collide_with_bits, config_.average_normals);
+	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg,
+	                 const trace_query & query = default_trace_query) {
+		trace_solid(result, s, seg, query, config_.average_normals);
 	}
 	// average_normals overrides the config for this query alone.
-	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int collide_with_bits,
+	void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query & query,
 	                 bool average_normals);
-	void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s) {
-		hop::test_segment(result, seg, s, config_.epsilon);
+	void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s,
+	                  const trace_query & query = default_trace_query) {
+		hop::test_segment(result, seg, s, config_.epsilon, query);
 	}
 	// `mode` selects how equal-time hits on several of s2's shapes fold into the one
 	// reported contact (see hop::intra_merge). The solver's default is `average`;
 	// overlap/rest queries want `deepest` so their single contact is a real surface.
 	// `discovery` marks speculative margin-shell discovery; see hop::test_solid.
 	void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T margin = T {},
-	                intra_merge mode = intra_merge::average, bool discovery = false) {
-		hop::test_solid(result, s1, seg, s2, config_.epsilon, margin, config_.accurate_narrowphase, mode, discovery);
+	                intra_merge mode = intra_merge::average, bool discovery = false,
+	                const trace_query & query = default_trace_query) {
+		hop::test_solid(result, s1, seg, s2, config_.epsilon, margin, config_.accurate_narrowphase, mode, discovery,
+		                query);
 	}
 
 	int count_active_solids() const {
@@ -559,12 +565,12 @@ private:
 	void report_collisions();
 	void trace_segment_with_current_spacials(collision<T> & result,
 	                                         const segment<T> & seg,
-	                                         int collide_with_bits,
+	                                         const trace_query & query,
 	                                         solid<T> * ignore);
 	void trace_solid_with_current_spacials(collision<T> & result,
 	                                       solid<T> * s,
 	                                       const segment<T> & seg,
-	                                       int collide_with_bits,
+	                                       const trace_query & query,
 	                                       bool average_normals, solid<T> * ignore = nullptr);
 
 	void constraint_link(vec3<T> & result, solid<T> * s, const vec3<T> & solid_pos, const vec3<T> & solid_vel);
@@ -683,6 +689,7 @@ private:
 		num_spacial_collection_ =
 		    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 		const int bits = solid_ptr->collide_with_scope_;
+		const trace_query query {bits};
 
 		auto stop_into = [&](const vec3<T> & n) { // remove the velocity into n
 			const T vn = dot(solid_ptr->velocity_, n);
@@ -744,13 +751,13 @@ private:
 					continue;
 				col.reset();
 				col.time = one;
-				test_solid(col, solid_ptr, path, s2);
+				test_solid(col, solid_ptr, path, s2, zero, intra_merge::average, false, query);
 				consider(col);
 			}
 			if (manager_ && !blocked) {
 				col.reset();
 				col.time = one;
-				manager_->trace_solid(col, solid_ptr, path, bits, zero);
+				manager_->trace_solid(col, solid_ptr, path, query, zero);
 				consider(col);
 			}
 			if (blocked) {
@@ -810,11 +817,11 @@ private:
 			box.maxs.z += m;
 			num_spacial_collection_ =
 			    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
-			trace_solid_with_current_spacials(pc, mover, seg, mover->collide_with_scope_, false, ignore);
+			trace_solid_with_current_spacials(pc, mover, seg, trace_query {mover->collide_with_scope_}, false, ignore);
 			std::swap(spacial_collection_, pushout_collection_);
 			num_spacial_collection_ = saved;
 		} else {
-			trace_solid_with_current_spacials(pc, mover, seg, mover->collide_with_scope_, false, ignore);
+			trace_solid_with_current_spacials(pc, mover, seg, trace_query {mover->collide_with_scope_}, false, ignore);
 		}
 		solid_trace_pair_normal_ = saved_normal; // the caller holds a reference to it
 		if (pc.time >= tr::one()) {
@@ -1327,7 +1334,8 @@ template <typename T> void simulator<T>::update_solid(solid<T> * solid_ptr, T dt
 		}
 
 		path.set_start_end(old_pos, new_pos);
-		trace_solid_with_current_spacials(c, solid_ptr, path, solid_ptr->collide_with_scope_, config_.average_normals);
+		trace_solid_with_current_spacials(c, solid_ptr, path, trace_query {solid_ptr->collide_with_scope_},
+		                                  config_.average_normals);
 
 		if (c.time < one) {
 			sub(left_over, c.point, old_pos);
@@ -1539,7 +1547,7 @@ template <typename T> void simulator<T>::update_solid(solid<T> * solid_ptr, T dt
 				// then reports as a start-overlap.
 				path.set_start_end(old_pos, new_pos);
 				collision<T> nudge;
-				trace_solid_with_current_spacials(nudge, solid_ptr, path, solid_ptr->collide_with_scope_, false);
+				trace_solid_with_current_spacials(nudge, solid_ptr, path, trace_query {solid_ptr->collide_with_scope_}, false);
 				if (nudge.time < one)
 					new_pos.set(old_pos);
 				break;
@@ -1738,6 +1746,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 	path.set_start_end(old_pos, sweep_end);
 
 	const int bits = solid_ptr->collide_with_scope_;
+	const trace_query query {bits};
 	collision<T> col;
 	// This tick's manifold against the partner currently being tested. Regenerated per
 	// partner (nothing here persists across ticks — see add_or_refresh_manifold).
@@ -1793,7 +1802,8 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		}
 		if (manifold_count == 0 && worth_clipping) {
 			manifold_count = hop::manifold_for_solids(manifold, max_manifold_points, col,
-			                                          solid_ptr, partner, config_.speculative_margin, config_.epsilon);
+			                                          solid_ptr, partner, config_.speculative_margin, config_.epsilon,
+			                                          query);
 			// Only a clipped manifold may be mirrored: the fallback below carries this
 			// body's own closing distance, which means nothing to the partner.
 			manifold_is_shared = manifold_count > 0 && partner != nullptr;
@@ -1909,7 +1919,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 
 		col.reset();
 		col.time = one;
-		test_solid(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true);
+		test_solid(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true, query);
 		if (col.time >= one && col.depth <= zero && (s2->inv_mass_ <= zero || !s2->active_)) {
 			// The narrowphase does not report an overlap the mover is heading out of,
 			// and between two awake bodies that loses nothing: the one heading in
@@ -1923,7 +1933,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 			here.set_start_end(old_pos, old_pos);
 			col.reset();
 			col.time = one;
-			test_solid(col, solid_ptr, here, s2, config_.speculative_margin, intra_merge::average, true);
+			test_solid(col, solid_ptr, here, s2, config_.speculative_margin, intra_merge::average, true, query);
 		}
 		if (col.time >= one && col.depth <= zero)
 			continue; // not within the inflated shell and not swept into this tick
@@ -1944,7 +1954,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 	if (manager_) {
 		col.reset();
 		col.time = one;
-		manager_->trace_solid(col, solid_ptr, path, bits, config_.speculative_margin);
+		manager_->trace_solid(col, solid_ptr, path, query, config_.speculative_margin);
 		const bool path_hit = col.time < one || col.depth > zero;
 		// Static world geometry runs no discovery either, so also ask where the body
 		// stands, as for an immovable solid above. The manager returns one merged
@@ -1958,7 +1968,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 			segment<T> here;
 			here.set_start_end(old_pos, old_pos);
 			here_col.time = one;
-			manager_->trace_solid(here_col, solid_ptr, here, bits, config_.speculative_margin);
+			manager_->trace_solid(here_col, solid_ptr, here, query, config_.speculative_margin);
 			here_hit = here_col.time < one || here_col.depth > zero;
 		}
 		if (!path_hit && here_hit) {
@@ -2462,7 +2472,7 @@ template <typename T> void simulator<T>::report_collisions() {
 template <typename T>
 void simulator<T>::trace_segment(collision<T> & result,
                                  const segment<T> & seg,
-                                 int collide_with_bits,
+                                 const trace_query & query,
                                  solid<T> * ignore) {
 	vec3<T> ep;
 	seg.get_end_point(ep);
@@ -2471,11 +2481,11 @@ void simulator<T>::trace_segment(collision<T> & result,
 	total.merge(ep);
 	num_spacial_collection_ =
 	    find_solids_in_aa_box(total, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
-	trace_segment_with_current_spacials(result, seg, collide_with_bits, ignore);
+	trace_segment_with_current_spacials(result, seg, query, ignore);
 }
 
 template <typename T>
-void simulator<T>::trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int collide_with_bits,
+void simulator<T>::trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query & query,
                                bool average_normals) {
 	vec3<T> end;
 	seg.get_end_point(end);
@@ -2492,30 +2502,30 @@ void simulator<T>::trace_solid(collision<T> & result, solid<T> * s, const segmen
 	add(box.maxs, lb.maxs);
 	num_spacial_collection_ =
 	    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
-	trace_solid_with_current_spacials(result, s, seg, collide_with_bits, average_normals);
+	trace_solid_with_current_spacials(result, s, seg, query, average_normals);
 }
 
 
 template <typename T>
 void simulator<T>::trace_segment_with_current_spacials(collision<T> & result,
                                                        const segment<T> & seg,
-                                                       int collide_with_bits,
+                                                       const trace_query & query,
                                                        solid<T> * ignore) {
 	result.reset();
 
 	collision<T> col;
 	for (int i = 0; i < num_spacial_collection_; ++i) {
 		auto * s2 = spacial_collection_[i];
-		if (s2 != ignore && (collide_with_bits & s2->collision_scope_) != 0) {
+		if (s2 != ignore && query.meets(s2->collision_scope_)) {
 			col.time = tr::one();
-			test_segment(col, seg, s2);
+			test_segment(col, seg, s2, query);
 			hop::merge_collision(result, col, config_.epsilon, config_.average_normals);
 		}
 	}
 
 	if (manager_) {
 		col.time = tr::one();
-		manager_->trace_segment(col, seg, collide_with_bits);
+		manager_->trace_segment(col, seg, query);
 		hop::merge_collision(result, col, config_.epsilon, config_.average_normals);
 	}
 
@@ -2529,27 +2539,27 @@ template <typename T>
 void simulator<T>::trace_solid_with_current_spacials(collision<T> & result,
                                                      solid<T> * s,
                                                      const segment<T> & seg,
-                                                     int collide_with_bits,
+                                                     const trace_query & query,
                                                      bool average_normals,
                                                      solid<T> * ignore) {
 	result.reset();
-	if (collide_with_bits == 0)
+	if (query.collide_with_bits == 0)
 		return;
 
 	collision<T> col;
 	for (int i = 0; i < num_spacial_collection_; ++i) {
 		auto * s2 = spacial_collection_[i];
-		if (s != s2 && s2 != ignore && (collide_with_bits & s2->collision_scope_) != 0 && s->should_collide(s2) &&
+		if (s != s2 && s2 != ignore && query.meets(s2->collision_scope_) && s->should_collide(s2) &&
 		    s2->should_collide(s)) {
 			col.time = tr::one();
-			test_solid(col, s, seg, s2);
+			test_solid(col, s, seg, s2, T {}, intra_merge::average, false, query);
 			hop::merge_collision(result, col, config_.epsilon, average_normals, &solid_trace_pair_normal_);
 		}
 	}
 
 	if (manager_) {
 		col.time = tr::one();
-		manager_->trace_solid(col, s, seg, collide_with_bits, T {});  // exact: swept query / public API
+		manager_->trace_solid(col, s, seg, query, T {});  // exact: swept query / public API
 		hop::merge_collision(result, col, config_.epsilon, average_normals, &solid_trace_pair_normal_);
 	}
 

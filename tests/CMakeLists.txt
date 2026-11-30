@@ -43,6 +43,10 @@ target_link_libraries(test_manifold_single PRIVATE hop)
 target_compile_definitions(test_manifold_single PRIVATE HOP_MAX_MANIFOLD_POINTS=1)
 add_test(NAME test_manifold_single COMMAND test_manifold_single)
 
+add_executable(test_trace_query test_trace_query.cpp)
+target_link_libraries(test_trace_query PRIVATE hop)
+add_test(NAME test_trace_query COMMAND test_trace_query)
+
 add_executable(test_collision test_collision.cpp)
 target_link_libraries(test_collision PRIVATE hop)
 add_test(NAME test_collision COMMAND test_collision)

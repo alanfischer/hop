@@ -30,4 +30,5 @@
 #include <hop/shape.h>
 #include <hop/simulator.h>
 #include <hop/solid.h>
+#include <hop/trace_query.h>
 #include <hop/traceable.h>

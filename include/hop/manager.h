@@ -2,6 +2,7 @@
 
 #include <hop/collision.h>
 #include <hop/math/segment.h>
+#include <hop/trace_query.h>
 
 #include <vector>
 
@@ -23,7 +24,8 @@ template <typename T> class solid;
 //      static trimesh registered outside hop. The simulator calls these
 //      after its own per-solid loop and folds the result into the same
 //      collision<T>. Managers that only accelerate broad-phase (like
-//      bvh_manager) leave them as no-ops.
+//      bvh_manager) leave them as no-ops. `query` is the trace's, with the
+//      same contract as a traceable's (see traceable.h).
 //
 //      trace_solid takes a `margin` (0 = exact). Under the speculative-contacts
 //      pipeline the simulator passes speculative_margin during discovery so near-resting
@@ -50,8 +52,9 @@ public:
 	// drained first — they can crowd out the moving bodies the caller actually wanted.
 	virtual int find_solids_in_aa_box(const aa_box<T> & box, solid<T> * solids[], int max_solids,
 	                                  int collide_with_bits = -1) = 0;
-	virtual void trace_segment(collision<T> & result, const segment<T> & seg, int collide_with_bits) = 0;
-	virtual void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, int collide_with_bits, T margin) = 0;
+	virtual void trace_segment(collision<T> & result, const segment<T> & seg, const trace_query & query) = 0;
+	virtual void trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query & query,
+	                         T margin) = 0;
 	virtual void pre_update(T dt) = 0;
 	virtual void post_update(T dt) = 0;
 	virtual void pre_update(solid<T> * s, T dt) = 0;
