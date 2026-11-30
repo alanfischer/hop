@@ -1196,6 +1196,26 @@ inline int cso_signed_distance(const convex_solid<T> & cso, const vec3<T> & x, T
 	return best;
 }
 
+// Sweeps the config point from the origin by `motion` through a CSO plane set,
+// inflated first by `margin` (which changes `cso`), with conservative advancement on
+// the plane-exact signed distance: no GJK simplex, no fixed-point precision loss.
+template <typename T>
+inline void sweep_cso(gjk_sweep_result<T> & res, convex_solid<T> & cso, const vec3<T> & motion, T margin, T epsilon,
+                      bool discovery = false) {
+	if (margin > T {})
+		for (auto & p : cso.planes)
+			p.distance = p.distance + margin;
+	conservative_advance<T>(res, motion, T {} /*combined_radius*/, epsilon,
+	    [&](const vec3<T> & xA, const vec3<T> &, T & dist, vec3<T> & n, bool & deep) {
+		    deep = false;
+		    const int bi = cso_signed_distance(cso, xA, dist);
+		    if (bi >= 0)
+			    n.set(cso.planes[bi].normal); // outward from the target toward the mover
+		    else
+			    n.reset();
+	    }, discovery);
+}
+
 // Oriented polytope×polytope swept trace. Mirrors trace_pair_gjk's placement math
 // (Ri = solid_orientation · shape_local_rotation; base = solid_position +
 // solid_orientation · local_position), builds N relative to the mover's reference
@@ -1228,9 +1248,6 @@ inline void trace_pair_oriented_polytope(collision<T> & col, const segment<T> & 
 		return; // malformed convex — leave col untouched (no hit)
 
 	build_polytope_cso(cso, A, B, epsilon);
-	if (margin > T {})
-		for (auto & p : cso.planes)
-			p.distance = p.distance + margin;
 
 	// Sweep the config point (origin, moving by seg.direction) through N using
 	// conservative advancement, with the CSO's exact deepest-face signed distance as
@@ -1243,15 +1260,7 @@ inline void trace_pair_oriented_polytope(collision<T> & col, const segment<T> & 
 	// d_i)`, so there is no GJK simplex and no fixed-point precision loss. Signed:
 	// >0 separated (the true surface gap), ~0 touching, <0 penetrating.
 	gjk_sweep_result<T> res;
-	conservative_advance<T>(res, seg.direction, T {} /*combined_radius*/, epsilon,
-	    [&](const vec3<T> & xA, const vec3<T> &, T & dist, vec3<T> & n, bool & deep) {
-		    deep = false;
-		    const int bi = cso_signed_distance(cso, xA, dist);
-		    if (bi >= 0)
-			    n.set(cso.planes[bi].normal); // outward from N = outward from B(target) toward A(mover)
-		    else
-			    n.reset();
-	    }, discovery);
+	sweep_cso(res, cso, seg.direction, margin, epsilon, discovery);
 	if (res.valid && res.hit) {
 		col.time = res.time;
 		col.normal.set(res.normal);

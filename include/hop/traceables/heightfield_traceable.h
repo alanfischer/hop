@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hop/hop.h>
+#include <cstdint>
 #include <type_traits>
 #include <vector>
 
@@ -10,8 +11,9 @@
 // HeightMapShape3D. Unlike the trimesh traceable it stores no triangles and no BVH — the
 // grid is implicit, so the broadphase is direct arithmetic (the cell range under
 // a query's AABB) and each cell's two triangles are generated on the fly. This
-// keeps a 1024² terrain at ~the height array's size instead of ~millions of
-// triangles + a BVH. Per-triangle collision is the shared tri:: logic.
+// keeps a 1024² terrain at ~the height array's size (plus a byte of edge flags per
+// cell) instead of ~millions of triangles + a BVH. Per-triangle collision is the
+// shared tri:: logic.
 //
 // Frame: heights/spacing are baked with a scale at build time (hop solids carry
 // no scale); the grid is centred on `origin`. Queries arrive in solid-local space (caller passes
@@ -49,6 +51,7 @@ public:
 			if (k == 0 || h < min_h_) min_h_ = h;
 			if (k == 0 || h > max_h_) max_h_ = h;
 		}
+		find_active_edges();
 	}
 
 	void get_bound(hop::aa_box<T> & result) override {
@@ -126,7 +129,7 @@ public:
 					    hop::vec3<T> a, b, c, n;
 					    for (int k = 0; k < 2; ++k) {
 						    cell_triangle(i, j, k, a, b, c, n);
-						    visit(a, b, c, n, triangle_id(i, j, k), active_edges(i, j, k, a, b, c, n));
+						    visit(a, b, c, n, triangle_id(i, j, k), active_[j * (width_ - 1) + i] >> (3 * k) & tri::all_edges);
 					    }
 				    }
 		    });
@@ -135,6 +138,7 @@ public:
 private:
 	int width_ = 0, depth_ = 0;
 	std::vector<T> heights_;
+	std::vector<uint8_t> active_;  // per cell: triangle 0's edge mask, then triangle 1's above it
 	hop::vec3<T> origin_;
 	T cell_x_ = tr::one(), cell_z_ = tr::one();
 	T half_x_ {}, half_z_ {};
@@ -182,6 +186,17 @@ private:
 		hop::normalize_carefully(n, T {});
 	}
 
+	void find_active_edges() {
+		active_.assign(width_ > 1 && depth_ > 1 ? (width_ - 1) * (depth_ - 1) : 0, 0);
+		for (int j = 0; j + 1 < depth_; ++j)
+			for (int i = 0; i + 1 < width_; ++i)
+				for (int t = 0; t < 2; ++t) {
+					hop::vec3<T> a, b, c, n;
+					cell_triangle(i, j, t, a, b, c, n);
+					active_[j * (width_ - 1) + i] |= uint8_t(active_edges(i, j, t, a, b, c, n) << (3 * t));
+				}
+	}
+
 	// The active-edge mask (see tri::edge_is_active) of cell (i, j)'s t-th triangle,
 	// corners a, b, c and normal n as cell_triangle gives them. Each edge's neighbour
 	// is the other triangle of the cell (the diagonal) or of the next cell over; an edge
@@ -209,11 +224,6 @@ private:
 				active &= ~(1u << k);
 		}
 		return active;
-	}
-
-	static void add_box(hop::aa_box<T> & out, const hop::vec3<T> & o, const hop::aa_box<T> & b) {
-		out.mins.x = o.x + b.mins.x; out.mins.y = o.y + b.mins.y; out.mins.z = o.z + b.mins.z;
-		out.maxs.x = o.x + b.maxs.x; out.maxs.y = o.y + b.maxs.y; out.maxs.z = o.z + b.maxs.z;
 	}
 
 	// Continuous grid coords of a local x/z.

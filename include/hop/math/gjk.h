@@ -316,6 +316,12 @@ inline void gjk_core_distance(SupA && supportA, SupB && supportB, const vec3<T> 
 	finalize();
 }
 
+// The contact tolerance conservative_advance stops within: `epsilon`, but never under
+// 1 mm. Callers that judge its hits by the same measure use this.
+template <typename T> inline T ca_tolerance(T epsilon) {
+	return scalar_traits<T>::max_val(epsilon, scalar_traits<T>::from_milli(1));
+}
+
 // Result of a conservative-advancement sweep.
 template <typename T>
 struct gjk_sweep_result {
@@ -362,7 +368,7 @@ inline void conservative_advance(gjk_sweep_result<T> & res, const vec3<T> & moti
 	res.time = one;
 	res.depth = zero;
 
-	const T tol = tr::max_val(epsilon, tr::from_milli(1));
+	const T tol = ca_tolerance(epsilon);
 	const T eps2 = tr::epsilon_squared(epsilon); // representable even in fixed16 (epsilon² underflows there)
 	// "Tangential" is measured relative to the motion length, not an absolute
 	// epsilon: a body settling under gravity has a tiny-but-real approach (~the

@@ -322,6 +322,14 @@ template <typename T> struct local_polytope {
 	hop::aa_box<T> bound;         // relative
 };
 
+// Per-thread scratch for the polytope path: clear() keeps capacity, so a warm tick
+// allocates nothing.
+template <typename T> struct polytope_scratch {
+	local_polytope<T> mover;
+	hop::world_polytope<T> triangle;
+	hop::convex_solid<T> cso;
+};
+
 // Fills `out` for a box or convex shape; false for anything else. `Rt` takes world
 // directions into the target's frame.
 template <typename T>
@@ -341,14 +349,9 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T> * s, hop
 	if (out.shape.empty())
 		return false;
 	if (out.shape.is_box) {
-		const auto & q = out.shape.edges;
-		const auto & h = out.shape.half;
-		hop::vec3<T> ext(tr::abs(q[0].x) * h.x + tr::abs(q[1].x) * h.y + tr::abs(q[2].x) * h.z,
-		                 tr::abs(q[0].y) * h.x + tr::abs(q[1].y) * h.y + tr::abs(q[2].y) * h.z,
-		                 tr::abs(q[0].z) * h.x + tr::abs(q[1].z) * h.y + tr::abs(q[2].z) * h.z);
+		hop::rotate_aabb(out.bound, sh->get_box(), R);
+		hop::add(out.bound, base);
 		out.centre = out.shape.center;
-		hop::sub(out.bound.mins, out.centre, ext);
-		hop::add(out.bound.maxs, out.centre, ext);
 		return true;
 	}
 	const auto & v = out.shape.verts;
@@ -358,24 +361,27 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T> * s, hop
 		out.bound.merge(p);
 		hop::add(sum, p);
 	}
-	const T n = tr::from_int(static_cast<int>(v.size()));
-	out.centre = hop::vec3<T>(sum.x / n, sum.y / n, sum.z / n);
+	hop::div(out.centre, sum, tr::from_int(static_cast<int>(v.size())));
 	return true;
 }
 
-// Per-(polytope, triangle) swept/recover in the target's local frame. Writes local
-// results like capsule_local_vs_triangle. `active` is the triangle's active-edge mask.
+// Per-(polytope, triangle) swept/recover in the target's local frame, for the mover
+// in `scratch.mover`. Writes local results like capsule_local_vs_triangle. `active` is
+// the triangle's active-edge mask.
 template <typename T>
-inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const hop::segment<T> & local_seg,
+inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop::segment<T> & local_seg,
                                        bool is_static, T margin, const hop::vec3<T> & a, const hop::vec3<T> & b,
                                        const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
                                        hop::collision<T> & result, bool & found, T & best_depth) {
 	using tr = hop::scalar_traits<T>;
+	const local_polytope<T> & mover = scratch.mover;
 	const hop::vec3<T> & o = local_seg.origin;
 	hop::vec3<T> corner[3];
 	hop::sub(corner[0], a, o);
 	hop::sub(corner[1], b, o);
 	hop::sub(corner[2], c, o);
+	const T h = hop::dot(face_n, corner[0]);
+	const T tol = hop::ca_tolerance(contact_eps<T>());
 
 	// The triangle's own plane is one of the CSO's. If it separates the mover over the
 	// whole motion (beyond the contact tolerance for a sweep), nothing else can touch,
@@ -383,8 +389,7 @@ inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const ho
 	{
 		T along, against;
 		mover.shape.support_pair(face_n, along, against);
-		const T h = hop::dot(face_n, corner[0]);
-		const T reach = is_static ? T {} : tr::max_val(contact_eps<T>(), tr::from_milli(1));
+		const T reach = is_static ? T {} : tol;
 		const T moved = hop::dot(face_n, local_seg.direction);
 		const T above = -against - h - margin;  // the gap in front of the face, at the start
 		const T below = h - along - margin;     // the gap behind it
@@ -394,19 +399,14 @@ inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const ho
 			return;
 	}
 
-	thread_local hop::world_polytope<T> tri;
-	thread_local hop::convex_solid<T> cso;
-	hop::build_triangle_polytope(tri, corner[0], corner[1], corner[2], face_n, contact_eps<T>());
-	hop::build_polytope_cso(cso, mover.shape, tri, contact_eps<T>());
-	if (margin > T {})
-		for (auto & p : cso.planes)
-			p.distance = p.distance + margin;
+	hop::convex_solid<T> & cso = scratch.cso;
+	hop::build_triangle_polytope(scratch.triangle, corner[0], corner[1], corner[2], face_n, contact_eps<T>());
+	hop::build_polytope_cso(cso, mover.shape, scratch.triangle, contact_eps<T>());
 
 	// The normal a contact reports. Distances and times always come from the CSO, so a
 	// contact exists only where the mover truly touches the triangle. If what it
 	// touches is an inactive edge, or a corner on two of them, the contact takes the
 	// face's normal, on the side the mover's centre is. True when it did.
-	const T h = hop::dot(face_n, corner[0]);
 	const T feature_tol = tr::from_milli(1);
 	auto on_seam = [&](const hop::vec3<T> & x, hop::vec3<T> & n) {
 		// The touching feature: the corners furthest along n.
@@ -418,8 +418,8 @@ inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const ho
 		for (int k = 0; k < 3; ++k)
 			if (d[k] >= top - feature_tol)
 				on |= 1u << k;
-		if (on == 7)
-			return false;  // the face
+		if (on == all_edges)
+			return false;  // all three corners: the face
 		// The edges the feature lies on: one for an edge, two for a corner.
 		unsigned edges = 0;
 		for (int k = 0; k < 3; ++k)
@@ -445,6 +445,9 @@ inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const ho
 	};
 
 	if (is_static) {
+		if (margin > T {})
+			for (auto & p : cso.planes)
+				p.distance = p.distance + margin;
 		T dist;
 		const int bi = hop::cso_signed_distance(cso, hop::vec3<T>(), dist);
 		if (dist > T {})
@@ -465,16 +468,11 @@ inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const ho
 	}
 
 	hop::gjk_sweep_result<T> res;
-	hop::conservative_advance<T>(res, local_seg.direction, T {}, contact_eps<T>(),
-	    [&](const hop::vec3<T> & x, const hop::vec3<T> &, T & dist, hop::vec3<T> & n, bool & deep) {
-		    deep = false;
-		    n.set(cso.planes[hop::cso_signed_distance(cso, x, dist)].normal);
-	    });
+	hop::sweep_cso(res, cso, local_seg.direction, margin, contact_eps<T>());
 	if (!res.valid || !res.hit)
 		return;
 	hop::vec3<T> x;
 	hop::mul(x, local_seg.direction, res.time);
-	const T tol = tr::max_val(contact_eps<T>(), tr::from_milli(1));
 	const T tangential = hop::length(local_seg.direction) * tr::from_milli(1);
 	if (res.depth <= tol) {
 		// A graze: met where two of the obstacle's planes meet, running along one of
@@ -544,51 +542,38 @@ inline void trace_solid_triangles(hop::collision<T> & result, hop::solid<T> * s,
 	bool found = false;
 	T best_depth = T {};
 
-	// The local query box: `box` around the start, merged with it around the end.
-	auto swept = [&](hop::aa_box<T> box) {
-		if (!is_static) {
-			hop::aa_box<T> end = box;
-			hop::add(end.mins, local_seg.direction);
-			hop::add(end.maxs, local_seg.direction);
-			box.merge(end);
-		}
-		return box;
-	};
-
-	thread_local local_polytope<T> poly;
+	thread_local polytope_scratch<T> scratch;
 	for (const auto & sh_ptr : s->get_shapes()) {
 		hop::shape<T> * sh = sh_ptr.get();
-		hop::vec3<T> p1w, p2w;
-		T radius;
-		if (mover_world_capsule(s, sh, seg.origin, p1w, p2w, radius)) {
-			hop::vec3<T> p1, p2, t;
+		// The shape in the local frame, and the box around it at the start.
+		hop::vec3<T> p1w, p2w, p1, p2;
+		T radius {};
+		hop::aa_box<T> q;
+		const bool spine = mover_world_capsule(s, sh, seg.origin, p1w, p2w, radius);
+		if (spine) {
+			hop::vec3<T> t;
 			hop::sub(t, p1w, position); hop::mul(p1, Rt, t);
 			hop::sub(t, p2w, position); hop::mul(p2, Rt, t);
-			hop::aa_box<T> q;
 			spine_aabb(q, p1, p2, radius);
-			enumerate(swept(q), [&](const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-			                        const hop::vec3<T> & face_n, uintptr_t id, unsigned) {
-				if (culls_solid(query, face_n, a, local_seg.origin))
-					return;
-				query_triangle(query, id, local, found, best_depth, [&] {
-					capsule_local_vs_triangle(p1, p2, radius, local_seg, is_static, margin,
-					    a, b, c, face_n, local, found, best_depth);
-				});
-			});
-			continue;
-		}
-		if (!mover_local_polytope(poly, s, sh, Rt))
+		} else if (mover_local_polytope(scratch.mover, s, sh, Rt)) {
+			q = scratch.mover.bound + local_seg.origin;
+		} else {
 			continue;  // a traceable mover has no sweep against a mesh
-		hop::aa_box<T> q = poly.bound;
-		hop::add(q.mins, local_seg.origin);
-		hop::add(q.maxs, local_seg.origin);
-		enumerate(swept(q), [&](const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-		                        const hop::vec3<T> & face_n, uintptr_t id, unsigned active) {
+		}
+		if (!is_static)
+			q.merge(q + local_seg.direction);
+
+		enumerate(q, [&](const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
+		                 const hop::vec3<T> & face_n, uintptr_t id, unsigned active) {
 			if (culls_solid(query, face_n, a, local_seg.origin))
 				return;
 			query_triangle(query, id, local, found, best_depth, [&] {
-				polytope_local_vs_triangle(poly, local_seg, is_static, margin, a, b, c, face_n, active,
-				    local, found, best_depth);
+				if (spine)
+					capsule_local_vs_triangle(p1, p2, radius, local_seg, is_static, margin,
+					    a, b, c, face_n, local, found, best_depth);
+				else
+					polytope_local_vs_triangle(scratch, local_seg, is_static, margin, a, b, c, face_n, active,
+					    local, found, best_depth);
 			});
 		});
 	}
