@@ -38,6 +38,7 @@ See `docs/rotation_plan.md` for the full roadmap and the per-phase design notes.
 - **Constraint system** with spring constants, damping, and distance thresholds; anchors live in each body's local frame and rotate with it, so an off-center anchor torques a dynamic body through its lever arm
 - **Rigid joints** — ball-socket pins with optional cone-twist angular limits, solved as velocity impulses plus a mass-weighted position pass, which is enough to hang a 21-body ragdoll off 20 of them. A mass-weighted pass cannot close a joint whose ends are BOTH held, though, and nothing else bounds how far a pin may be pried open, so `simulator_config::joint_projection` adds a last-resort geometric pass that moves the dependent end of an over-stretched joint by the excess — bounded error, bought with penetration
 - **Deactivation/sleeping** for inactive solids
+- **Mesh traceables** — triangle meshes (`trimesh_traceable`, BVH-accelerated), heightfield grids (`heightfield_traceable`) and half-spaces (`plane_traceable`), as optional headers in `include/hop/traceables/`. Attach one to a static solid as a `traceable` shape
 - **BVH spatial acceleration** — bounding volume hierarchy for broad-phase collision queries via `bvh_manager`
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
@@ -80,7 +81,7 @@ pick.collide_with_bits = SOLID | FLUID;  // a traceable tests these per triangle
 pick.cull_back_faces = true;             // front faces only, for this query alone
 pick.accept = [&](uintptr_t tri) { return room_of[tri] == room; };  // optional veto
 sim->trace_segment(result, ray, pick);
-// result.user_id names the feature hit: hop-godot's trimesh reports the triangle index
+// result.user_id names the feature hit: trimesh_traceable reports the triangle index
 ```
 
 A body's own sweeps pass its `collide_with_scope` and nothing else. A traceable skips a
@@ -105,7 +106,7 @@ Traceable implementations **must** add an explicit zero-direction branch.  The c
 3. Project `local_origin` onto the original triangle plane and run a barycentric in-triangle test.
 4. On a hit, set `result.time = T{}` and return.
 
-See `HopTrimeshTraceable::trace_solid` in `hop-godot` for a reference implementation.
+See `trimesh_traceable::trace_solid` in `include/hop/traceables/` for a reference implementation.
 
 ### Migrating a custom `traceable` for rotation
 
@@ -315,6 +316,11 @@ include/hop/
   bvh.h                  # bounding volume hierarchy
   bvh_manager.h          # BVH-based manager implementation
   traceable.h            # custom shape interface
+  traceables/            # optional, not in hop.h
+    triangle_collision.h # per-triangle sweeps shared by the mesh traceables
+    trimesh_traceable.h  # triangle mesh over a BVH
+    heightfield_traceable.h # regular height grid
+    plane_traceable.h    # infinite half-space
   fwd.h                  # forward declarations
   math/
     vec3.h               # 3D vector

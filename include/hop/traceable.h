@@ -30,7 +30,7 @@ template <typename T> class solid;
 //
 //                   Recommended pattern: check `dot(dir, dir) == T{}` at the
 //                   top of trace_solid and run a static Minkowski-sum overlap
-//                   check (see HopTrimeshTraceable for a reference
+//                   check (see trimesh_traceable for a reference
 //                   implementation).
 //
 //                   When returning t=0 (overlap), also set `result.depth` to
@@ -60,7 +60,7 @@ template <typename T> class solid;
 //                   `r = impact - solid_position`.  collide.h does not fabricate
 //                   one for traceables, so a trace that leaves impact unset
 //                   reports the origin (0,0,0).  The built-in
-//                   traceables fill it; see HopTrimeshTraceable / HopPlaneTraceable.
+//                   traceables fill it; see trimesh_traceable / plane_traceable.
 //
 // QUERY (both calls): `query` says which of the traceable's features this trace
 // meets. A feature it rejects is absent: skip it and keep searching, so the next

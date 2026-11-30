@@ -91,3 +91,11 @@ add_test(NAME test_gib_spin COMMAND test_gib_spin)
 add_executable(test_alloc test_alloc.cpp)
 target_link_libraries(test_alloc PRIVATE hop)
 add_test(NAME test_alloc COMMAND test_alloc)
+
+add_executable(test_trimesh_traceable test_trimesh_traceable.cpp)
+target_link_libraries(test_trimesh_traceable PRIVATE hop)
+add_test(NAME test_trimesh_traceable COMMAND test_trimesh_traceable)
+
+add_executable(test_heightfield_traceable test_heightfield_traceable.cpp)
+target_link_libraries(test_heightfield_traceable PRIVATE hop)
+add_test(NAME test_heightfield_traceable COMMAND test_heightfield_traceable)
