@@ -1561,6 +1561,109 @@ template <typename T> static void test_box_stack(const char * label) {
 	printf("OK\n");
 }
 
+// A ray as long as in_trace_range allows still hits every shape type, segment and swept
+// sphere alike, axis-aligned and rotated. Past it the quadratics square
+// displacement x distance and overflow (sphere and capsule missed from 1e19 in float).
+template <typename T> static void test_longest_trace(const char * label) {
+	using tr = scalar_traits<T>;
+	using V = vec3<T>;
+	printf("  longest_trace[%s]: ", label);
+	auto make = [](int i) {
+		switch (i) {
+		case 0: return std::make_shared<shape<T>>(aa_box<T>(V(-1, -1, -1), V(1, 1, 1)));
+		case 1: return std::make_shared<shape<T>>(sphere<T>(V {}, 1));
+		case 2: return std::make_shared<shape<T>>(capsule<T>(V(0, 0, -1), V(0, 0, 2), 1));
+		default: return std::make_shared<shape<T>>(make_convex_cube<T>(1));
+		}
+	};
+	for (int rotated = 0; rotated < 2; ++rotated) {
+		for (int i = 0; i < 4; ++i) {
+			simulator<T> sim;
+			sim.set_gravity(V {});
+			auto target = std::make_shared<solid<T>>();
+			target->set_infinite_mass();
+			target->set_position(V(1000, T(0.25), T(0.25)));
+			if (rotated) {
+				quat<T> q;
+				set_quat_from_axis_angle(q, V(T(0.267), T(0.535), T(0.802)), T(0.6));
+				mat3<T> m;
+				set_mat3_from_quat(m, q);
+				target->set_orientation(m);
+			}
+			target->add_shape(make(i));
+			sim.add_solid(target);
+			auto mover = std::make_shared<solid<T>>();
+			mover->add_shape(std::make_shared<shape<T>>(sphere<T>(V {}, T(0.5))));
+			mover->set_position(V(0, 500, 0));
+			sim.add_solid(mover);
+
+			segment<T> seg;
+			seg.direction = V(tr::max_trace_component(), 0, 0);
+			collision<T> r;
+			sim.trace_segment(r, seg);
+			assert(r.time < tr::one() && r.point.x > 997 && r.point.x < 1000);
+			sim.trace_solid(r, mover.get(), seg);
+			assert(r.time < tr::one() && r.point.x > 996 && r.point.x < 1000);
+		}
+	}
+	printf("OK\n");
+}
+
+// Rounded shapes far from the ray origin. b² − a·c cancelled the radius away (a sphere
+// 30000 out lost r = 1 entirely): hits landed 1-30 units short or missed.
+template <typename T> static void test_far_rounded_trace(const char * label) {
+	using V = vec3<T>;
+	printf("  far_rounded_trace[%s]: ", label);
+	for (T dist : { T(10), T(1000), T(30000), T(99000) }) {
+		for (int i = 0; i < 2; ++i) {
+			simulator<T> sim;
+			sim.set_gravity(V {});
+			auto target = std::make_shared<solid<T>>();
+			target->set_infinite_mass();
+			target->set_position(V(dist + 1, T(0.25), T(0.25)));
+			if (i == 0)
+				target->add_shape(std::make_shared<shape<T>>(sphere<T>(V {}, 1)));
+			else
+				target->add_shape(std::make_shared<shape<T>>(capsule<T>(V(0, 0, -1), V(0, 0, 2), 1)));
+			sim.add_solid(target);
+			auto ball = std::make_shared<solid<T>>();
+			ball->add_shape(std::make_shared<shape<T>>(sphere<T>(V {}, T(0.5))));
+			ball->set_position(V(0, 500, 0));
+			sim.add_solid(ball);
+
+			// The first hit's x, from the closest approach in y and z (0.125 for the
+			// sphere's centre, 0.0625 for the capsule's z-axis spine).
+			const double perp2 = i == 0 ? 0.125 : 0.0625;
+			segment<T> seg;
+			seg.direction = V(dist * 4, 0, 0);
+			collision<T> r;
+			sim.trace_segment(r, seg);
+			assert(r.time < 1 && std::fabs(r.point.x - (dist + 1 - std::sqrt(1 - perp2))) < 0.02);
+			sim.trace_solid(r, ball.get(), seg);
+			assert(r.time < 1 && std::fabs(r.point.x - (dist + 1 - std::sqrt(2.25 - perp2))) < 0.02);
+		}
+
+		// Crossing spines: the capsule-capsule interior solve.
+		simulator<T> sim;
+		sim.set_gravity(V {});
+		auto post = std::make_shared<solid<T>>();
+		post->set_infinite_mass();
+		post->set_position(V(dist, 0, 0));
+		post->add_shape(std::make_shared<shape<T>>(capsule<T>(V(0, 0, -1), V(0, 0, 2), 1)));
+		sim.add_solid(post);
+		auto bar = std::make_shared<solid<T>>();
+		bar->add_shape(std::make_shared<shape<T>>(capsule<T>(V(0, -1, 0), V(0, 2, 0), T(0.5))));
+		bar->set_position(V(0, 500, 0));
+		sim.add_solid(bar);
+		segment<T> seg;
+		seg.direction = V(dist * 2, 0, 0);
+		collision<T> r;
+		sim.trace_solid(r, bar.get(), seg);
+		assert(r.time < 1 && std::fabs(r.point.x - (dist - T(1.5))) < 0.02);
+	}
+	printf("OK\n");
+}
+
 template <typename T> static void run_all_tests(const char * label) {
 	printf(" [%s]\n", label);
 	test_box_stack<T>(label);
@@ -1701,6 +1804,10 @@ int main() {
 	printf("test_collision:\n");
 	run_all_tests<float>("float");
 	run_all_tests<fixed16>("fixed16");
+	test_longest_trace<float>("float");
+	test_longest_trace<double>("double");
+	test_far_rounded_trace<float>("float");
+	test_far_rounded_trace<double>("double");
 	printf("test_collision_filter:\n");
 	run_filter_tests<float>("float");
 	run_filter_tests<fixed16>("fixed16");

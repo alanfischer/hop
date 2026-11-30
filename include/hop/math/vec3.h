@@ -208,9 +208,38 @@ template <typename T> inline void cross(vec3<T> & r, const vec3<T> & a, const ve
 	r.z = a.x * b.y - a.y * b.x;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define HOP_COLD __attribute__((cold, noinline))
+#elif defined(_MSC_VER)
+#define HOP_COLD __declspec(noinline)
+#else
+#define HOP_COLD
+#endif
+
+namespace detail {
+// length() overflowed to inf on a finite vector (components past ~1e19 in float):
+// divide by the largest component first so the squares stay finite.
+template <typename T> HOP_COLD void normalize_overflowed(vec3<T> & r, const vec3<T> & v) {
+	using tr = scalar_traits<T>;
+	T m = tr::max_val(tr::abs(v.x), tr::max_val(tr::abs(v.y), tr::abs(v.z)));
+	vec3<T> s { v.x / m, v.y / m, v.z / m };
+	T l = tr::one() / length(s);
+	r.set(s.x * l, s.y * l, s.z * l);
+}
+
+template <typename T> inline bool length_overflowed(T l) {
+	if constexpr (is_fixed_scalar_v<T>)
+		return false;
+	else
+		return std::isinf(l);
+}
+} // namespace detail
+
 template <typename T> inline void normalize(vec3<T> & v) {
 	T l = length(v);
-	if (l > T {}) {
+	if (detail::length_overflowed(l)) {
+		detail::normalize_overflowed(v, v);
+	} else if (l > T {}) {
 		l = scalar_traits<T>::one() / l;
 		v.x *= l;
 		v.y *= l;
@@ -220,7 +249,9 @@ template <typename T> inline void normalize(vec3<T> & v) {
 
 template <typename T> inline void normalize(vec3<T> & r, const vec3<T> & v) {
 	T l = length(v);
-	if (l > T {}) {
+	if (detail::length_overflowed(l)) {
+		detail::normalize_overflowed(r, v);
+	} else if (l > T {}) {
 		l = scalar_traits<T>::one() / l;
 		r.x = v.x * l;
 		r.y = v.y * l;
@@ -232,6 +263,10 @@ template <typename T> inline void normalize(vec3<T> & r, const vec3<T> & v) {
 
 template <typename T> inline bool normalize_carefully(vec3<T> & v, T epsilon) {
 	T l = length(v);
+	if (detail::length_overflowed(l)) {
+		detail::normalize_overflowed(v, v);
+		return true;
+	}
 	if (l > epsilon) {
 		l = scalar_traits<T>::one() / l;
 		v.x *= l;
@@ -244,6 +279,10 @@ template <typename T> inline bool normalize_carefully(vec3<T> & v, T epsilon) {
 
 template <typename T> inline bool normalize_carefully(vec3<T> & r, const vec3<T> & v, T epsilon) {
 	T l = length(v);
+	if (detail::length_overflowed(l)) {
+		detail::normalize_overflowed(r, v);
+		return true;
+	}
 	if (l > epsilon) {
 		l = scalar_traits<T>::one() / l;
 		r.x = v.x * l;

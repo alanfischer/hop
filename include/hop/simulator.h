@@ -469,6 +469,8 @@ public:
 	// Trace / test
 	// `query` picks what the trace meets: its collide_with_bits filter whole solids by
 	// collision_scope, and the whole query reaches every traceable (see trace_query.h).
+	// `seg` must be in_trace_range (segment.h): clip "infinite" rays to the world bounds.
+	// hop doesn't clip for you, since time is a fraction of the segment you passed.
 	void trace_segment(collision<T> & result,
 	                   const segment<T> & seg,
 	                   const trace_query & query = default_trace_query,
@@ -2474,6 +2476,7 @@ void simulator<T>::trace_segment(collision<T> & result,
                                  const segment<T> & seg,
                                  const trace_query & query,
                                  solid<T> * ignore) {
+	assert(in_trace_range(seg) && "trace out of range for T; clip rays to the world bounds");
 	vec3<T> ep;
 	seg.get_end_point(ep);
 	aa_box<T> total;
@@ -2487,6 +2490,7 @@ void simulator<T>::trace_segment(collision<T> & result,
 template <typename T>
 void simulator<T>::trace_solid(collision<T> & result, solid<T> * s, const segment<T> & seg, const trace_query & query,
                                bool average_normals) {
+	assert(in_trace_range(seg) && "trace out of range for T; clip rays to the world bounds");
 	vec3<T> end;
 	seg.get_end_point(end);
 	aa_box<T> box;

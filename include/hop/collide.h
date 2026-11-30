@@ -250,7 +250,11 @@ void trace_capsule_capsule(collision<T> & c,
 		T B = tr::two() * dot(P0, dP);
 		T C = dot(P0, P0) - radius * radius;
 
-		T disc = B * B - tr::four() * A * C;
+		T disc;
+		if constexpr (is_fixed_scalar_v<T>)
+			disc = B * B - tr::four() * A * C;
+		else // = 4·(b² − A·C) with b = B/2, the power-of-two scaling exact
+			disc = tr::four() * detail::sphere_discriminant(P0, dP, A, B * tr::half(), radius, C);
 		if (disc >= zero_val && A > epsilon) {
 			T sqrt_disc = tr::sqrt(disc);
 			T t_hit = (-B - sqrt_disc) / (tr::two() * A);
