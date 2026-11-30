@@ -778,11 +778,31 @@ inline void box_point_core_closest(const vec3<T> & center, const vec3<T> & box_b
 	box_local_result(pl, cl, Rbox, identity, dist, n, epsilon);
 }
 
-// Capsule case: closest point between the spine segment (p0→p1) and the box, by
-// alternating projection — clamp the current spine point onto the box, project that
-// back onto the spine, repeat. Both sets are convex so this converges to the closest
-// pair; the box's axis-aligned faces make it fast (a few steps). A degenerate spine
-// (p0 == p1) collapses to the sphere case in one step.
+// Slope of the squared spine-to-box distance at the spine end l, looking along dir·d;
+// false when that end is in the box.
+template <typename T>
+inline bool box_segment_end_slope(const vec3<T> & l, const vec3<T> & d, const aa_box<T> & box, bool forward,
+                                  T & num) {
+	num = T {};
+	bool outside = false;
+	for (int a = 0; a < 3; ++a) {
+		const T step = forward ? d[a] : -d[a];
+		T g;
+		if (l[a] < box.mins[a] || (l[a] == box.mins[a] && step < T {}))
+			g = l[a] - box.mins[a];
+		else if (l[a] > box.maxs[a] || (l[a] == box.maxs[a] && step > T {}))
+			g = l[a] - box.maxs[a];
+		else
+			continue;
+		outside = true;
+		num += d[a] * g;
+	}
+	return outside;
+}
+
+// Capsule case: closest point between the spine and the box. The squared distance is
+// convex and piecewise quadratic between face-plane cuts, so the first piece whose
+// minimum comes before its end holds it.
 template <typename T>
 inline void box_segment_core_closest(const vec3<T> & p0, const vec3<T> & p1, const vec3<T> & box_base,
                                      const mat3<T> & Rbox, const mat3<T> & RboxT,
@@ -794,26 +814,63 @@ inline void box_segment_core_closest(const vec3<T> & p0, const vec3<T> & p1, con
 	box_to_local(l1, p1, box_base, RboxT, identity);
 	vec3<T> d;
 	sub(d, l1, l0); // spine direction, box-local
-	T dd = length_squared(d);
-	vec3<T> pl(l0), cl;
-	if (dd > T {}) {
-		const T converged = tr::epsilon_squared(epsilon);
-		const int max_iter = 8;
-		for (int i = 0; i < max_iter; ++i) {
-			box_clamp_local(box, pl, cl); // closest box point to the current spine point
-			vec3<T> r;
-			sub(r, cl, l0);
-			T t = tr::clamp(T {}, tr::one(), dot(r, d) / dd); // project it back onto the spine
-			vec3<T> next;
-			mul(next, d, t);
-			add(next, l0);
-			vec3<T> moved;
-			sub(moved, next, pl);
-			pl.set(next);
-			if (length_squared(moved) <= converged)
-				break; // converged
+	T t, slope;
+	// A resting capsule is nearly always closest at an end.
+	if (box_segment_end_slope(l0, d, box, true, slope) && slope >= T {}) {
+		t = T {};
+	} else if (box_segment_end_slope(l1, d, box, false, slope) && slope <= T {}) {
+		t = tr::one();
+	} else {
+		// Only a plane the ends straddle cuts the spine, which keeps |s0| < |d| and the
+		// quotient in range for fixed point.
+		T cuts[8];
+		int nc = 0;
+		cuts[nc++] = T {};
+		for (int a = 0; a < 3; ++a) {
+			const T planes[2] = {box.mins[a], box.maxs[a]};
+			for (const T plane : planes) {
+				const T s0 = plane - l0[a], s1 = plane - l1[a];
+				if ((s0 < T {}) != (s1 < T {})) {
+					const T c = s0 / d[a];
+					int k = nc++;
+					for (; cuts[k - 1] > c; --k)
+						cuts[k] = cuts[k - 1];
+					cuts[k] = c;
+				}
+			}
+		}
+		cuts[nc++] = tr::one();
+		t = tr::one();
+		for (int i = 0; i + 1 < nc; ++i) {
+			const T ta = cuts[i], tb = cuts[i + 1];
+			const T tm = (ta + tb) * tr::half();
+			// Over one piece each axis stays below, above or within the box: f = Σ (g + t·d)².
+			T num {}, den {};
+			for (int a = 0; a < 3; ++a) {
+				const T x = l0[a] + d[a] * tm;
+				T g;
+				if (x < box.mins[a])
+					g = l0[a] - box.mins[a];
+				else if (x > box.maxs[a])
+					g = l0[a] - box.maxs[a];
+				else
+					continue;
+				num += d[a] * g;
+				den += d[a] * d[a];
+			}
+			if (num == T {} && den == T {}) {
+				t = tm; // flat: the spine runs through the box, or alongside it
+				break;
+			}
+			if (-num < tb * den) {
+				t = -num <= ta * den ? ta : -num / den;
+				break;
+			}
 		}
 	}
+	vec3<T> pl, cl;
+	mul(pl, d, t);
+	add(pl, l0);
 	deep = box_clamp_local(box, pl, cl);
 	if (deep) {
 		dist = T {};
