@@ -59,6 +59,15 @@ sim->trace_solid(result, my_solid, seg, {collision_mask});
 bool overlapping = result.time < 1.0f;  // t == 0 means solid is inside
 ```
 
+### Long rays
+
+A trace's segment must be `in_trace_range` (`segment.h`). Debug builds assert this. For
+float, that means finite with no displacement component past `max_trace_component()`
+(1e12). Longer segments overflow the narrowphase and silently miss. For fixed point, the
+end point must not wrap (fixed16 wraps past ±32k). Clip an "infinite" ray to your world
+bounds before tracing. hop doesn't clip it for you: `time` is a fraction of the segment
+you passed, and clipping inside hop would change every reported time.
+
 ### Trace queries
 
 Every trace takes a `hop::trace_query`. Its `collide_with_bits` filter whole solids by

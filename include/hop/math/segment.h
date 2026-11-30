@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hop/math/vec3.h>
+#include <limits>
 
 namespace hop {
 
@@ -47,5 +48,26 @@ template <typename T> struct segment {
 	bool operator==(const segment & s) const { return origin == s.origin && direction == s.direction; }
 	bool operator!=(const segment & s) const { return !(*this == s); }
 };
+
+// Whether T can carry a trace of `seg`. Floating point: finite, and no displacement
+// component past max_trace_component(). Fixed point: the end point doesn't wrap, which
+// it otherwise does silently (fixed16 past ±32k).
+template <typename T> inline bool in_trace_range(const segment<T> & seg) {
+	using tr = scalar_traits<T>;
+	if constexpr (is_fixed_scalar_v<T>) {
+		auto fits = [](T a, T b) {
+			using R = decltype(a.raw);
+			return b.raw >= 0 ? a.raw <= std::numeric_limits<R>::max() - b.raw
+			                  : a.raw >= std::numeric_limits<R>::min() - b.raw;
+		};
+		return fits(seg.origin.x, seg.direction.x) && fits(seg.origin.y, seg.direction.y) &&
+		       fits(seg.origin.z, seg.direction.z);
+	} else {
+		const T limit = tr::max_trace_component();
+		return tr::is_real(seg.origin.x) && tr::is_real(seg.origin.y) && tr::is_real(seg.origin.z) &&
+		       tr::abs(seg.direction.x) <= limit && tr::abs(seg.direction.y) <= limit &&
+		       tr::abs(seg.direction.z) <= limit;
+	}
+}
 
 } // namespace hop

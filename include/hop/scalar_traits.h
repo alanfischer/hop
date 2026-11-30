@@ -65,6 +65,10 @@ template <> struct scalar_traits<float> {
 
 	static float default_epsilon() { return 0.001f; }
 	static float default_max_position_component() { return 100000.0f; }
+	// Largest trace displacement component the narrowphase carries. Its quadratics square
+	// displacement x distance, which overflows near 1e19; this leaves room for a target
+	// ~1e7 away. Clip longer ("infinite") rays to the world bounds before tracing.
+	static constexpr float max_trace_component() { return 1e12f; }
 	static float default_max_velocity_component() { return 1000.0f; }
 	static float default_max_angular_velocity_component() { return 50.0f; } // rad/s (~8 rev/s)
 	static float default_max_force_component() { return 1000.0f; }
@@ -125,6 +129,7 @@ template <> struct scalar_traits<double> {
 
 	static double default_epsilon() { return 0.001; }
 	static double default_max_position_component() { return 100000.0; }
+	static constexpr double max_trace_component() { return 1e100; }
 	static double default_max_velocity_component() { return 1000.0; }
 	static double default_max_angular_velocity_component() { return 50.0; } // rad/s (~8 rev/s)
 	static double default_max_force_component() { return 1000.0; }

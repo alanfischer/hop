@@ -1561,6 +1561,54 @@ template <typename T> static void test_box_stack(const char * label) {
 	printf("OK\n");
 }
 
+// A ray as long as in_trace_range allows still hits every shape type, segment and swept
+// sphere alike, axis-aligned and rotated. Past it the quadratics square
+// displacement x distance and overflow (sphere and capsule missed from 1e19 in float).
+template <typename T> static void test_longest_trace(const char * label) {
+	using tr = scalar_traits<T>;
+	using V = vec3<T>;
+	printf("  longest_trace[%s]: ", label);
+	auto make = [](int i) {
+		switch (i) {
+		case 0: return std::make_shared<shape<T>>(aa_box<T>(V(-1, -1, -1), V(1, 1, 1)));
+		case 1: return std::make_shared<shape<T>>(sphere<T>(V {}, 1));
+		case 2: return std::make_shared<shape<T>>(capsule<T>(V(0, 0, -1), V(0, 0, 2), 1));
+		default: return std::make_shared<shape<T>>(make_convex_cube<T>(1));
+		}
+	};
+	for (int rotated = 0; rotated < 2; ++rotated) {
+		for (int i = 0; i < 4; ++i) {
+			simulator<T> sim;
+			sim.set_gravity(V {});
+			auto target = std::make_shared<solid<T>>();
+			target->set_infinite_mass();
+			target->set_position(V(1000, T(0.25), T(0.25)));
+			if (rotated) {
+				quat<T> q;
+				set_quat_from_axis_angle(q, V(T(0.267), T(0.535), T(0.802)), T(0.6));
+				mat3<T> m;
+				set_mat3_from_quat(m, q);
+				target->set_orientation(m);
+			}
+			target->add_shape(make(i));
+			sim.add_solid(target);
+			auto mover = std::make_shared<solid<T>>();
+			mover->add_shape(std::make_shared<shape<T>>(sphere<T>(V {}, T(0.5))));
+			mover->set_position(V(0, 500, 0));
+			sim.add_solid(mover);
+
+			segment<T> seg;
+			seg.direction = V(tr::max_trace_component(), 0, 0);
+			collision<T> r;
+			sim.trace_segment(r, seg);
+			assert(r.time < tr::one() && r.point.x > 997 && r.point.x < 1000);
+			sim.trace_solid(r, mover.get(), seg);
+			assert(r.time < tr::one() && r.point.x > 996 && r.point.x < 1000);
+		}
+	}
+	printf("OK\n");
+}
+
 template <typename T> static void run_all_tests(const char * label) {
 	printf(" [%s]\n", label);
 	test_box_stack<T>(label);
@@ -1701,6 +1749,8 @@ int main() {
 	printf("test_collision:\n");
 	run_all_tests<float>("float");
 	run_all_tests<fixed16>("fixed16");
+	test_longest_trace<float>("float");
+	test_longest_trace<double>("double");
 	printf("test_collision_filter:\n");
 	run_filter_tests<float>("float");
 	run_filter_tests<fixed16>("fixed16");
