@@ -1759,7 +1759,8 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
                                   const vec3<T> & mover_base, int mover_shape_index,
                                   traceable<T> * geom, const vec3<T> & geom_position,
                                   const mat3<T> & geom_orientation, int geom_shape_index,
-                                  const vec3<T> & origin, T margin, T epsilon) {
+                                  const vec3<T> & origin, T margin, T epsilon,
+                                  const trace_query & query) {
 	using tr = scalar_traits<T>;
 	if (!geom || max_out <= 0 || max_manifold_points <= 1)
 		return 0;
@@ -1798,7 +1799,7 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 		add(probe.origin, world_point, up);
 		mul(probe.direction, neg_n, span);
 		hit.reset();
-		geom->trace_segment(hit, geom_position, geom_orientation, probe);
+		geom->trace_segment(hit, geom_position, geom_orientation, probe, query);
 		return hit.time < tr::one() && dot(hit.normal, n) >= same_surface;
 	};
 	contact_point<T> scratch[manifold_face<T>::max_verts * 2];
@@ -1943,7 +1944,8 @@ template <typename T>
 inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
                                    const shape<T> * sa, const mat3<T> & Ra, const vec3<T> & base_a, int index_a,
                                    const shape<T> * sb, const mat3<T> & Rb, const vec3<T> & base_b, int index_b,
-                                   const vec3<T> & n, const vec3<T> & origin, T margin, T epsilon) {
+                                   const vec3<T> & n, const vec3<T> & origin, T margin, T epsilon,
+                                   const trace_query & query) {
 	const shape_type ta = sa->get_type();
 	const shape_type tb = sb->get_type();
 	const T keep_gap = margin + epsilon;
@@ -1960,14 +1962,14 @@ inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
 		add(geom_origin, origin, base_b);
 		return manifold_for_traceable(out, max_out, n, depth, sa, Ra, base_a, index_a,
 		                              sb->get_traceable(), geom_origin, Rb, index_b,
-		                              origin, margin, epsilon);
+		                              origin, margin, epsilon, query);
 	}
 	if (ta == shape_type::traceable) {
 		vec3<T> geom_origin;
 		add(geom_origin, origin, base_a);
 		const int got = manifold_for_traceable(out, max_out, neg_n, depth, sb, Rb, base_b, index_b,
 		                                       sa->get_traceable(), geom_origin, Ra, index_a,
-		                                       origin, margin, epsilon);
+		                                       origin, margin, epsilon, query);
 		flip_manifold_normals(out, got);
 		return got;
 	}
@@ -2006,7 +2008,8 @@ inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
 // same points back with the normals reversed, which is what its touch slot stores.
 template <typename T>
 inline int manifold_for_solids(contact_point<T> * out, int max_out, const collision<T> & col,
-                               solid<T> * s1, solid<T> * s2, T margin, T epsilon) {
+                               solid<T> * s1, solid<T> * s2, T margin, T epsilon,
+                               const trace_query & query = default_trace_query) {
 	if (!s1 || !s2 || max_out <= 0)
 		return 0;
 	// With one point per partner there is nothing to clip and nothing to reduce; the
@@ -2087,7 +2090,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 			add(base_b, rel);
 			const int got = manifold_for_shape_pair(pts, max_manifold_points, col.depth,
 			                                        sa, Ra, base_a, i, sb, Rb, base_b, j,
-			                                        n, origin, margin, epsilon);
+			                                        n, origin, margin, epsilon, query);
 			for (int k = 0; k < got && nscratch < scratch_cap; ++k)
 				scratch[nscratch++] = pts[k];
 		}
@@ -2152,7 +2155,8 @@ void merge_intra_pair(collision<T> & result, const collision<T> & col, T epsilon
 }
 
 template <typename T>
-void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T epsilon) {
+void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T epsilon,
+                  const trace_query & query = default_trace_query) {
 	using tr = scalar_traits<T>;
 	collision<T> col;
 	col.collider = s;
@@ -2235,7 +2239,7 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 			trace_convex_solid(col, lseg, sh->get_convex_solid(), epsilon);
 			break;
 		case shape_type::traceable:
-			sh->get_traceable()->trace_segment(col, base, R, seg);
+			sh->get_traceable()->trace_segment(col, base, R, seg, query);
 			in_shape_frame = false;
 			modify_scope = true;
 			break;
@@ -2287,7 +2291,8 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 // speculative_margin of 0 doesn't silently switch speculative bodies to the exact path.
 template <typename T>
 void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T epsilon, T margin = T {}, bool use_gjk = true,
-                intra_merge mode = intra_merge::average, bool discovery = false) {
+                intra_merge mode = intra_merge::average, bool discovery = false,
+                const trace_query & query = default_trace_query) {
 	using tr = scalar_traits<T>;
 	collision<T> col;
 	col.collider = s2;
@@ -2368,7 +2373,7 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
 				add(tr_origin, seg.origin, roff);
-				sh1->get_traceable()->trace_solid(col, s2, tr_origin, R, iseg, margin);
+				sh1->get_traceable()->trace_solid(col, s2, tr_origin, R, iseg, margin, query);
 				col.invert();
 				sub(iseg.origin, col.point);
 				add(col.point, seg.origin, iseg.origin);
@@ -2379,7 +2384,7 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin, roff;
 				mul(roff, s2->get_orientation(), lp2);
 				add(tr_origin, s2->get_position(), roff);
-				sh2->get_traceable()->trace_solid(col, s1, tr_origin, R, seg, margin);
+				sh2->get_traceable()->trace_solid(col, s1, tr_origin, R, seg, margin, query);
 				modify_scope = true;
 			}
 			// Accurate GJK for the rounded×polytope pairs (one decision, not a guard

@@ -54,10 +54,29 @@ hop::segment<float> seg;
 seg.set_start_end(pos, pos);   // zero direction = static overlap query
 
 hop::collision<float> result;
-sim->trace_solid(result, my_solid, seg, collision_mask);
+sim->trace_solid(result, my_solid, seg, {collision_mask});
 
 bool overlapping = result.time < 1.0f;  // t == 0 means solid is inside
 ```
+
+### Trace queries
+
+Every trace takes a `hop::trace_query`. Its `collide_with_bits` filter whole solids by
+`collision_scope`, as they always have, and the whole query also reaches each traceable,
+so one mesh can answer different queries differently:
+
+```cpp
+hop::trace_query pick;
+pick.collide_with_bits = SOLID | FLUID;  // a traceable tests these per triangle
+pick.cull_back_faces = true;             // front faces only, for this query alone
+pick.accept = [&](uintptr_t tri) { return room_of[tri] == room; };  // optional veto
+sim->trace_segment(result, ray, pick);
+// result.user_id names the feature hit: hop-godot's trimesh reports the triangle index
+```
+
+A body's own sweeps pass its `collide_with_scope` and nothing else. A traceable skips a
+feature the query rejects and keeps searching, so the next one behind it can still be
+hit. See the contract in `traceable.h`.
 
 ### Implementing `traceable::trace_solid` for zero direction
 
@@ -173,7 +192,7 @@ sim->add_solid(zone);
 collision<float> r;
 segment<float> probe;
 probe.set_start_dir(player->get_position(), {});  // zero direction = static query
-sim->trace_solid(r, player.get(), probe, -1);
+sim->trace_solid(r, player.get(), probe);
 if (r.trigger_scope & 0x4) {
     // player is inside a damage zone
 }

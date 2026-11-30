@@ -27,7 +27,7 @@ template <typename T> class solid;
 // One point of a contact manifold, in the form the discovery pass hands the touch
 // cache. Each point carries its OWN normal and its OWN signed gap — that is what lets
 // four rows under a box see four different gaps and level it, where one row can only
-// rock it. `id` is the feature ID; see collision::feature_id for the contract.
+// rock it. `id` is the feature ID; see manifold_feature_id for the contract.
 template <typename T> struct contact_point {
 	vec3<T> impact;      // world contact point on the partner's surface
 	vec3<T> normal;      // partner -> self, this point's own separating direction
@@ -100,6 +100,9 @@ template <typename T> struct collision {
 	// `test_inside` is non-strict, so a segment starting exactly ON a surface is inside
 	// it with depth exactly 0 — the commonest pose there is.
 	bool started_inside = false;
+	// Which feature of a traceable collidee was hit (triangle, cell, brush, pointer),
+	// as the traceable chose to name it. Only traceables set it; hop never reads it.
+	uintptr_t user_id = 0;
 
 	// The report IS the start overlap, rather than something crossed later. Both halves are
 	// needed and neither implies the other: a segment can begin inside a non-convex collidee
@@ -119,6 +122,7 @@ template <typename T> struct collision {
 		collidee = c.collidee;
 		trigger_scope = c.trigger_scope;
 		started_inside = c.started_inside;
+		user_id = c.user_id;
 		return *this;
 	}
 
@@ -133,6 +137,7 @@ template <typename T> struct collision {
 		collidee = nullptr;
 		trigger_scope = 0;
 		started_inside = false;
+		user_id = 0;
 		return *this;
 	}
 

@@ -25,7 +25,7 @@ public:
 	// Working with the world-space rotated plane (n = R·ẑ through `position`) needs
 	// no query transform and is identity-equivalent to the old z-axis version.
 	void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> & orientation,
-	                   const segment<T> & seg) override {
+	                   const segment<T> & seg, const trace_query &) override {
 		vec3<T> n;
 		mul(n, orientation, vec3<T>(T {}, T {}, tr::one())); // world floor normal
 		T denom = dot(n, seg.direction);
@@ -41,7 +41,7 @@ public:
 	}
 
 	void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> & orientation,
-	                 const segment<T> & seg, T margin) override {
+	                 const segment<T> & seg, T margin, const trace_query &) override {
 		vec3<T> n, neg_n;
 		mul(n, orientation, vec3<T>(T {}, T {}, tr::one()));
 		neg(neg_n, n);

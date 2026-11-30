@@ -343,7 +343,7 @@ static void test_bvh_manager_trace_segment() {
 	collision<T> result;
 	segment<T> seg;
 	seg.set_start_end(vec3<T>{}, vec3<T>(tr::from_int(10), T{}, T{}));
-	sim->trace_segment(result, seg, 1);
+	sim->trace_segment(result, seg, {1});
 
 	// Should hit the box at approximately x=4 (box extends from 4 to 6)
 	float hit_x = tr::to_float(result.point.x);
@@ -389,7 +389,7 @@ static void test_bvh_manager_trace_solid() {
 	collision<T> result;
 	segment<T> seg;
 	seg.set_start_end(vec3<T>{}, vec3<T>(tr::from_int(20), T{}, T{}));
-	sim->trace_solid(result, ball.get(), seg, 1);
+	sim->trace_solid(result, ball.get(), seg, {1});
 
 	// Should hit: ball radius 1 + box extends from 9 to 11
 	// So contact at x ≈ 8 (ball center when sphere surface touches box at x=9)
