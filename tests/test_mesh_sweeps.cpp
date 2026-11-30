@@ -275,6 +275,69 @@ template <typename S> static void crease(const char * type) {
 	}
 }
 
+// Starting 3 mm into a wall (x = 0, facing +x) and moving away from it, down onto the
+// floor 1 m below: an exact trace is not stopped by the wall it leaves but lands on the
+// floor, with the wall among the start contacts (#141). Heading into the wall, or with a
+// margin (speculative discovery), the wall still answers at time 0.
+template <typename S> static void leaves_start_overlap(const char * type) {
+	using K = mesh_kit<S>;
+	std::vector<typename K::V> v = {K::vec(0, 0, -2), K::vec(0, 0, 2), K::vec(0, 3, 2), K::vec(0, 3, -2),
+	                                K::vec(3, 0, -2), K::vec(3, 0, 2)};
+	std::vector<typename K::Tri> t = {{0, 2, 1}, {0, 3, 2}, {0, 5, 4}, {0, 1, 5}};
+	hop::trimesh_traceable<S> mesh;
+	mesh.build(v.data(), (int)v.size(), t.data(), (int)t.size());
+	for (int kind = 0; kind < 2; ++kind) {
+		auto body = kind == 0 ? K::box(0.5, 0.5, 0.5) : K::capsule(0.5, 0.5, 1.0);
+		const char * name = kind == 0 ? "box" : "capsule";
+		auto trace = [&](const typename K::V & motion, double margin, hop::collision<S> out[], int max_out) {
+			const auto from = K::vec(0.5 - 0.003, 1.5, 0);
+			body->set_position(from);
+			hop::segment<S> seg;
+			typename K::V to;
+			hop::add(to, from, motion);
+			seg.set_start_end(from, to);
+			return mesh.trace_solid(out, max_out, body.get(), typename K::V(), hop::mat3<S>(), seg, num<S>(margin),
+			                        hop::default_trace_query);
+		};
+		auto fail = [&](const char * what, int n, const hop::collision<S> & c) {
+			printf("  FAIL %s %s %s: n=%d t=%.4f depth=%.4f n=(%.3f,%.3f,%.3f)\n", type, name, what, n, dbl(c.time),
+			       dbl(c.depth), dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
+		};
+		hop::collision<S> out[4];
+		// Away and down: the floor at t = 0.5, then the wall it started in.
+		int n = trace(K::vec(1, -2, 0), 0, out, 4);
+		bool ok = n == 2 && close_to(dbl(out[0].time), 0.5, 0.01) && close_to(dbl(out[0].normal.y), 1, 1e-3) &&
+		          dbl(out[1].time) == 0 && close_to(dbl(out[1].depth), 0.003, 1e-3) && close_to(dbl(out[1].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("away and down", n, out[0]);
+		assert(ok && "moving out of the wall lands on the floor, the wall a start contact");
+		// The blocking hit alone: the floor.
+		n = trace(K::vec(1, -2, 0), 0, out, 1);
+		ok = n == 1 && close_to(dbl(out[0].time), 0.5, 0.01);
+		if (!ok)
+			fail("away and down, one result", n, out[0]);
+		assert(ok && "the blocking hit is the floor");
+		// Away along the wall, nothing ahead: the wall is the start contact.
+		n = trace(K::vec(1, 0, 2), 0, out, 4);
+		ok = n == 1 && dbl(out[0].time) == 0 && close_to(dbl(out[0].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("away", n, out[0]);
+		assert(ok && "with nothing ahead, the start contact comes first");
+		// Into the wall: stopped at once.
+		n = trace(K::vec(-1, -2, 0), 0, out, 4);
+		ok = n >= 1 && dbl(out[0].time) == 0 && close_to(dbl(out[0].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("into", n, out[0]);
+		assert(ok && "heading into the wall blocks at the start");
+		// Discovery: the wall answers at time 0 whichever way the body heads.
+		n = trace(K::vec(1, -2, 0), 0.01, out, 4);
+		ok = n >= 1 && dbl(out[0].time) == 0 && close_to(dbl(out[0].normal.x), 1, 1e-3);
+		if (!ok)
+			fail("away with a margin", n, out[0]);
+		assert(ok && "a margin trace reports the wall it starts in");
+	}
+}
+
 template <typename S> static void direct(const char * type) {
 	slide_over_seams_reports_nothing<S>(type);
 	box_hits_shelf_edge<S>(type);
@@ -283,7 +346,8 @@ template <typename S> static void direct(const char * type) {
 	convex_hits_turned_mesh<S>(type);
 	overlap_depth<S>(type);
 	crease<S>(type);
-	printf("  %s: seams, creases, shelf edges, turned mesh and overlap depth ok\n", type);
+	leaves_start_overlap<S>(type);
+	printf("  %s: seams, creases, shelf edges, turned mesh, overlap depth and leaving a start overlap ok\n", type);
 }
 
 // --- Through the simulator: a frictionless box shoved across a fine flat mesh keeps its

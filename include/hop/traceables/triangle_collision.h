@@ -227,6 +227,15 @@ inline hop::gjk_sweep_result<T> sweep_capsule_triangle(const hop::vec3<T> & p1_0
 	return res;
 }
 
+// A contact at the start that the motion does not head into: not a blocking hit for an
+// exact trace (margin 0), which goes on to the next surface the motion meets, as
+// trace_aa_box and plane_traceable do. The contact stays among the start touches. Moving
+// away, the gap only grows (it is convex along the motion), so the triangle has no later
+// hit. Speculative discovery (margin > 0) keeps reporting it.
+template <typename T> inline bool leaves_start(T margin, T time, T approach, T tangential) {
+	return margin == T {} && time == T {} && approach <= tangential;
+}
+
 // Whether the motion from `t` on never takes the spine more than `tol` into the
 // triangle's real surface: a graze, as a ball rolling level off a crest touches the crest
 // at its bottom and passes. The gap is convex along a straight motion, so a ternary
@@ -380,15 +389,17 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 		hop::closest_segment_triangle(p1t, p2t, a, b, c, cs, ct, contact_eps<T>());
 		const T tol = hop::ca_tolerance(contact_eps<T>());
 		const hop::vec3<T> corner[3] = {a, b, c};
-		if (touches_seam(corner, sweep.normal, active)) {
-			// Met at a seam: as on the polytope path, it blocks only a motion into the face.
+		const bool seam = touches_seam(corner, sweep.normal, active);
+		if (seam)
 			face_side(sweep.normal, corner, face_n, cs);
-			const T approach = -hop::dot(local_seg.direction, sweep.normal);
-			const T tangential = hop::length(local_seg.direction) * tr::from_milli(1);
-			if (sweep.depth <= tol && approach <= tangential)
-				return;
-		}
+		const T approach = -hop::dot(local_seg.direction, sweep.normal);
+		const T tangential = hop::length(local_seg.direction) * tr::from_milli(1);
+		// Met at a seam: as on the polytope path, it blocks only a motion into the face.
+		if (seam && sweep.depth <= tol && approach <= tangential)
+			return;
 		if (sweep.depth <= tol && spine_grazes(p1, p2, local_seg.direction, radius, a, b, c, sweep.time, tol))
+			return;
+		if (leaves_start(margin, sweep.time, approach, tangential))
 			return;
 		result.time = sweep.time;
 		result.depth = sweep.depth;
@@ -611,6 +622,8 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 		if (res.depth <= tol && approach <= tangential)
 			return;
 	}
+	if (leaves_start(margin, res.time, -hop::dot(local_seg.direction, res.normal), tangential))
+		return;
 	if (!(res.time < result.time || (res.time == result.time && res.depth > result.depth)))
 		return;
 	result.time = res.time;
