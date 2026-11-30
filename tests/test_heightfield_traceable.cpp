@@ -15,6 +15,8 @@
 #include <hop/hop.h>
 #include <hop/traceables/heightfield_traceable.h>
 
+static const double pi = 3.14159265358979323846;  // MSVC has no M_PI
+
 using T = double;
 using V = hop::vec3<T>;
 
@@ -153,7 +155,7 @@ int main() {
 	int cases = 0;
 	for (bool turned : {false, true})
 		for (const Slope & s : slopes)
-			for (T yaw : {0.0, 0.5, M_PI / 2})
+			for (T yaw : {0.0, 0.5, pi / 2})
 				for (int shape = 0; shape < 3; ++shape) {
 					// A plank is longer than a cell: 5 x 0.5 x 1.5.
 					const T hx = shape == 2 ? 2.5 : 0.5, hy = shape == 2 ? 0.25 : 0.5,

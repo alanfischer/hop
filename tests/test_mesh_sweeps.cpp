@@ -15,6 +15,8 @@
 #include <hop/traceables/heightfield_traceable.h>
 #include <hop/traceables/trimesh_traceable.h>
 
+static const double pi = 3.14159265358979323846;  // MSVC has no M_PI
+
 template <typename S> static S num(double d) {
 	if constexpr (std::is_floating_point_v<S>)
 		return S(d);
@@ -48,7 +50,7 @@ template <typename S> struct mesh_kit {
 		cs.planes.push_back(hop::plane<S>(vec(0, 1, 0), num<S>(h)));
 		cs.planes.push_back(hop::plane<S>(vec(0, -1, 0), num<S>(h)));
 		for (int i = 0; i < sides; ++i) {
-			const double a = 2 * M_PI * i / sides;
+			const double a = 2 * pi * i / sides;
 			cs.planes.push_back(hop::plane<S>(vec(std::cos(a), 0, std::sin(a)), num<S>(r)));
 		}
 		auto s = std::make_shared<hop::solid<S>>();
@@ -95,7 +97,7 @@ template <typename S> struct mesh_kit {
 	}
 };
 
-static bool near(double a, double b, double tol) { return std::fabs(a - b) < tol; }
+static bool close_to(double a, double b, double tol) { return std::fabs(a - b) < tol; }
 
 // --- Seams: a body moving over a flat mesh never meets its internal edges ---
 
@@ -104,7 +106,7 @@ static bool near(double a, double b, double tol) { return std::fabs(a - b) < tol
 template <typename S> static void slide_over_seams_reports_nothing(const char * type) {
 	using K = mesh_kit<S>;
 	auto mesh = K::floor(-10, 10, -10, 10, 0, 20);
-	for (double yaw : {0.0, 0.3, M_PI / 4})
+	for (double yaw : {0.0, 0.3, pi / 4})
 		for (double gap : {0.0, -0.0005, 0.0005})
 			for (int kind = 0; kind < 2; ++kind) {
 				auto body = kind == 0 ? K::box(0.5, 0.5, 0.5) : K::prism(12, 0.5, 0.5);
@@ -135,8 +137,8 @@ template <typename S> static void box_hits_shelf_edge(const char * type) {
 	// Bottom at 0.9, top at 1.9: the shelf's edge at x = 1 meets the box's +x face when
 	// the centre is at 0.5, t = 1.5 / 2.
 	auto c = K::sweep(*mesh, box.get(), K::vec(-1, 1.4, 0), K::vec(2, 0, 0));
-	const bool ok = near(dbl(c.time), 0.75, 0.01) && dbl(c.normal.x) < -0.99 && near(dbl(c.impact.x), 1, 0.01) &&
-	                near(dbl(c.impact.y), 1, 0.01);
+	const bool ok = close_to(dbl(c.time), 0.75, 0.01) && dbl(c.normal.x) < -0.99 && close_to(dbl(c.impact.x), 1, 0.01) &&
+	                close_to(dbl(c.impact.y), 1, 0.01);
 	if (!ok)
 		printf("  FAIL %s box_hits_shelf_edge: t=%.4f n=(%.2f,%.2f,%.2f) impact=(%.3f,%.3f)\n", type, dbl(c.time),
 		       dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z), dbl(c.impact.x), dbl(c.impact.y));
@@ -151,7 +153,7 @@ template <typename S> static void sphere_lands_on_shelf_edge(const char * type) 
 	auto c = K::sweep(*mesh, ball.get(), K::vec(0.7, 3, 0), K::vec(0, -3, 0));
 	// Touches the edge (x = 1, y = 1) when the centre is 0.4 above it: y = 1.4.
 	const double y = 3 - 3 * dbl(c.time);
-	const bool ok = near(y, 1.4, 0.01) && near(dbl(c.normal.x), -0.6, 0.02) && near(dbl(c.normal.y), 0.8, 0.02);
+	const bool ok = close_to(y, 1.4, 0.01) && close_to(dbl(c.normal.x), -0.6, 0.02) && close_to(dbl(c.normal.y), 0.8, 0.02);
 	if (!ok)
 		printf("  FAIL %s sphere_lands_on_shelf_edge: y=%.4f n=(%.2f,%.2f,%.2f)\n", type, y, dbl(c.normal.x),
 		       dbl(c.normal.y), dbl(c.normal.z));
@@ -171,8 +173,8 @@ template <typename S> static void turned_box_lands_on_shelf_edge(const char * ty
 	// (1, 1) when (0.2 - (1 - y)) · c45 = 0.5: y = 0.8 + 0.5 / c45.
 	auto r = K::sweep(*mesh, box.get(), K::vec(0.8, 3, 0), K::vec(0, -3, 0));
 	const double y = 3 - 3 * dbl(r.time);
-	const bool ok = near(y, 0.8 + 0.5 / c45, 0.01) && near(dbl(r.normal.x), -c45, 0.02) &&
-	                near(dbl(r.normal.y), c45, 0.02);
+	const bool ok = close_to(y, 0.8 + 0.5 / c45, 0.01) && close_to(dbl(r.normal.x), -c45, 0.02) &&
+	                close_to(dbl(r.normal.y), c45, 0.02);
 	if (!ok)
 		printf("  FAIL %s turned_box_lands_on_shelf_edge: y=%.4f n=(%.2f,%.2f,%.2f)\n", type, y, dbl(r.normal.x),
 		       dbl(r.normal.y), dbl(r.normal.z));
@@ -184,9 +186,9 @@ template <typename S> static void convex_hits_turned_mesh(const char * type) {
 	using K = mesh_kit<S>;
 	auto mesh = K::floor(-3, 3, -3, 3, 0, 3);
 	auto prism = K::prism(12, 0.5, 0.5);
-	auto c = K::sweep(*mesh, prism.get(), K::vec(0.2, 2, 0.1), K::vec(0, -3, 0), 0, K::yaw(M_PI / 2));
+	auto c = K::sweep(*mesh, prism.get(), K::vec(0.2, 2, 0.1), K::vec(0, -3, 0), 0, K::yaw(pi / 2));
 	const double y = 2 - 3 * dbl(c.time);
-	const bool ok = near(y, 0.5, 0.01) && near(dbl(c.normal.y), 1, 0.01);
+	const bool ok = close_to(y, 0.5, 0.01) && close_to(dbl(c.normal.y), 1, 0.01);
 	if (!ok)
 		printf("  FAIL %s convex_hits_turned_mesh: y=%.4f n.y=%.3f\n", type, y, dbl(c.normal.y));
 	assert(ok && "lands on the turned floor");
@@ -200,8 +202,8 @@ template <typename S> static void overlap_depth(const char * type) {
 	auto box = K::box(0.5, 0.5, 0.5);
 	for (double margin : {0.0, 0.01}) {
 		auto c = K::sweep(*mesh, box.get(), K::vec(0.2, 0.45, 0.3), typename K::V(), margin);
-		const bool ok = dbl(c.time) == 0 && near(dbl(c.depth), 0.05 + margin, 1e-3) &&
-		                near(dbl(c.normal.y), 1, 1e-3) && near(dbl(c.impact.y), 0, 1e-3);
+		const bool ok = dbl(c.time) == 0 && close_to(dbl(c.depth), 0.05 + margin, 1e-3) &&
+		                close_to(dbl(c.normal.y), 1, 1e-3) && close_to(dbl(c.impact.y), 0, 1e-3);
 		if (!ok)
 			printf("  FAIL %s overlap_depth margin=%.2f: t=%.3f depth=%.5f n.y=%.3f impact.y=%.4f\n", type, margin,
 			       dbl(c.time), dbl(c.depth), dbl(c.normal.y), dbl(c.impact.y));
@@ -215,7 +217,7 @@ template <typename S> static void crease(const char * type) {
 	using K = mesh_kit<S>;
 	auto box = K::box(0.5, 0.5, 0.5);
 	auto slide = [&](double deg, double gap, double margin, bool with_floor) {
-		const double rise = 5 * std::tan(deg * M_PI / 180);
+		const double rise = 5 * std::tan(deg * pi / 180);
 		std::vector<typename K::V> v = {K::vec(-5, 0, -5), K::vec(0, 0, -5), K::vec(0, 0, 5),
 		                                K::vec(-5, 0, 5), K::vec(5, rise, -5), K::vec(5, rise, 5)};
 		std::vector<typename K::Tri> t = {{1, 2, 5}, {1, 5, 4}};
@@ -238,7 +240,7 @@ template <typename S> static void crease(const char * type) {
 		// concave, so inactive.
 		for (double deg : {20.0, 3.0}) {
 			auto c = slide(deg, gap, 0, true);
-			check(dbl(c.time) < 1 && near(dbl(c.normal.x), -std::sin(deg * M_PI / 180), 0.01), c, deg, gap, 0);
+			check(dbl(c.time) < 1 && close_to(dbl(c.normal.x), -std::sin(deg * pi / 180), 0.01), c, deg, gap, 0);
 		}
 		// Off a crest onto a slope, gentle (an inactive edge) or sharp (an active one, met
 		// level: a graze, not a wall). Without the floor too, where the floor's own contact
