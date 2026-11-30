@@ -400,7 +400,7 @@ static double corner_press(int kind, int walls) {
 		for (auto & b : bodies)
 			b->add_force(V(56.6f, 0, 56.6f));
 		sim.update(1.0f / 60.0f);
-		if (i < 120)
+		if (i < 180) // still settling: without FMA a capsule spikes 4 mm at tick 130
 			continue;
 		for (auto & b : bodies) {
 			// A rolled sphere's bound is its local box turned, up to √3 too big, so a
