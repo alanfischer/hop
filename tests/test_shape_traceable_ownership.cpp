@@ -27,8 +27,8 @@ public:
 		result.maxs.set(1, 1, 1);
 	}
 	void trace_segment(collision<T> &, const vec3<T> &, const mat3<T> &, const segment<T> &, const trace_query &) override {}
-	void trace_solid(collision<T> &, solid<T> *, const vec3<T> &, const mat3<T> &, const segment<T> &, T,
-	                 const trace_query &) override {}
+	int trace_solid(collision<T>[], int, solid<T> *, const vec3<T> &, const mat3<T> &, const segment<T> &, T,
+	                const trace_query &) override { return 0; }
 };
 
 static void test_non_owning_shape_leaves_lifetime_to_caller() {

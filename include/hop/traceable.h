@@ -71,6 +71,19 @@ template <typename T> class solid;
 // hit so far. The simulator has already tested collide_with_bits against the owning
 // solid, so a traceable that isn't divided into features may ignore the query.
 //
+// SEVERAL SURFACES (trace_solid): out[0] is the blocking hit, the one a single-result
+// trace would give: the earliest time, or among overlaps the deepest. out[1..] are the
+// other surfaces the body touches at the START of the segment: overlaps, and contacts
+// within `margin`, each reported as a static overlap (time 0, depth against the
+// inflated surface) with its own normal and user_id. One entry per surface: merge
+// coplanar features (a floor made of many triangles is one surface), keeping the
+// deepest. max_out == 1 asks for the blocking hit alone. Return 0 for no hit; a
+// returned entry needs no initialising by the caller.
+//
+// The simulator builds a contact for each surface, so a body in a corner holds the
+// floor and both walls. Report only out[0] and a crowd presses it through the
+// surfaces nobody reported.
+//
 // FEATURE ID: on a hit, set `result.user_id` to whatever names the feature hit (a
 // triangle index, a cell, a pointer). It is the value `query.accepts` is asked
 // about; hop never reads it.
@@ -84,8 +97,10 @@ public:
 	// and map results back. Identity (the common case) is an exact no-op.
 	virtual void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
 	                           const trace_query & query) = 0;
-	virtual void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
-	                         T margin, const trace_query & query) = 0;
+	// Fills out[0..count) and returns count, at most max_out; see SEVERAL SURFACES.
+	virtual int trace_solid(collision<T> out[], int max_out, solid<T> * s, const vec3<T> & position,
+	                        const mat3<T> & orientation, const segment<T> & seg, T margin,
+	                        const trace_query & query) = 0;
 };
 
 } // namespace hop

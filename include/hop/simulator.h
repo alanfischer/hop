@@ -492,9 +492,9 @@ public:
 	// `discovery` marks speculative margin-shell discovery; see hop::test_solid.
 	void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T margin = T {},
 	                intra_merge mode = intra_merge::average, bool discovery = false,
-	                const trace_query & query = default_trace_query) {
+	                const trace_query & query = default_trace_query, contact_list<T> * extras = nullptr) {
 		hop::test_solid(result, s1, seg, s2, config_.epsilon, margin, config_.accurate_narrowphase, mode, discovery,
-		                query);
+		                query, extras);
 	}
 
 	int count_active_solids() const {
@@ -608,7 +608,7 @@ private:
 	// strongest impact drives wake/callback logic. When the cache is full and the
 	// partner is new, evict the slot contributing least to gravity-aligned support
 	// (smallest dot(n, -g)), tie-breaking by oldest last_tick.
-	typename solid<T>::touch * add_or_refresh_manifold(solid<T> * s,
+	typename solid<T>::touch * add_or_refresh_manifold(uint32_t surface, solid<T> * s,
 	                                                   solid<T> * partner,
 	                                                   const contact_point<T> * pts,
 	                                                   int count,
@@ -616,7 +616,13 @@ private:
 	                                                   T impact_speed,
 	                                                   int tick);
 	// Find an existing cache slot for (s, partner) or nullptr.
+	// The first slot `s` holds for `partner`, whichever surface.
 	typename solid<T>::touch * find_touch(solid<T> * s, solid<T> * partner);
+	typename solid<T>::touch * find_touch(solid<T> * s, solid<T> * partner, uint32_t surface);
+	// The slot key for a contact against `partner` with normal `n`: the key of a slot not
+	// yet refreshed this tick whose normal matches (it keeps its warm start if it was
+	// refreshed last tick), else a lapsed slot's, else one no slot for `partner` uses.
+	uint32_t surface_key(solid<T> * s, solid<T> * partner, const vec3<T> & n) const;
 	// Queue a contact for report_collisions, once per pair per tick: both bodies of an
 	// awake pair find it, and each record already reaches both listeners.
 	void record_collision(solid<T> * self, collision<T> & c) {
@@ -758,8 +764,7 @@ private:
 			}
 			if (manager_ && !blocked) {
 				col.reset();
-				col.time = one;
-				manager_->trace_solid(col, solid_ptr, path, query, zero);
+				manager_->trace_solid(&col, 1, solid_ptr, path, query, zero);
 				consider(col);
 			}
 			if (blocked) {
@@ -1451,7 +1456,7 @@ template <typename T> void simulator<T>::update_solid(solid<T> * solid_ptr, T dt
 				cp.normal.set(pair_normal);
 				cp.separation = separation;
 				cp.id = 0;  // the swept path has one contact per partner; no feature to name
-				auto * slot = add_or_refresh_manifold(solid_ptr, hit_solid, &cp, 1, c.point, impact_speed, current_tick_);
+				auto * slot = add_or_refresh_manifold(0, solid_ptr, hit_solid, &cp, 1, c.point, impact_speed, current_tick_);
 				sub(slot->offset, old_pos, hit_solid->position_);
 				// Wake the partner if it was sleeping — pass B needs it
 				// participating in the solver to redistribute force properly. On the
@@ -1764,7 +1769,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 	// contact reached only by sweeping this tick (time > 0) is a fast approach; its gap
 	// is the distance still to cover to the surface, and a swept hit is one TOI and therefore
 	// one point (see the manifold contract in traceable.h).
-	auto build_manifold = [&](solid<T> * partner) {
+	auto build_manifold = [&](solid<T> * partner, uint32_t surface) {
 		// Attempted for every contact, swept or resting, rather than only for a
 		// reported overlap: whether a traceable answers a near-resting query as an
 		// overlap or as a short sweep is its own business (they differ), and gating on
@@ -1790,7 +1795,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		// the solver pair rows to partner points by ID. Levers stay per-side: each is
 		// measured from its own body's swept centre (see add_or_refresh_manifold).
 		if (worth_clipping && partner) {
-			const typename solid<T>::touch * twin = find_touch(partner, solid_ptr);
+			const typename solid<T>::touch * twin = find_touch(partner, solid_ptr, surface);
 			if (twin && twin->manifold_tick == current_tick_) {
 				manifold_count = twin->point_count;
 				for (int i = 0; i < manifold_count; ++i) {
@@ -1849,7 +1854,11 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 	// to stay put. Contacts discovered later this tick are not re-traced from the
 	// new position, unlike update_solid's slide loop, so claim-and-relocate is intended
 	// for the destroy / single-contact cases.)
-	auto record_contact = [&](solid<T> * partner) {
+	//
+	// `primary` is the contact a single-result trace would have given. Only it reaches
+	// callbacks and collision_response; the other surfaces of the same partner (a mesh
+	// corner's walls) only refresh their slots, so handlers see one contact per partner.
+	auto record_contact = [&](solid<T> * partner, uint32_t surface, bool primary) {
 		const vec3<T> & n = col.normal;
 		const bool partner_is_world = (partner == &static_world_);
 
@@ -1865,13 +1874,13 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		// Callback recording, suppressed on sustained contact (as update_solid).
 		typename solid<T>::touch * existing = find_touch(solid_ptr, partner);
 		bool sustained = (existing != nullptr && existing->last_tick == current_tick_ - 1);
-		if (!sustained && (solid_ptr->collision_callback_ != nullptr ||
-		                   (!partner_is_world && partner->collision_callback_ != nullptr)))
+		if (primary && !sustained && (solid_ptr->collision_callback_ != nullptr ||
+		                              (!partner_is_world && partner->collision_callback_ != nullptr)))
 			record_collision(solid_ptr, col);
 
 		// Manager-owned custom response (destroy on impact, character controller,
 		// bounce pad, ...). A claimed contact is excluded from the solver.
-		if (manager_) {
+		if (primary && manager_) {
 			vec3<T> position(old_pos);
 			vec3<T> remainder(delta);
 			if (manager_->collision_response(solid_ptr, position, remainder, col)) {
@@ -1885,7 +1894,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 
 		// ext_dv_unearned_ stays 1 on this path: it discovers contacts without moving, so
 		// none of the tick's external increment has been earned by travel.
-		auto * refreshed = add_or_refresh_manifold(solid_ptr, partner, manifold, manifold_count,
+		auto * refreshed = add_or_refresh_manifold(surface, solid_ptr, partner, manifold, manifold_count,
 		                                           col.point, impact_speed, current_tick_);
 		if (refreshed && manifold_is_shared)
 			refreshed->manifold_tick = current_tick_;
@@ -1910,6 +1919,33 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		}
 	};
 
+	// A traceable or manager reports the other surfaces it touches beside the blocking
+	// hit (traceable.h). Each gets a slot of its own against the same partner, so a body
+	// in a corner of one mesh holds the floor and both walls. The primary contact comes
+	// first and keys its slot first; any further report of the same surface is skipped.
+	contact_list<T> extras;
+	const T same_surface = tr::from_milli(950);
+	auto record_surfaces = [&](solid<T> * partner, bool keyed) {
+		const collision<T> primary = col;
+		solid<T> * clip_against = partner == &static_world_ ? nullptr : partner;
+		const uint32_t key = keyed ? surface_key(solid_ptr, partner, col.normal) : 0;
+		build_manifold(clip_against, key);
+		record_contact(partner, key, true);
+		for (int k = 0; k < extras.count; ++k) {
+			const collision<T> & e = extras.items[k];
+			bool seen = dot(e.normal, primary.normal) > same_surface;
+			for (int m = 0; m < k && !seen; ++m)
+				seen = dot(e.normal, extras.items[m].normal) > same_surface;
+			if (seen)
+				continue;
+			col = e;
+			const uint32_t ekey = surface_key(solid_ptr, partner, col.normal);
+			build_manifold(clip_against, ekey);
+			record_contact(partner, ekey, false);
+		}
+		col = primary;
+	};
+
 	for (int i = 0; i < num_spacial_collection_; ++i) {
 		auto * s2 = spacial_collection_[i];
 		if (s2 == solid_ptr)
@@ -1919,10 +1955,18 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		if (!solid_ptr->should_collide(s2) || !s2->should_collide(solid_ptr))
 			continue;
 
+		// A traceable already reports what the body touches at the start alongside the
+		// sweep, so only a partner made of primitives needs asking again (below).
+		bool traceable = false;
+		for (const auto & sh : s2->get_shapes())
+			traceable = traceable || sh->get_type() == shape_type::traceable;
+
 		col.reset();
 		col.time = one;
-		test_solid(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true, query);
-		if (col.time >= one && col.depth <= zero && (s2->inv_mass_ <= zero || !s2->active_)) {
+		extras.count = 0;
+		test_solid(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true, query,
+		           traceable ? &extras : nullptr);
+		if (!traceable && col.time >= one && col.depth <= zero && (s2->inv_mass_ <= zero || !s2->active_)) {
 			// The narrowphase does not report an overlap the mover is heading out of,
 			// and between two awake bodies that loses nothing: the one heading in
 			// reports it. A partner that runs no discovery of its own reports nothing:
@@ -1940,76 +1984,27 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		if (col.time >= one && col.depth <= zero)
 			continue; // not within the inflated shell and not swept into this tick
 
-		build_manifold(s2);
-		record_contact(s2);
+		record_surfaces(s2, traceable);
 	}
 
 	// --- Manager-injected geometry ---
 	// External static geometry the manager owns (level BSP / heightfield / trimesh
 	// registered outside hop) is not in solids_, so the broad-phase loop above
 	// can't reach it. Query the manager along the same swept path with the
-	// speculative margin and fold a hit into the solver the same way: recover the
-	// signed gap and refresh a touch. With no owning solid the partner is the
-	// immovable world anchor; if the manager attaches a real collider we use it.
-	// The manager returns a single merged contact per body per tick (interface
-	// limit), so a body resting on a mesh gets one contact point, not a manifold.
+	// speculative margin and fold its contacts into the solver the same way. With no
+	// owning solid the partner is the immovable world anchor; if the manager attaches
+	// a real collider we use it.
 	if (manager_) {
-		col.reset();
-		col.time = one;
-		manager_->trace_solid(col, solid_ptr, path, query, config_.speculative_margin);
-		const bool path_hit = col.time < one || col.depth > zero;
-		// Static world geometry runs no discovery either, so also ask where the body
-		// stands, as for an immovable solid above. The manager returns one merged
-		// contact per query, so the sweep's answer can be a different surface from the
-		// one the body is being pressed into: a sphere on the floor, its own motion
-		// heading down and away from a wall, gets the floor back from the sweep and
-		// nothing for the wall the crowd is pushing it through.
-		collision<T> here_col;
-		bool here_hit = false;
-		if (delta.x != zero || delta.y != zero || delta.z != zero) {
-			segment<T> here;
-			here.set_start_end(old_pos, old_pos);
-			here_col.time = one;
-			manager_->trace_solid(here_col, solid_ptr, here, query, config_.speculative_margin);
-			here_hit = here_col.time < one || here_col.depth > zero;
-		}
-		if (!path_hit && here_hit) {
-			col = here_col;
-			here_hit = false;
-		}
-		if (path_hit || col.time < one || col.depth > zero) {
-			// No owning solid: resolve against the immovable world anchor. If the
-			// manager attached a real collider, prefer it as the partner. The manager
-			// interface returns a single merged contact by design (see manager.h).
-			build_manifold(nullptr);
-			if (here_hit && here_col.collider == col.collider &&
-			    dot(here_col.normal, col.normal) < tr::from_milli(950)) {
-				// A second surface: its points join the same partner's manifold (one
-				// slot per partner), each point keeping its own normal and gap.
-				// Callbacks and collision_response still see the sweep's contact.
-				contact_point<T> first[max_manifold_points];
-				const int first_count = manifold_count;
-				for (int i = 0; i < first_count; ++i)
-					first[i] = manifold[i];
-				const collision<T> swept = col;
-				col = here_col;
-				build_manifold(nullptr);
-				const int extra = manifold_count;
-				contact_point<T> second[max_manifold_points];
-				for (int i = 0; i < extra; ++i)
-					second[i] = manifold[i];
-				manifold_count = 0;
-				for (int i = 0; i < first_count && manifold_count < max_manifold_points; ++i)
-					manifold[manifold_count++] = first[i];
-				for (int i = 0; i < extra && manifold_count < max_manifold_points; ++i) {
-					manifold[manifold_count] = second[i];
-					manifold[manifold_count].id ^= 0x80000000u; // distinct from the sweep's ids
-					++manifold_count;
-				}
-				manifold_is_shared = false;
-				col = swept;
-			}
-			record_contact(col.collider ? col.collider : &static_world_);
+		collision<T> out[1 + contact_list<T>::capacity];
+		const int n = manager_->trace_solid(out, 1 + contact_list<T>::capacity, solid_ptr, path, query,
+		                                    config_.speculative_margin);
+		if (n > 0) {
+			col = out[0];
+			extras.count = 0;
+			for (int k = 1; k < n; ++k)
+				if (out[k].collider == out[0].collider)
+					extras.items[extras.count++] = out[k];
+			record_surfaces(col.collider ? col.collider : &static_world_, true);
 		}
 	}
 }
@@ -2562,8 +2557,8 @@ void simulator<T>::trace_solid_with_current_spacials(collision<T> & result,
 	}
 
 	if (manager_) {
-		col.time = tr::one();
-		manager_->trace_solid(col, s, seg, query, T {});  // exact: swept query / public API
+		col.reset();
+		manager_->trace_solid(&col, 1, s, seg, query, T {});  // exact: swept query / public API
 		hop::merge_collision(result, col, config_.epsilon, average_normals, &solid_trace_pair_normal_);
 	}
 
@@ -2715,15 +2710,47 @@ typename solid<T>::touch * simulator<T>::find_touch(solid<T> * s, solid<T> * par
 }
 
 template <typename T>
+typename solid<T>::touch * simulator<T>::find_touch(solid<T> * s, solid<T> * partner, uint32_t surface) {
+	for (int i = 0; i < s->touch_count_; ++i) {
+		if (s->touches_[i].partner == partner && s->touches_[i].surface == surface)
+			return &s->touches_[i];
+	}
+	return nullptr;
+}
+
+template <typename T>
+uint32_t simulator<T>::surface_key(solid<T> * s, solid<T> * partner, const vec3<T> & n) const {
+	const T same_surface = tr::from_milli(950);
+	uint32_t unused = 0;
+	int stale = -1;
+	for (int i = 0; i < s->touch_count_; ++i) {
+		const auto & t = s->touches_[i];
+		if (t.partner != partner)
+			continue;
+		if (t.surface >= unused)
+			unused = t.surface + 1;
+		if (t.last_tick == current_tick_)
+			continue;  // already this tick's, for another surface
+		if (dot(t.normal, n) > same_surface)
+			return t.surface;
+		if (t.last_tick < current_tick_ - 1 && stale < 0)
+			stale = i;
+	}
+	// A lapsed slot for this partner before a new one, so the table doesn't fill with
+	// them. Its accumulators are not carried (add_or_refresh_manifold).
+	return stale >= 0 ? s->touches_[stale].surface : unused;
+}
+
+template <typename T>
 typename solid<T>::touch * simulator<T>::add_or_refresh_manifold(
-    solid<T> * s, solid<T> * partner, const contact_point<T> * pts, int count,
+    uint32_t surface, solid<T> * s, solid<T> * partner, const contact_point<T> * pts, int count,
     const vec3<T> & swept_center, T impact_speed, int tick) {
 	const T zero_val {};
 	if (count > max_manifold_points)
 		count = max_manifold_points;
 
-	// Locate the partner's slot, or make one.
-	typename solid<T>::touch * found = find_touch(s, partner);
+	// Locate the slot for this surface of the partner, or make one.
+	typename solid<T>::touch * found = find_touch(s, partner, surface);
 	bool fresh_slot = false;
 	if (!found) {
 		if (s->touch_count_ < solid<T>::max_touches) {
@@ -2822,6 +2849,7 @@ typename solid<T>::touch * simulator<T>::add_or_refresh_manifold(
 		slot.normal.set(slot.points[rep].normal);
 
 	slot.partner = partner;
+	slot.surface = surface;
 	if (fresh_slot || slot.last_tick != tick || impact_speed > slot.impact_speed)
 		slot.impact_speed = impact_speed;
 	slot.last_tick = tick;
@@ -3189,7 +3217,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			} else {
 				a = partner; b = s;
 			}
-			auto * other_slot = find_touch(partner, s);
+			auto * other_slot = find_touch(partner, s, slot.surface);
 			auto * slot_a = (a == s) ? &slot : other_slot;
 			auto * slot_b = (a == s) ? other_slot : &slot;
 			const bool a_fresh = slot_a && slot_a->last_tick == current_tick_;

@@ -103,6 +103,20 @@ Traceable implementations **must** add an explicit zero-direction branch: a stat
 
 The mesh traceables in `include/hop/traceables/` do it per triangle: a capsule or sphere by the closest points of its spine, a box or convex solid by its signed distance to the pair's configuration-space obstacle (`tri::polytope_local_vs_triangle`). See `trimesh_traceable::trace_solid` for a reference implementation.
 
+### `trace_solid` reports every surface
+
+`traceable::trace_solid` and `manager::trace_solid` fill an array and return how many entries they wrote:
+
+```cpp
+int trace_solid(collision<T> out[], int max_out, solid<T> * s, const vec3<T> & position,
+                const mat3<T> & orientation, const segment<T> & seg, T margin,
+                const trace_query & query);
+```
+
+`out[0]` is the blocking hit: the earliest time, or among overlaps the deepest. `out[1..]` are the other surfaces the body touches at the start, each a static overlap with its own normal, one per surface (merge coplanar features). `max_out == 1` asks for the blocking hit alone; with room for more and no blocking hit, the deepest of the touched surfaces comes first. Return 0 for no hit.
+
+The simulator gives each surface a contact of its own, so a body in a corner of one mesh holds the floor and both walls. A traceable that reports only `out[0]` lets a crowd press a body through the surfaces it left out. See `traceable.h` for the full contract.
+
 ### Migrating a custom `traceable` for rotation
 
 Adding rotation kept the public `solid`/`simulator` API source-compatible — an

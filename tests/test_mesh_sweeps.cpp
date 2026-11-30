@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -92,7 +93,7 @@ template <typename S> struct mesh_kit {
 		hop::collision<S> c;
 		c.reset();
 		c.time = hop::scalar_traits<S>::one();
-		mesh.trace_solid(c, body, V(), mesh_orientation, seg, num<S>(margin), hop::default_trace_query);
+		mesh.trace_solid(&c, 1, body, V(), mesh_orientation, seg, num<S>(margin), hop::default_trace_query);
 		return c;
 	}
 };
@@ -323,6 +324,98 @@ template <typename Ground> static void slide_keeps_speed(const char * name, Grou
 	printf("  a box slides across %s ok\n", name);
 }
 
+// --- Several surfaces of one mesh (#125) ---
+//
+// Bodies shoved into a corner: floor y = 0, walls x = W and z = W. Built as ONE mesh,
+// the corner must hold them as well as the same three surfaces built as three meshes,
+// where each is a partner of its own. Before a traceable reported every surface it
+// touched, the one mesh gave each body one contact a tick and let a crowd press it in by
+// centimetres.
+static double corner_press(int kind, bool one_mesh) {
+	using K = mesh_kit<float>;
+	using V = K::V;
+	const float W = 3;
+	hop::simulator<float> sim;
+	sim.set_gravity(V(0, -20, 0));
+	auto cfg = sim.get_config();
+	cfg.default_contact_mode = hop::contact_mode::speculative;
+	sim.set_config(cfg);
+	std::vector<V> v;
+	std::vector<K::Tri> t;
+	auto quad = [&](V a, V b, V c, V d) {
+		const int i = (int)v.size();
+		v.insert(v.end(), {a, b, c, d});
+		t.push_back({i, i + 1, i + 2});
+		t.push_back({i, i + 2, i + 3});
+	};
+	quad(V(-10, 0, -10), V(-10, 0, W), V(W, 0, W), V(W, 0, -10));  // floor
+	quad(V(W, 0, -10), V(W, 0, W), V(W, 4, W), V(W, 4, -10));      // wall x = W
+	quad(V(-10, 0, W), V(-10, 4, W), V(W, 4, W), V(W, 0, W));      // wall z = W
+	auto add_mesh = [&](const K::Tri * tris, int n) {
+		auto m = std::make_unique<hop::trimesh_traceable<float>>();
+		m->build(v.data(), (int)v.size(), tris, n);
+		auto w = std::make_shared<hop::solid<float>>();
+		w->set_infinite_mass();
+		w->set_coefficient_of_gravity(0);
+		w->add_shape(std::make_shared<hop::shape<float>>(std::move(m)));
+		w->set_collision_scope(1);
+		w->set_collide_with_scope(0);
+		sim.add_solid(w);
+	};
+	if (one_mesh)
+		add_mesh(t.data(), (int)t.size());
+	else
+		for (int q = 0; q < 3; ++q)
+			add_mesh(&t[2 * q], 2);
+
+	std::vector<std::shared_ptr<hop::solid<float>>> bodies;
+	for (int k = 0; k < 6; ++k) {
+		auto b = std::make_shared<hop::solid<float>>();
+		if (kind == 0)
+			b->add_shape(std::make_shared<hop::shape<float>>(hop::aa_box<float>(V(-.25f, -.25f, -.25f), V(.25f, .25f, .25f))));
+		else if (kind == 1)
+			b->add_shape(std::make_shared<hop::shape<float>>(hop::sphere<float>(V(), .25f)));
+		else
+			b->add_shape(std::make_shared<hop::shape<float>>(hop::capsule<float>(V(0, -.15f, 0), V(0, .3f, 0), .25f)));
+		b->set_mass(1);
+		b->set_inertia(V(.04f, .04f, .04f));
+		const float d = 0.6f * k * 0.7f;
+		b->set_position(V(W - 0.3f - d, kind == 2 ? 0.41f : 0.26f, W - 0.3f - d));
+		sim.add_solid(b);
+		b->set_contact_mode(hop::contact_mode::speculative);
+		b->set_collision_scope(2);
+		b->set_collide_with_scope(3);
+		bodies.push_back(b);
+	}
+	double worst = 0;
+	for (int i = 0; i < 900; ++i) {
+		for (auto & b : bodies)
+			b->add_force(V(56.6f, 0, 56.6f));
+		sim.update(1.0f / 60.0f);
+		if (i < 120)
+			continue;
+		for (auto & b : bodies) {
+			hop::aa_box<float> bb;
+			b->get_bound_about_position(bb);
+			const V p = b->get_position();
+			worst = std::max({worst, (double)(p.x + bb.maxs.x - W), (double)(p.z + bb.maxs.z - W),
+			                  (double)-(p.y + bb.mins.y)});
+		}
+	}
+	return worst;
+}
+
+// Boxes only: a pressed crowd of spheres or capsules sinks into any corner, mesh or
+// solid, which is a separate fault from the one this guards.
+static void corner_holds() {
+	const double one = corner_press(0, true), three = corner_press(0, false);
+	const bool ok = one < 0.003 && one < three + 0.001;
+	if (!ok)
+		printf("  FAIL corner: one mesh lets boxes %.4f in, three meshes %.4f\n", one, three);
+	assert(ok && "a corner of one mesh holds a crowd as well as three meshes do");
+	printf("  a corner of one mesh holds a crowd of boxes ok\n");
+}
+
 int main() {
 	printf("test_mesh_sweeps:\n");
 	direct<double>("double");
@@ -337,6 +430,7 @@ int main() {
 		f->build(n, n, h.data(), mesh_kit<double>::vec(0.5, 1, 0.5), mesh_kit<double>::V());
 		return f;
 	});
+	corner_holds();
 	printf("ALL PASSED\n");
 	return 0;
 }

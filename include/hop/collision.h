@@ -150,4 +150,12 @@ template <typename T> struct collision {
 	}
 };
 
+// The surfaces a traceable or manager reports beside its blocking hit, gathered for
+// the simulator (see traceable.h). Fixed capacity, so discovery allocates nothing.
+template <typename T> struct contact_list {
+	static constexpr int capacity = 8;
+	collision<T> items[capacity];
+	int count = 0;
+};
+
 } // namespace hop

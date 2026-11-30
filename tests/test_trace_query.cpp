@@ -48,8 +48,17 @@ public:
 	}
 
 	// Front side only, like a floor: the mover's lowest point against each shelf.
-	void trace_solid(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> &,
-	                 const segment<T> & seg, T margin, const trace_query & query) override {
+	int trace_solid(collision<T> out[], int max_out, solid<T> * s, const vec3<T> & position, const mat3<T> & orientation,
+	                const segment<T> & seg, T margin, const trace_query & query) override {
+		if (max_out < 1)
+			return 0;
+		out[0].reset();
+		trace_one(out[0], s, position, orientation, seg, margin, query);
+		return out[0].time < scalar_traits<T>::one() || out[0].depth > T {} ? 1 : 0;
+	}
+
+	void trace_one(collision<T> & result, solid<T> * s, const vec3<T> & position, const mat3<T> &,
+	                 const segment<T> & seg, T margin, const trace_query & query) {
 		note(query);
 		const vec3<T> down(T {}, T {}, -tr::one());
 		T deepest = T {};

@@ -66,11 +66,23 @@ public:
 		}
 	}
 
-	void trace_solid(hop::collision<T> &result,
-	                 hop::solid<T> *s,
-	                 const hop::vec3<T> &position,
-	                 const hop::mat3<T> &orientation,
-	                 const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
+	// One surface, so out[0] is all there is to report.
+	int trace_solid(hop::collision<T> out[], int max_out,
+	                hop::solid<T> *s,
+	                const hop::vec3<T> &position,
+	                const hop::mat3<T> &orientation,
+	                const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
+		if (max_out < 1)
+			return 0;
+		hop::collision<T> &result = out[0];
+		result.reset();
+		sweep(result, s, position, orientation, seg, margin);
+		return result.time < tr::one() || result.depth > T {} ? 1 : 0;
+	}
+
+private:
+	void sweep(hop::collision<T> &result, hop::solid<T> *s, const hop::vec3<T> &position,
+	           const hop::mat3<T> &orientation, const hop::segment<T> &seg, T margin) const {
 		hop::vec3<T> normal = world_normal(orientation);
 
 		// Find the solid's extent in the negative-normal direction (into the plane)
@@ -127,7 +139,6 @@ public:
 		}
 	}
 
-private:
 	// Real contact point on the plane = the mover origin projected onto the world
 	// plane (dot(n, x − position) = distance_). For lever arms (carry / angular).
 	void project_to_plane(hop::vec3<T> &out, const hop::vec3<T> &p,

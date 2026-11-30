@@ -135,12 +135,12 @@ public:
 		});
 	}
 
-	void trace_solid(hop::collision<T> & result,
-	                 hop::solid<T> * s,
-	                 const hop::vec3<T> & position,
-	                 const hop::mat3<T> & orientation,
-	                 const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
-		tri::trace_solid_triangles(result, s, position, orientation, seg, margin, query,
+	int trace_solid(hop::collision<T> out[], int max_out,
+	                hop::solid<T> * s,
+	                const hop::vec3<T> & position,
+	                const hop::mat3<T> & orientation,
+	                const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
+		return tri::trace_solid_triangles(out, max_out, s, position, orientation, seg, margin, query,
 		    [&](const hop::aa_box<T> & q, auto && visit) {
 			    bvh_.query_aabb(q, [&](int tri_idx) {
 				    if (!meets(query, tri_idx))
