@@ -1,14 +1,19 @@
 #pragma once
 
 #include <hop/hop.h>
+#include <cstdint>
 #include <type_traits>
 
-// Per-triangle collision shared by the trimesh (BVH-fed) and heightfield
-// (grid-fed) traceables. Each routine takes the triangle's three verts + its
-// precomputed face normal directly, so the candidate-triangle source (a vertex
-// array vs an on-the-fly heightmap cell) is the caller's concern. The actual
-// closest-point / swept-contact math is hop core (math/triangle.h, math/gjk.h);
-// this layer is the shape-type dispatch + the BSP-winding / seam handling.
+// Per-triangle collision shared by the trimesh (BVH-fed) and heightfield (grid-fed)
+// traceables. Each routine takes a triangle's corners and face normal directly, so
+// where the candidate triangles come from is the caller's concern.
+//
+// Every mover is exact against a triangle:
+//   - a capsule or sphere by the closest points of its spine (math/triangle.h);
+//   - a box or convex solid through the configuration-space obstacle of the pair
+//     (build_polytope_cso in collide.h): zero radius, plane-exact, so it stays
+//     well conditioned in fixed point where GJK would not (see gjk_eligible_pair).
+// Both run hop's conservative advancement, which owns the swept-contact semantics.
 
 namespace hop::tri {
 
@@ -21,49 +26,6 @@ template <typename T> inline T contact_eps() {
 		return hop::fixed32::from_raw(int64_t(1) << 8);
 	else
 		return T(1e-6);
-}
-
-// Barycentric point-in-triangle test (cheap fast path).
-template <typename T>
-inline bool point_in_triangle(const hop::vec3<T> & p, const hop::vec3<T> & a,
-                              const hop::vec3<T> & b, const hop::vec3<T> & c) {
-	using tr = hop::scalar_traits<T>;
-	hop::vec3<T> e0, e1, ep;
-	hop::sub(e0, b, a);
-	hop::sub(e1, c, a);
-	hop::sub(ep, p, a);
-	T d00 = hop::dot(e0, e0), d01 = hop::dot(e0, e1), d11 = hop::dot(e1, e1);
-	T d20 = hop::dot(ep, e0), d21 = hop::dot(ep, e1);
-	T denom = d00 * d11 - d01 * d01;
-	if (denom == T {})
-		return false;
-	T inv = tr::one() / denom;
-	T u = (d11 * d20 - d01 * d21) * inv;
-	T v = (d00 * d21 - d01 * d20) * inv;
-	T eps;
-	if constexpr (std::is_same_v<T, hop::fixed16>)
-		eps = -hop::fixed16::from_raw(1 << 4);
-	else if constexpr (std::is_same_v<T, hop::fixed32>)
-		eps = -hop::fixed32::from_raw(1LL << 20); // ~ -2.4e-4, matching the fixed16 tolerance
-	else
-		eps = T(-1e-4);
-	return u >= eps && v >= eps && (u + v) <= (tr::one() - eps);
-}
-
-// True if p is inside the triangle, OR within `tol` of it. Bridges hairline
-// seam / T-junction gaps so a swept step can't slip between two triangles and
-// tunnel. The exact closest-point (core math/triangle.h) runs only on the fail
-// path, so the common in-triangle case stays cheap.
-template <typename T>
-inline bool point_near_triangle(const hop::vec3<T> & p, const hop::vec3<T> & a,
-                                const hop::vec3<T> & b, const hop::vec3<T> & c, T tol) {
-	if (point_in_triangle(p, a, b, c))
-		return true;
-	hop::vec3<T> closest;
-	hop::closest_point_triangle(closest, p, a, b, c);
-	hop::vec3<T> diff;
-	hop::sub(diff, p, closest);
-	return hop::length_squared(diff) <= tol * tol;
 }
 
 // Ray-triangle intersection (Möller–Trumbore). Returns the hit time in [0,1] (or
@@ -123,13 +85,47 @@ inline T ray_triangle(const hop::segment<T> & seg, const hop::vec3<T> & v0,
 	return time;
 }
 
-// --- capsule (player) vs triangle: analytic closest-point ---
+// --- active edges ---
+//
+// Edge k of triangle (a, b, c) runs from corner k to corner k+1: a→b, b→c, c→a. Bit k
+// of a triangle's `active` mask says whether that edge is a real feature a body can
+// catch on. A seam between two coplanar triangles is not: an exact sweep would see its
+// edge, and a box sliding over a flat mesh would stop at every seam. A contact on an
+// inactive edge, or on a corner whose two edges are both inactive, takes the
+// triangle's face normal instead (as Jolt's active edges do).
+
+inline constexpr unsigned all_edges = 7;
+
+// Edges bending more than this (sin 5°) are active.
+template <typename T> inline T active_edge_sin() {
+	return hop::scalar_traits<T>::from_milli(87);
+}
+
+// Edge p0→p1 of a triangle with normal `n`, against the neighbour across it, whose far
+// corner is `q`. Measured from the front: a neighbour rising out of the triangle's
+// plane is a concave crease, which the neighbour's own face takes, and one falling away
+// by less than active_edge_sin rides over like a flat seam. Only a sharper convex edge
+// is active (and, decided by the caller, an edge with no neighbour). Reads only
+// positions, so a neighbour wound the other way counts the same.
+template <typename T>
+inline bool edge_is_active(const hop::vec3<T> & n, const hop::vec3<T> & p0, const hop::vec3<T> & p1,
+                           const hop::vec3<T> & q) {
+	hop::vec3<T> e, rel, across;
+	hop::sub(e, p1, p0);
+	hop::sub(rel, q, p0);
+	const T drop = -hop::dot(n, rel);
+	if (drop <= T {})
+		return false;
+	hop::cross(across, rel, e);
+	// drop / distance from q to the edge's line > sin, without dividing.
+	return drop * hop::length(e) > active_edge_sin<T>() * hop::length(across);
+}
+
+// --- capsule (and sphere) vs triangle: closest points of the spine ---
 
 // One-sided (FRONT face) static-overlap recovery of a capsule spine (explicit
 // endpoints p1,p2 + radius) against a triangle, all in the same frame. Returns
 // true + push-out depth/normal when within radius + margin of the front face.
-// The base/cap.* overload below is the common (axis-aligned) caller; the rotated
-// traceable path supplies endpoints transformed into the target's local frame.
 template <typename T>
 inline bool recover_capsule_triangle(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius,
                                      const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
@@ -162,19 +158,6 @@ inline bool recover_capsule_triangle(const hop::vec3<T> & p1, const hop::vec3<T>
 	return true;
 }
 
-// `base` is the capsule's body origin in mesh-local space (incl. the shape's
-// local offset); the spine is base+cap.origin .. +cap.direction.
-template <typename T>
-inline bool recover_capsule_triangle(const hop::capsule<T> & cap, const hop::vec3<T> & base,
-                                     const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                     const hop::vec3<T> & face_n, T margin, T & out_depth,
-                                     hop::vec3<T> & out_normal) {
-	hop::vec3<T> p1, p2;
-	hop::add(p1, base, cap.origin);
-	hop::add(p2, p1, cap.direction);
-	return recover_capsule_triangle(p1, p2, cap.radius, a, b, c, face_n, margin, out_depth, out_normal);
-}
-
 // Swept capsule-vs-triangle via the shared conservative-advancement loop with an
 // analytic segment-vs-triangle closest-point. Distance-based (two-sided).
 template <typename T>
@@ -202,209 +185,6 @@ inline hop::gjk_sweep_result<T> sweep_capsule_triangle(const hop::vec3<T> & p1_0
 		    }
 	    });
 	return res;
-}
-
-// --- non-capsule (box/sphere) vs triangle: winding-agnostic support-plane ---
-
-// Static-overlap recovery. Orients the face normal toward the body (double-
-// sided, like Godot's concave collision) and pushes out of the nearest surface.
-template <typename T>
-inline void recover_support_plane(hop::shape<T> * sh, const hop::vec3<T> & local_origin,
-                                  const hop::segment<T> & seg, const hop::vec3<T> & a, const hop::vec3<T> & b,
-                                  const hop::vec3<T> & c, const hop::vec3<T> & normal, T margin, T seam_tol,
-                                  hop::collision<T> & result, bool & found, T & best_depth) {
-	hop::vec3<T> face_n = normal;
-	if (hop::dot(normal, local_origin) - hop::dot(normal, a) < T {})
-		hop::neg(face_n, normal);
-	hop::vec3<T> neg_fn;
-	hop::neg(neg_fn, face_n);
-	hop::vec3<T> sup;
-	// support_in_solid, not support: the intrinsic support ignores the shape's
-	// local_position/local_rotation, and this extent is measured from the SOLID's
-	// origin. (The capsule arms below already compose local_position by hand.)
-	hop::support_in_solid(sup, *sh, neg_fn);
-	T expand = hop::dot(sup, neg_fn);
-	T plane_d = hop::dot(face_n, a);
-	T surface_d = plane_d + expand;
-	T expanded_d = surface_d + margin;
-	T along = hop::dot(face_n, local_origin);
-	if (along > expanded_d)
-		return;
-	T dist = along - plane_d;
-	hop::vec3<T> proj, n_scaled;
-	hop::mul(n_scaled, face_n, dist);
-	hop::sub(proj, local_origin, n_scaled);
-	if (point_near_triangle(proj, a, b, c, seam_tol)) {
-		T depth = surface_d - along;
-		if (depth < T {})
-			depth = T {};
-		if (!found || depth < best_depth) {
-			best_depth = depth;
-			result.time = T {};
-			result.depth = depth;
-			result.normal = face_n;
-			result.point = seg.origin;
-			found = true;
-			// Real contact point on the triangle (proj = local_origin projected onto
-			// the face); map local→world by +position (seg.origin - local_origin).
-			hop::vec3<T> off;
-			hop::sub(off, seg.origin, local_origin);
-			hop::add(result.impact, proj, off);
-		}
-	}
-}
-
-// Time of impact of a support-plane sweep: the shape's centre `center` reaches the
-// triangle's plane (face normal `face_n` toward the centre, through `a`) pushed out by
-// the shape's extent `expand` and the query `margin`. An overlap of that inflated
-// surface is reported at time 0 with its depth, as conservative_advance does for the
-// capsule; otherwise only motion into the face hits. False when there is no hit, or
-// it would not beat what `result` already holds (earliest, then deepest).
-template <typename T>
-inline bool support_plane_toi(const hop::vec3<T> & face_n, T expand, const hop::vec3<T> & center,
-                              const hop::vec3<T> & motion, const hop::vec3<T> & a, T margin,
-                              const hop::collision<T> & result, T & t, T & depth) {
-	using tr = hop::scalar_traits<T>;
-	const T tol = tr::max_val(contact_eps<T>(), tr::from_milli(1));
-	T sep = hop::dot(face_n, center) - (hop::dot(face_n, a) + expand + margin);
-	if (sep < -tol) {
-		t = T {};
-		depth = -sep;
-		return result.time > T {} || depth > result.depth;
-	}
-	T denom = hop::dot(face_n, motion);
-	if (denom >= T {})
-		return false; // not moving into this (body-facing) surface
-	t = sep / -denom;
-	if (t < T {})
-		t = T {};
-	depth = T {};
-	return t <= tr::one() && t < result.time;
-}
-
-// Swept cast of a non-capsule shape against a triangle, against the surface inflated by
-// `margin` like the capsule sweep: a shape already inside that shell is reported at
-// time 0 with the overlap as depth, whichever way it moves, so the solver can push it
-// out. Without the depth a body that sank past the margin was never pushed back and
-// kept sinking, a little more each tick.
-template <typename T>
-inline void sweep_support_plane(hop::shape<T> * sh, const hop::vec3<T> & local_origin,
-                                const hop::segment<T> & seg, const hop::vec3<T> & a, const hop::vec3<T> & b,
-                                const hop::vec3<T> & c, const hop::vec3<T> & normal, T margin, T seam_tol,
-                                hop::collision<T> & result) {
-	hop::vec3<T> face_n = normal;
-	if (hop::dot(normal, local_origin) - hop::dot(normal, a) < T {})
-		hop::neg(face_n, normal);
-	hop::vec3<T> neg_fn;
-	hop::neg(neg_fn, face_n);
-	hop::vec3<T> sup;
-	// support_in_solid, not support: the intrinsic support ignores the shape's
-	// local_position/local_rotation, and this extent is measured from the SOLID's
-	// origin. (The capsule arms below already compose local_position by hand.)
-	hop::support_in_solid(sup, *sh, neg_fn);
-	T t, depth;
-	if (!support_plane_toi(face_n, hop::dot(sup, neg_fn), local_origin, seg.direction, a, margin, result, t, depth))
-		return;
-	hop::vec3<T> hit;
-	hop::mul(hit, seg.direction, t);
-	hop::add(hit, local_origin);
-	hop::vec3<T> proj;
-	T offset = hop::dot(face_n, hit) - hop::dot(face_n, a);
-	hop::vec3<T> n_scaled;
-	hop::mul(n_scaled, face_n, offset);
-	hop::sub(proj, hit, n_scaled);
-	if (point_near_triangle(proj, a, b, c, seam_tol)) {
-		result.time = t;
-		result.depth = depth;
-		hop::mul(result.point, seg.direction, t);
-		hop::add(result.point, seg.origin);
-		result.normal = face_n;
-		// Real contact point on the triangle at TOI; map local→world by +position.
-		hop::vec3<T> off;
-		hop::sub(off, seg.origin, local_origin);
-		hop::add(result.impact, proj, off);
-	}
-}
-
-// --- per-(shape, triangle) dispatch used by both traceables ---
-
-// Static-overlap recovery: capsule (one-sided front, deepest-first) vs others
-// (support-plane, nearest). Updates `result`/`found`/`best_depth` in place.
-template <typename T>
-inline void recover_shape_vs_triangle(hop::shape<T> * sh, const hop::vec3<T> & local_origin,
-                                      const hop::segment<T> & seg, T margin, T seam_tol,
-                                      const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                      const hop::vec3<T> & face_n, hop::collision<T> & result,
-                                      bool & found, T & best_depth) {
-	if (sh->get_type() == hop::shape_type::capsule) {
-		hop::vec3<T> base;
-		hop::add(base, local_origin, sh->get_local_position());
-		const auto & cap = sh->get_capsule();
-		T depth;
-		hop::vec3<T> n;
-		if (recover_capsule_triangle(cap, base, a, b, c, face_n, margin, depth, n)) {
-			// Deepest front contact first (resolves corners better than nearest).
-			if (!found || depth > best_depth) {
-				best_depth = depth;
-				result.time = T {};
-				result.depth = depth;
-				result.normal = n;
-				result.point = seg.origin;
-				found = true;
-				// Real contact point on the triangle (a resting rider's footprint),
-				// for lever arms; map local→world by +position (seg.origin-local_origin).
-				hop::vec3<T> p1s, p2s, cs, ct, off;
-				hop::add(p1s, base, cap.origin);
-				hop::add(p2s, p1s, cap.direction);
-				hop::closest_segment_triangle(p1s, p2s, a, b, c, cs, ct, contact_eps<T>());
-				hop::sub(off, seg.origin, local_origin);
-				hop::add(result.impact, ct, off);
-			}
-		}
-	} else {
-		recover_support_plane(sh, local_origin, seg, a, b, c, face_n, margin, seam_tol, result, found, best_depth);
-	}
-}
-
-// Swept cast: capsule (closest-point CA) vs others (support-plane). Keeps the
-// earliest impact; among equal-time overlaps keeps the deepest (and propagates
-// depth so the speculative solver can depenetrate). Updates `result` in place.
-template <typename T>
-inline void sweep_shape_vs_triangle(hop::shape<T> * sh, const hop::vec3<T> & local_origin,
-                                    const hop::segment<T> & seg, T margin, T seam_tol,
-                                    const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                    const hop::vec3<T> & face_n, hop::collision<T> & result) {
-	if (sh->get_type() == hop::shape_type::capsule) {
-		hop::vec3<T> base, p1, p2;
-		hop::add(base, local_origin, sh->get_local_position());
-		const auto & cap = sh->get_capsule();
-		hop::add(p1, base, cap.origin);
-		hop::add(p2, p1, cap.direction);
-		auto sweep = sweep_capsule_triangle(p1, p2, seg.direction, cap.radius, a, b, c, face_n, margin);
-		if (sweep.hit && (sweep.time < result.time ||
-		                  (sweep.time == result.time && sweep.depth > result.depth))) {
-			result.time = sweep.time;
-			result.depth = sweep.depth;
-			hop::mul(result.point, seg.direction, sweep.time);
-			hop::add(result.point, seg.origin);
-			result.normal = sweep.normal;
-			// Real contact point on the TRIANGLE (collidee surface) at TOI, for lever
-			// arms (kinematic carry / angular response). result.point is the MOVER's
-			// origin at impact; this is the witness point on the target. The spine's
-			// closest-point on the triangle (ct) is what we want; recompute it at the
-			// impact position, then map the local point to world by +position
-			// (= seg.origin - local_origin for this identity-oriented traceable).
-			hop::vec3<T> p1t, p2t, cs, ct, off;
-			hop::mul(off, seg.direction, sweep.time);
-			hop::add(p1t, p1, off);
-			hop::add(p2t, p2, off);
-			hop::closest_segment_triangle(p1t, p2t, a, b, c, cs, ct, contact_eps<T>());
-			hop::sub(off, seg.origin, local_origin); // traceable world position
-			hop::add(result.impact, ct, off);
-		}
-	} else {
-		sweep_support_plane(sh, local_origin, seg, a, b, c, face_n, margin, seam_tol, result);
-	}
 }
 
 // --- trace queries ---
@@ -451,20 +231,15 @@ inline void query_triangle(const hop::trace_query & query, uintptr_t id, hop::co
 	result.user_id = id;
 }
 
-// --- static-rotation support: rotated traceable frame ---
+// --- the mover in the target's frame ---
 //
-// When a trimesh/heightfield target carries a non-identity world rotation, the
-// query is transformed into the target's local frame (where the geometry lives)
-// and the result mapped back. The mover's spine can no longer be reconstructed
-// from the shape alone — once tilted into the target frame a capsule is not
-// axis-aligned — so the mover is reduced to an explicit world-space spine
-// (capsule) or point (sphere) here, transformed by the caller, and fed to the
-// explicit-endpoint routines above. Box movers have no rotation-invariant spine
-// and are out of scope for static rotation (the caller skips them).
+// The query is carried into the target's local frame (where the geometry lives) and
+// the result mapped back. A capsule or sphere is reduced to its spine there; a box or
+// convex solid to a world_polytope.
 
 // World-space capsule spine (p1,p2) + radius for the mover shape, honoring the
 // mover solid's own orientation and the shape's local pose. A sphere collapses
-// to a zero-length spine (p1==p2). Returns false for shapes with no spine (box).
+// to a zero-length spine (p1==p2). Returns false for shapes with no spine.
 template <typename T>
 inline bool mover_world_capsule(hop::solid<T> * s, hop::shape<T> * sh, const hop::vec3<T> & mover_pos,
                                 hop::vec3<T> & p1, hop::vec3<T> & p2, T & radius) {
@@ -493,31 +268,10 @@ inline bool mover_world_capsule(hop::solid<T> * s, hop::shape<T> * sh, const hop
 	return false;
 }
 
-// True when a mover's shapes are turned, by its solid or within it, and every one is a
-// kind trace_solid_rotated carries (box, sphere, capsule). The unturned paths measure
-// a shape as if it were unturned, so an unturned target sends such a mover through
-// trace_solid_rotated with an identity frame. Otherwise a tilted box resting on a
-// slope was sized as an axis-aligned one: pushed out too far on one side, not at all
-// on the other.
-template <typename T>
-inline bool turned_mover(hop::solid<T> * s) {
-	static const hop::mat3<T> identity;
-	bool turned = s->get_orientation() != identity;
-	for (const auto & sh : s->get_shapes()) {
-		const auto type = sh->get_type();
-		if (type != hop::shape_type::box && type != hop::shape_type::sphere && type != hop::shape_type::capsule)
-			return false;
-		if (sh->get_local_rotation() != identity)
-			turned = true;
-	}
-	return turned;
-}
-
 // Per-(spine, triangle) swept/recover, all expressed in the target's LOCAL
 // frame: `p1`/`p2` are the local spine, `local_seg` the local mover segment
 // (origin = mover position, direction = displacement). Results are written in
-// local space — the caller maps point/normal back to world by the target's
-// rotation. Mirrors {sweep,recover}_shape_vs_triangle for the capsule case.
+// local space; the caller maps them back to world by the target's rotation.
 template <typename T>
 inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius,
                                       const hop::segment<T> & local_seg, bool is_static, T margin,
@@ -535,8 +289,6 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 				result.normal = n;
 				result.point = local_seg.origin;
 				found = true;
-				// Local contact point on the triangle; trace_solid_rotated maps it to
-				// world by R alongside point/normal.
 				hop::vec3<T> cs, ct;
 				hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
 				result.impact = ct;
@@ -551,7 +303,7 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 			hop::mul(result.point, local_seg.direction, sweep.time);
 			hop::add(result.point, local_seg.origin);
 			result.normal = sweep.normal;
-			// Local contact point on the triangle at TOI (mapped to world by caller).
+			// The contact point on the triangle at the time of impact.
 			hop::vec3<T> p1t, p2t, cs, ct, off;
 			hop::mul(off, local_seg.direction, sweep.time);
 			hop::add(p1t, p1, off);
@@ -562,98 +314,195 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 	}
 }
 
-// --- oriented box (OBB) mover vs triangle, in the target's local frame --------
-//
-// A box mover has no rotation-invariant spine, so the capsule reduction above
-// can't carry it into a rotated traceable's frame. Instead, once transformed into
-// the target's local frame the box is an OBB (center `center_l`, axes = columns of
-// `Q`, half-extents `half`); we run the same winding-agnostic support-plane test
-// the non-rotated box path uses (sweep_support_plane / recover_support_plane), but
-// expressed locally and writing local results that trace_solid_rotated maps back
-// to world — exactly like capsule_local_vs_triangle. Only the triangle face normal
-// is used as the separating axis (same SAT altitude as the AA box path: edge
-// contacts are approximate, by parity, not regression).
+// A box or convex mover in the target's local frame, relative to the mover's origin
+// there (local_seg.origin), plus a centre to measure contact points from.
+template <typename T> struct local_polytope {
+	hop::world_polytope<T> shape;
+	hop::vec3<T> centre;          // relative, like the polytope
+	hop::aa_box<T> bound;         // relative
+};
 
-// OBB support corner offset from center in direction d: Σ sign(d·qᵢ)·hᵢ·qᵢ.
+// Fills `out` for a box or convex shape; false for anything else. `Rt` takes world
+// directions into the target's frame.
 template <typename T>
-inline void obb_support(hop::vec3<T> & out, const hop::vec3<T> & q0, const hop::vec3<T> & q1,
-                        const hop::vec3<T> & q2, const hop::vec3<T> & half, const hop::vec3<T> & d) {
-	out.reset();
-	hop::vec3<T> t;
-	hop::mul(t, q0, (hop::dot(d, q0) >= T {} ? half.x : -half.x));
-	hop::add(out, t);
-	hop::mul(t, q1, (hop::dot(d, q1) >= T {} ? half.y : -half.y));
-	hop::add(out, t);
-	hop::mul(t, q2, (hop::dot(d, q2) >= T {} ? half.z : -half.z));
-	hop::add(out, t);
+inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T> * s, hop::shape<T> * sh,
+                                 const hop::mat3<T> & Rt) {
+	using tr = hop::scalar_traits<T>;
+	const auto type = sh->get_type();
+	if (type != hop::shape_type::box && type != hop::shape_type::convex_solid)
+		return false;
+	hop::mat3<T> Rm, R;
+	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
+	hop::mul(R, Rt, Rm);
+	hop::vec3<T> world_base, base;
+	hop::mul(world_base, s->get_orientation(), sh->get_local_position());
+	hop::mul(base, Rt, world_base);
+	hop::build_world_polytope(out.shape, sh, R, base, contact_eps<T>());
+	if (out.shape.empty())
+		return false;
+	if (out.shape.is_box) {
+		const auto & q = out.shape.edges;
+		const auto & h = out.shape.half;
+		hop::vec3<T> ext(tr::abs(q[0].x) * h.x + tr::abs(q[1].x) * h.y + tr::abs(q[2].x) * h.z,
+		                 tr::abs(q[0].y) * h.x + tr::abs(q[1].y) * h.y + tr::abs(q[2].y) * h.z,
+		                 tr::abs(q[0].z) * h.x + tr::abs(q[1].z) * h.y + tr::abs(q[2].z) * h.z);
+		out.centre = out.shape.center;
+		hop::sub(out.bound.mins, out.centre, ext);
+		hop::add(out.bound.maxs, out.centre, ext);
+		return true;
+	}
+	const auto & v = out.shape.verts;
+	out.bound.mins = out.bound.maxs = v[0];
+	hop::vec3<T> sum;
+	for (const auto & p : v) {
+		out.bound.merge(p);
+		hop::add(sum, p);
+	}
+	const T n = tr::from_int(static_cast<int>(v.size()));
+	out.centre = hop::vec3<T>(sum.x / n, sum.y / n, sum.z / n);
+	return true;
 }
 
-// Per-(OBB, triangle) static-recover + swept test, all in the target's local
-// frame. `local_seg.origin` is the mover solid origin in local space (for
-// result.point), `center_l` the OBB center. Mirrors capsule_local_vs_triangle.
+// Per-(polytope, triangle) swept/recover in the target's local frame. Writes local
+// results like capsule_local_vs_triangle. `active` is the triangle's active-edge mask.
 template <typename T>
-inline void obb_local_vs_triangle(const hop::vec3<T> & center_l, const hop::vec3<T> & q0,
-                                  const hop::vec3<T> & q1, const hop::vec3<T> & q2, const hop::vec3<T> & half,
-                                  const hop::segment<T> & local_seg, bool is_static, T margin, T seam_tol,
-                                  const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                  const hop::vec3<T> & normal, hop::collision<T> & result,
-                                  bool & found, T & best_depth) {
-	// Orient the face normal toward the body (double-sided, like Godot concave).
-	hop::vec3<T> face_n = normal;
-	if (hop::dot(normal, center_l) - hop::dot(normal, a) < T {})
-		hop::neg(face_n, normal);
-	hop::vec3<T> neg_fn;
-	hop::neg(neg_fn, face_n);
-	hop::vec3<T> sup;
-	obb_support(sup, q0, q1, q2, half, neg_fn);
-	T expand = hop::dot(sup, neg_fn);
-	T plane_d = hop::dot(face_n, a);
+inline void polytope_local_vs_triangle(const local_polytope<T> & mover, const hop::segment<T> & local_seg,
+                                       bool is_static, T margin, const hop::vec3<T> & a, const hop::vec3<T> & b,
+                                       const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
+                                       hop::collision<T> & result, bool & found, T & best_depth) {
+	using tr = hop::scalar_traits<T>;
+	const hop::vec3<T> & o = local_seg.origin;
+	hop::vec3<T> corner[3];
+	hop::sub(corner[0], a, o);
+	hop::sub(corner[1], b, o);
+	hop::sub(corner[2], c, o);
+
+	// The triangle's own plane is one of the CSO's. If it separates the mover over the
+	// whole motion (beyond the contact tolerance for a sweep), nothing else can touch,
+	// and most of a mesh's candidates go here without building a CSO.
+	{
+		T along, against;
+		mover.shape.support_pair(face_n, along, against);
+		const T h = hop::dot(face_n, corner[0]);
+		const T reach = is_static ? T {} : tr::max_val(contact_eps<T>(), tr::from_milli(1));
+		const T moved = hop::dot(face_n, local_seg.direction);
+		const T above = -against - h - margin;  // the gap in front of the face, at the start
+		const T below = h - along - margin;     // the gap behind it
+		if (above > reach && above + moved > reach)
+			return;
+		if (below > reach && below - moved > reach)
+			return;
+	}
+
+	thread_local hop::world_polytope<T> tri;
+	thread_local hop::convex_solid<T> cso;
+	hop::build_triangle_polytope(tri, corner[0], corner[1], corner[2], face_n, contact_eps<T>());
+	hop::build_polytope_cso(cso, mover.shape, tri, contact_eps<T>());
+	if (margin > T {})
+		for (auto & p : cso.planes)
+			p.distance = p.distance + margin;
+
+	// The normal a contact reports. Distances and times always come from the CSO, so a
+	// contact exists only where the mover truly touches the triangle. If what it
+	// touches is an inactive edge, or a corner on two of them, the contact takes the
+	// face's normal, on the side the mover's centre is. True when it did.
+	const T h = hop::dot(face_n, corner[0]);
+	const T feature_tol = tr::from_milli(1);
+	auto on_seam = [&](const hop::vec3<T> & x, hop::vec3<T> & n) {
+		// The touching feature: the corners furthest along n.
+		T d[3];
+		for (int k = 0; k < 3; ++k)
+			d[k] = hop::dot(n, corner[k]);
+		const T top = tr::max_val(d[0], tr::max_val(d[1], d[2]));
+		unsigned on = 0;
+		for (int k = 0; k < 3; ++k)
+			if (d[k] >= top - feature_tol)
+				on |= 1u << k;
+		if (on == 7)
+			return false;  // the face
+		// The edges the feature lies on: one for an edge, two for a corner.
+		unsigned edges = 0;
+		for (int k = 0; k < 3; ++k)
+			if ((on & ~((1u << k) | (1u << (k + 1) % 3))) == 0)
+				edges |= 1u << k;
+		if (edges & active)
+			return false;
+		hop::vec3<T> centre;
+		hop::add(centre, mover.centre, x);
+		if (hop::dot(face_n, centre) >= h)
+			n = face_n;
+		else
+			hop::neg(n, face_n);
+		return true;
+	};
+
+	// The contact point: the point of the triangle nearest the mover's centre at `x`.
+	auto impact_at = [&](const hop::vec3<T> & x, hop::vec3<T> & out) {
+		hop::vec3<T> centre;
+		hop::add(centre, mover.centre, x);
+		hop::add(centre, o);
+		hop::closest_point_triangle(out, centre, a, b, c);
+	};
 
 	if (is_static) {
-		T surface_d = plane_d + expand;
-		T expanded_d = surface_d + margin;
-		T along = hop::dot(face_n, center_l);
-		if (along > expanded_d)
+		T dist;
+		const int bi = hop::cso_signed_distance(cso, hop::vec3<T>(), dist);
+		if (dist > T {})
 			return;
-		T dist = along - plane_d;
-		hop::vec3<T> proj, n_scaled;
-		hop::mul(n_scaled, face_n, dist);
-		hop::sub(proj, center_l, n_scaled);
-		if (!point_near_triangle(proj, a, b, c, seam_tol))
+		const T depth = -dist;
+		if (found && depth <= best_depth)
 			return;
-		T depth = surface_d - along;
-		if (depth < T {})
-			depth = T {};
-		if (!found || depth < best_depth) {
-			best_depth = depth;
-			result.time = T {};
-			result.depth = depth;
-			result.normal = face_n;
-			result.point = local_seg.origin;
-			result.impact = proj;
-			found = true;
-		}
+		hop::vec3<T> n = cso.planes[bi].normal;
+		on_seam(hop::vec3<T>(), n);
+		best_depth = depth;
+		found = true;
+		result.time = T {};
+		result.depth = depth;
+		result.normal = n;
+		result.point = o;
+		impact_at(hop::vec3<T>(), result.impact);
 		return;
 	}
 
-	T t, depth;
-	if (!support_plane_toi(face_n, expand, center_l, local_seg.direction, a, margin, result, t, depth))
+	hop::gjk_sweep_result<T> res;
+	hop::conservative_advance<T>(res, local_seg.direction, T {}, contact_eps<T>(),
+	    [&](const hop::vec3<T> & x, const hop::vec3<T> &, T & dist, hop::vec3<T> & n, bool & deep) {
+		    deep = false;
+		    n.set(cso.planes[hop::cso_signed_distance(cso, x, dist)].normal);
+	    });
+	if (!res.valid || !res.hit)
 		return;
-	hop::vec3<T> hit_center, off;
-	hop::mul(off, local_seg.direction, t);
-	hop::add(hit_center, center_l, off);
-	T offset = hop::dot(face_n, hit_center) - plane_d;
-	hop::vec3<T> proj, n_scaled;
-	hop::mul(n_scaled, face_n, offset);
-	hop::sub(proj, hit_center, n_scaled);
-	if (!point_near_triangle(proj, a, b, c, seam_tol))
+	hop::vec3<T> x;
+	hop::mul(x, local_seg.direction, res.time);
+	const T tol = tr::max_val(contact_eps<T>(), tr::from_milli(1));
+	const T tangential = hop::length(local_seg.direction) * tr::from_milli(1);
+	if (res.depth <= tol) {
+		// A graze: met where two of the obstacle's planes meet, running along one of
+		// them. A box sliding level off a ledge touches the ledge's edge with its side
+		// and its bottom at once, and along its bottom it can never get more than the
+		// tolerance into the real surface (the planes carry the margin). Not a block,
+		// however the other plane faces.
+		for (const auto & p : cso.planes) {
+			if (hop::dot(p.normal, x) - p.distance > -(tol + margin) &&
+			    -hop::dot(local_seg.direction, p.normal) <= tangential)
+				return;
+		}
+	}
+	if (on_seam(x, res.normal)) {
+		// Met at a seam. Unless the mover is already in past the contact tolerance, it
+		// blocks only if the motion runs into the face: sliding along a flat mesh it
+		// does not, and the seam is not there.
+		const T approach = -hop::dot(local_seg.direction, res.normal);
+		if (res.depth <= tol && approach <= tangential)
+			return;
+	}
+	if (!(res.time < result.time || (res.time == result.time && res.depth > result.depth)))
 		return;
-	result.time = t;
-	result.depth = depth;
-	hop::mul(result.point, local_seg.direction, t);
-	hop::add(result.point, local_seg.origin);
-	result.normal = face_n;
-	result.impact = proj;
+	result.time = res.time;
+	result.depth = res.depth;
+	result.normal = res.normal;
+	hop::add(result.point, o, x);
+	impact_at(x, result.impact);
 }
 
 // AABB enclosing the capsule spine p1..p2 grown by `radius`.
@@ -667,20 +516,19 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 	box.maxs.x += radius; box.maxs.y += radius; box.maxs.z += radius;
 }
 
-// Drives a traceable's rotated-frame solid trace, shared by the trimesh (BVH)
-// and heightfield (grid) traceables: transform the world query into the target's
-// local frame by Rᵀ, reduce each mover shape to a capsule/sphere spine in that
-// frame, dispatch per candidate triangle, then map the contact back to world by
-// R. The only per-traceable difference — how candidate triangles are found — is
-// the `enumerate` callback: it receives the local query AABB and a visitor
-// `visit(a, b, c, face_n, id)` to call for each candidate triangle the query's bits
-// meet (already in local space; `id` is the triangle's user_id). Facing and the veto
-// are applied here. Results are written into `result` in WORLD space.
+// A traceable's solid trace, shared by the trimesh (BVH) and heightfield (grid)
+// traceables: transform the world query into the target's local frame by Rᵀ, reduce
+// each mover shape there, run it against each candidate triangle, and map the contact
+// back to world by R. The only per-traceable difference, how candidate triangles are
+// found, is the `enumerate` callback: it receives the local query AABB and a visitor
+// `visit(a, b, c, face_n, id, active)` to call for each candidate triangle the query's
+// bits meet (in local space; `id` is the triangle's user_id, `active` its active-edge
+// mask). Facing and the veto are applied here. Results land in `result`, in world space.
 template <typename T, typename Enumerate>
-inline void trace_solid_rotated(hop::collision<T> & result, hop::solid<T> * s,
-                                const hop::vec3<T> & position, const hop::mat3<T> & orientation,
-                                const hop::segment<T> & seg, T margin, T seam_tol, const hop::trace_query & query,
-                                Enumerate && enumerate) {
+inline void trace_solid_triangles(hop::collision<T> & result, hop::solid<T> * s,
+                                  const hop::vec3<T> & position, const hop::mat3<T> & orientation,
+                                  const hop::segment<T> & seg, T margin, const hop::trace_query & query,
+                                  Enumerate && enumerate) {
 	hop::mat3<T> Rt;
 	hop::transpose(Rt, orientation);
 	hop::segment<T> local_seg;
@@ -696,6 +544,18 @@ inline void trace_solid_rotated(hop::collision<T> & result, hop::solid<T> * s,
 	bool found = false;
 	T best_depth = T {};
 
+	// The local query box: `box` around the start, merged with it around the end.
+	auto swept = [&](hop::aa_box<T> box) {
+		if (!is_static) {
+			hop::aa_box<T> end = box;
+			hop::add(end.mins, local_seg.direction);
+			hop::add(end.maxs, local_seg.direction);
+			box.merge(end);
+		}
+		return box;
+	};
+
+	thread_local local_polytope<T> poly;
 	for (const auto & sh_ptr : s->get_shapes()) {
 		hop::shape<T> * sh = sh_ptr.get();
 		hop::vec3<T> p1w, p2w;
@@ -704,20 +564,10 @@ inline void trace_solid_rotated(hop::collision<T> & result, hop::solid<T> * s,
 			hop::vec3<T> p1, p2, t;
 			hop::sub(t, p1w, position); hop::mul(p1, Rt, t);
 			hop::sub(t, p2w, position); hop::mul(p2, Rt, t);
-
 			hop::aa_box<T> q;
 			spine_aabb(q, p1, p2, radius);
-			if (!is_static) {
-				hop::vec3<T> e1, e2;
-				hop::add(e1, p1, local_seg.direction);
-				hop::add(e2, p2, local_seg.direction);
-				hop::aa_box<T> qe;
-				spine_aabb(qe, e1, e2, radius);
-				q.merge(qe);
-			}
-
-			enumerate(q, [&](const hop::vec3<T> & a, const hop::vec3<T> & b,
-			                 const hop::vec3<T> & c, const hop::vec3<T> & face_n, uintptr_t id) {
+			enumerate(swept(q), [&](const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
+			                        const hop::vec3<T> & face_n, uintptr_t id, unsigned) {
 				if (culls_solid(query, face_n, a, local_seg.origin))
 					return;
 				query_triangle(query, id, local, found, best_depth, [&] {
@@ -727,57 +577,18 @@ inline void trace_solid_rotated(hop::collision<T> & result, hop::solid<T> * s,
 			});
 			continue;
 		}
-		if (sh->get_type() != hop::shape_type::box)
-			continue; // only box/capsule/sphere movers carry into a rotated traceable
-
-		// Box mover: reduce to an OBB in the target's local frame. Mover world
-		// rotation Rm = solid_orientation·shape_local_rotation; box axes Q = Rᵀ·Rm;
-		// box center mapped into local by Rᵀ·(world_center − position).
-		const hop::aa_box<T> & box = sh->get_box();
-		hop::vec3<T> bc, half;
-		hop::add(bc, box.mins, box.maxs); hop::mul(bc, hop::scalar_traits<T>::half());
-		hop::sub(half, box.maxs, box.mins); hop::mul(half, hop::scalar_traits<T>::half());
-		hop::mat3<T> Rm, Q;
-		hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
-		hop::mul(Q, Rt, Rm);
-		hop::vec3<T> q0, q1, q2;
-		hop::mul(q0, Q, hop::constants<T>::x_unit_vec3());
-		hop::mul(q1, Q, hop::constants<T>::y_unit_vec3());
-		hop::mul(q2, Q, hop::constants<T>::z_unit_vec3());
-		// world box center = seg.origin + solid_orientation·local_position + Rm·bc
-		hop::vec3<T> wc, off;
-		hop::mul(off, s->get_orientation(), sh->get_local_position());
-		hop::add(wc, seg.origin, off);
-		hop::mul(off, Rm, bc);
-		hop::add(wc, off);
-		hop::vec3<T> center_l, rel;
-		hop::sub(rel, wc, position); hop::mul(center_l, Rt, rel);
-
-		// Local query AABB: the OBB's local-axis extent (Σ|qᵢ·axis|·hᵢ) around the
-		// center, merged with the swept endpoint.
-		hop::vec3<T> ext(
-		    hop::scalar_traits<T>::abs(q0.x) * half.x + hop::scalar_traits<T>::abs(q1.x) * half.y + hop::scalar_traits<T>::abs(q2.x) * half.z,
-		    hop::scalar_traits<T>::abs(q0.y) * half.x + hop::scalar_traits<T>::abs(q1.y) * half.y + hop::scalar_traits<T>::abs(q2.y) * half.z,
-		    hop::scalar_traits<T>::abs(q0.z) * half.x + hop::scalar_traits<T>::abs(q1.z) * half.y + hop::scalar_traits<T>::abs(q2.z) * half.z);
-		hop::aa_box<T> q;
-		hop::sub(q.mins, center_l, ext);
-		hop::add(q.maxs, center_l, ext);
-		if (!is_static) {
-			hop::vec3<T> ec;
-			hop::add(ec, center_l, local_seg.direction);
-			hop::aa_box<T> qe;
-			hop::sub(qe.mins, ec, ext);
-			hop::add(qe.maxs, ec, ext);
-			q.merge(qe);
-		}
-
-		enumerate(q, [&](const hop::vec3<T> & a, const hop::vec3<T> & b,
-		                 const hop::vec3<T> & c, const hop::vec3<T> & face_n, uintptr_t id) {
+		if (!mover_local_polytope(poly, s, sh, Rt))
+			continue;  // a traceable mover has no sweep against a mesh
+		hop::aa_box<T> q = poly.bound;
+		hop::add(q.mins, local_seg.origin);
+		hop::add(q.maxs, local_seg.origin);
+		enumerate(swept(q), [&](const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
+		                        const hop::vec3<T> & face_n, uintptr_t id, unsigned active) {
 			if (culls_solid(query, face_n, a, local_seg.origin))
 				return;
 			query_triangle(query, id, local, found, best_depth, [&] {
-				obb_local_vs_triangle(center_l, q0, q1, q2, half, local_seg, is_static, margin,
-				    seam_tol, a, b, c, face_n, local, found, best_depth);
+				polytope_local_vs_triangle(poly, local_seg, is_static, margin, a, b, c, face_n, active,
+				    local, found, best_depth);
 			});
 		});
 	}
@@ -789,7 +600,6 @@ inline void trace_solid_rotated(hop::collision<T> & result, hop::solid<T> * s,
 		hop::vec3<T> wp;
 		hop::mul(wp, orientation, local.point);
 		hop::add(result.point, wp, position);
-		// Map the local contact point on the triangle back to world (R·local + pos).
 		hop::vec3<T> wi;
 		hop::mul(wi, orientation, local.impact);
 		hop::add(result.impact, wi, position);

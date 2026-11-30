@@ -1,0 +1,340 @@
+// Sphere, box and convex-solid sweeps against mesh triangles (#134).
+//
+// Each mover must hit a triangle's open edge or corner when it gets there, even with its
+// centre beside the triangle, and get a normal from the features that touch. Meanwhile
+// a body sliding over a flat mesh must not catch on the seams between its triangles.
+// The direct sweeps run in every scalar type; the simulator slides in double.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+#include <hop/hop.h>
+#include <hop/traceables/heightfield_traceable.h>
+#include <hop/traceables/trimesh_traceable.h>
+
+template <typename S> static S num(double d) {
+	if constexpr (std::is_floating_point_v<S>)
+		return S(d);
+	else
+		return S::from_float((float)d);
+}
+template <typename S> static double dbl(S v) { return (double)hop::scalar_traits<S>::to_float(v); }
+
+template <typename S> struct mesh_kit {
+	using V = hop::vec3<S>;
+	using Tri = typename hop::trimesh_traceable<S>::triangle;
+
+	static V vec(double x, double y, double z) { return V(num<S>(x), num<S>(y), num<S>(z)); }
+
+	static std::shared_ptr<hop::solid<S>> box(double hx, double hy, double hz) {
+		hop::aa_box<S> b(vec(-hx, -hy, -hz), vec(hx, hy, hz));
+		auto s = std::make_shared<hop::solid<S>>();
+		s->add_shape(std::make_shared<hop::shape<S>>(b));
+		return s;
+	}
+
+	static std::shared_ptr<hop::solid<S>> sphere(double r) {
+		auto s = std::make_shared<hop::solid<S>>();
+		s->add_shape(std::make_shared<hop::shape<S>>(hop::sphere<S>(V(), num<S>(r))));
+		return s;
+	}
+
+	// An upright prism of `sides` faces, radius r, half height h: a faceted cylinder.
+	static std::shared_ptr<hop::solid<S>> prism(int sides, double r, double h) {
+		hop::convex_solid<S> cs;
+		cs.planes.push_back(hop::plane<S>(vec(0, 1, 0), num<S>(h)));
+		cs.planes.push_back(hop::plane<S>(vec(0, -1, 0), num<S>(h)));
+		for (int i = 0; i < sides; ++i) {
+			const double a = 2 * M_PI * i / sides;
+			cs.planes.push_back(hop::plane<S>(vec(std::cos(a), 0, std::sin(a)), num<S>(r)));
+		}
+		auto s = std::make_shared<hop::solid<S>>();
+		s->add_shape(std::make_shared<hop::shape<S>>(cs));
+		return s;
+	}
+
+	static hop::mat3<S> yaw(double a) {
+		const S c = num<S>(std::cos(a)), sn = num<S>(std::sin(a)), z {}, one = num<S>(1);
+		return hop::mat3<S>(c, z, sn, z, one, z, -sn, z, c);
+	}
+
+	// An up-facing rectangle at height y over [x0,x1]×[z0,z1], split into n×n cells of
+	// two triangles each.
+	static std::unique_ptr<hop::trimesh_traceable<S>> floor(double x0, double x1, double z0, double z1, double y, int n) {
+		std::vector<V> v;
+		std::vector<Tri> t;
+		for (int j = 0; j <= n; ++j)
+			for (int i = 0; i <= n; ++i)
+				v.push_back(vec(x0 + (x1 - x0) * i / n, y, z0 + (z1 - z0) * j / n));
+		auto at = [&](int i, int j) { return j * (n + 1) + i; };
+		for (int j = 0; j < n; ++j)
+			for (int i = 0; i < n; ++i) {
+				t.push_back({at(i, j), at(i, j + 1), at(i + 1, j + 1)});
+				t.push_back({at(i, j), at(i + 1, j + 1), at(i + 1, j)});
+			}
+		auto m = std::make_unique<hop::trimesh_traceable<S>>();
+		m->build(v.data(), (int)v.size(), t.data(), (int)t.size());
+		return m;
+	}
+
+	static hop::collision<S> sweep(hop::traceable<S> & mesh, hop::solid<S> * body, const V & from, const V & motion,
+	                               double margin = 0, const hop::mat3<S> & mesh_orientation = hop::mat3<S>()) {
+		body->set_position(from);
+		hop::segment<S> seg;
+		V to;
+		hop::add(to, from, motion);
+		seg.set_start_end(from, to);
+		hop::collision<S> c;
+		c.reset();
+		c.time = hop::scalar_traits<S>::one();
+		mesh.trace_solid(c, body, V(), mesh_orientation, seg, num<S>(margin), hop::default_trace_query);
+		return c;
+	}
+};
+
+static bool near(double a, double b, double tol) { return std::fabs(a - b) < tol; }
+
+// --- Seams: a body moving over a flat mesh never meets its internal edges ---
+
+// Swept straight across many seams, resting on the floor or a hair into it, a box and a
+// prism report no hit along the motion, yawed or not.
+template <typename S> static void slide_over_seams_reports_nothing(const char * type) {
+	using K = mesh_kit<S>;
+	auto mesh = K::floor(-10, 10, -10, 10, 0, 20);
+	for (double yaw : {0.0, 0.3, M_PI / 4})
+		for (double gap : {0.0, -0.0005, 0.0005})
+			for (int kind = 0; kind < 2; ++kind) {
+				auto body = kind == 0 ? K::box(0.5, 0.5, 0.5) : K::prism(12, 0.5, 0.5);
+				body->set_orientation(K::yaw(yaw));
+				for (auto dir : {K::vec(3, 0, 0), K::vec(0, 0, 3), K::vec(1.8, 0, 2.4)}) {
+					auto c = K::sweep(*mesh, body.get(), K::vec(-2.3, 0.5 + gap, -2.1), dir);
+					const double t = dbl(c.time);
+					const bool blocked = t < 1 && t > 0;
+					const bool sideways = t < 1 && std::fabs(dbl(c.normal.y)) < 0.99;
+					if (blocked || sideways)
+						printf("  FAIL %s %s yaw=%.2f gap=%.4f: t=%.3f n=(%.2f,%.2f,%.2f)\n", type,
+						       kind ? "prism" : "box", yaw, gap, t, dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
+					assert(!blocked && "a slide over a flat mesh is not stopped");
+					assert(!sideways && "and anything it reports is the floor, not a seam");
+				}
+			}
+}
+
+// --- Edges: the misses #134 fixes ---
+
+// A thin shelf (one quad, open edges) at y = 1 over x in [1, 3]. A box whose bottom is
+// below the shelf moves +x into the shelf's open edge. Its centre is beside the shelf
+// until it is half inside, which the old support-plane test needed before it saw a hit.
+template <typename S> static void box_hits_shelf_edge(const char * type) {
+	using K = mesh_kit<S>;
+	auto mesh = K::floor(1, 3, -1, 1, 1, 1);
+	auto box = K::box(0.5, 0.5, 0.5);
+	// Bottom at 0.9, top at 1.9: the shelf's edge at x = 1 meets the box's +x face when
+	// the centre is at 0.5, t = 1.5 / 2.
+	auto c = K::sweep(*mesh, box.get(), K::vec(-1, 1.4, 0), K::vec(2, 0, 0));
+	const bool ok = near(dbl(c.time), 0.75, 0.01) && dbl(c.normal.x) < -0.99 && near(dbl(c.impact.x), 1, 0.01) &&
+	                near(dbl(c.impact.y), 1, 0.01);
+	if (!ok)
+		printf("  FAIL %s box_hits_shelf_edge: t=%.4f n=(%.2f,%.2f,%.2f) impact=(%.3f,%.3f)\n", type, dbl(c.time),
+		       dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z), dbl(c.impact.x), dbl(c.impact.y));
+	assert(ok && "hits the shelf's edge when its face gets there, pushed straight back, touching the edge");
+}
+
+// A sphere dropped beside the shelf, centre 0.3 out past its edge, lands on the edge.
+template <typename S> static void sphere_lands_on_shelf_edge(const char * type) {
+	using K = mesh_kit<S>;
+	auto mesh = K::floor(1, 3, -1, 1, 1, 1);
+	auto ball = K::sphere(0.5);
+	auto c = K::sweep(*mesh, ball.get(), K::vec(0.7, 3, 0), K::vec(0, -3, 0));
+	// Touches the edge (x = 1, y = 1) when the centre is 0.4 above it: y = 1.4.
+	const double y = 3 - 3 * dbl(c.time);
+	const bool ok = near(y, 1.4, 0.01) && near(dbl(c.normal.x), -0.6, 0.02) && near(dbl(c.normal.y), 0.8, 0.02);
+	if (!ok)
+		printf("  FAIL %s sphere_lands_on_shelf_edge: y=%.4f n=(%.2f,%.2f,%.2f)\n", type, y, dbl(c.normal.x),
+		       dbl(c.normal.y), dbl(c.normal.z));
+	assert(ok && "lands on the edge, pushed out from the edge, not the face");
+}
+
+// A box tipped 45° about z, its lowest corner beside the shelf, dropped past the shelf's
+// edge: its slanted face lands on the edge.
+template <typename S> static void turned_box_lands_on_shelf_edge(const char * type) {
+	using K = mesh_kit<S>;
+	auto mesh = K::floor(1, 3, -1, 1, 1, 1);
+	auto box = K::box(0.5, 0.5, 0.5);
+	const double c45 = std::sqrt(0.5);
+	const S c = num<S>(c45), z {}, one = num<S>(1);
+	box->set_orientation(hop::mat3<S>(c, -c, z, c, c, z, z, z, one));
+	// Centre at x = 0.8. Its lower-right face, normal (c45, -c45, 0), meets the edge
+	// (1, 1) when (0.2 - (1 - y)) · c45 = 0.5: y = 0.8 + 0.5 / c45.
+	auto r = K::sweep(*mesh, box.get(), K::vec(0.8, 3, 0), K::vec(0, -3, 0));
+	const double y = 3 - 3 * dbl(r.time);
+	const bool ok = near(y, 0.8 + 0.5 / c45, 0.01) && near(dbl(r.normal.x), -c45, 0.02) &&
+	                near(dbl(r.normal.y), c45, 0.02);
+	if (!ok)
+		printf("  FAIL %s turned_box_lands_on_shelf_edge: y=%.4f n=(%.2f,%.2f,%.2f)\n", type, y, dbl(r.normal.x),
+		       dbl(r.normal.y), dbl(r.normal.z));
+	assert(ok && "the slanted face lands on the edge, along the face's normal");
+}
+
+// A prism (a convex solid) against a turned mesh used to pass straight through.
+template <typename S> static void convex_hits_turned_mesh(const char * type) {
+	using K = mesh_kit<S>;
+	auto mesh = K::floor(-3, 3, -3, 3, 0, 3);
+	auto prism = K::prism(12, 0.5, 0.5);
+	auto c = K::sweep(*mesh, prism.get(), K::vec(0.2, 2, 0.1), K::vec(0, -3, 0), 0, K::yaw(M_PI / 2));
+	const double y = 2 - 3 * dbl(c.time);
+	const bool ok = near(y, 0.5, 0.01) && near(dbl(c.normal.y), 1, 0.01);
+	if (!ok)
+		printf("  FAIL %s convex_hits_turned_mesh: y=%.4f n.y=%.3f\n", type, y, dbl(c.normal.y));
+	assert(ok && "lands on the turned floor");
+}
+
+// Starting inside: a zero-length sweep reports the exact depth along the shallowest way
+// out, measured against the surface inflated by the margin.
+template <typename S> static void overlap_depth(const char * type) {
+	using K = mesh_kit<S>;
+	auto mesh = K::floor(-3, 3, -3, 3, 0, 3);
+	auto box = K::box(0.5, 0.5, 0.5);
+	for (double margin : {0.0, 0.01}) {
+		auto c = K::sweep(*mesh, box.get(), K::vec(0.2, 0.45, 0.3), typename K::V(), margin);
+		const bool ok = dbl(c.time) == 0 && near(dbl(c.depth), 0.05 + margin, 1e-3) &&
+		                near(dbl(c.normal.y), 1, 1e-3) && near(dbl(c.impact.y), 0, 1e-3);
+		if (!ok)
+			printf("  FAIL %s overlap_depth margin=%.2f: t=%.3f depth=%.5f n.y=%.3f impact.y=%.4f\n", type, margin,
+			       dbl(c.time), dbl(c.depth), dbl(c.normal.y), dbl(c.impact.y));
+		assert(ok && "depth against the inflated floor, straight up, touching the floor");
+	}
+}
+
+// Floor at y = 0 for x < 0, then a plane rising (deg > 0) or falling (deg < 0) from x = 0.
+// A box resting on the floor slides +x across the crease.
+template <typename S> static void crease(const char * type) {
+	using K = mesh_kit<S>;
+	auto box = K::box(0.5, 0.5, 0.5);
+	auto slide = [&](double deg, double gap, double margin, bool with_floor) {
+		const double rise = 5 * std::tan(deg * M_PI / 180);
+		std::vector<typename K::V> v = {K::vec(-5, 0, -5), K::vec(0, 0, -5), K::vec(0, 0, 5),
+		                                K::vec(-5, 0, 5), K::vec(5, rise, -5), K::vec(5, rise, 5)};
+		std::vector<typename K::Tri> t = {{1, 2, 5}, {1, 5, 4}};
+		if (with_floor) {
+			t.push_back({0, 2, 1});
+			t.push_back({0, 3, 2});
+		}
+		hop::trimesh_traceable<S> mesh;
+		mesh.build(v.data(), (int)v.size(), t.data(), (int)t.size());
+		return K::sweep(mesh, box.get(), K::vec(-2, 0.5 + gap, 0), K::vec(4, 0, 0), margin);
+	};
+	auto check = [&](bool ok, const hop::collision<S> & c, double deg, double gap, double margin) {
+		if (!ok)
+			printf("  FAIL %s crease %.0f° gap %.4f margin %.3f: t=%.3f n=(%.3f,%.3f,%.3f)\n", type, deg, gap, margin,
+			       dbl(c.time), dbl(c.normal.x), dbl(c.normal.y), dbl(c.normal.z));
+		assert(ok && "a crease blocks only where the box truly runs into it");
+	};
+	for (double gap : {0.0, -0.0005}) {
+		// Into a ramp's foot, steep or gentle: it rides up the ramp's face. The crease is
+		// concave, so inactive.
+		for (double deg : {20.0, 3.0}) {
+			auto c = slide(deg, gap, 0, true);
+			check(dbl(c.time) < 1 && near(dbl(c.normal.x), -std::sin(deg * M_PI / 180), 0.01), c, deg, gap, 0);
+		}
+		// Off a crest onto a slope, gentle (an inactive edge) or sharp (an active one, met
+		// level: a graze, not a wall). Without the floor too, where the floor's own contact
+		// can't hide it, and with the speculative margin.
+		for (double deg : {-3.0, -20.0})
+			for (double margin : {0.0, 0.008})
+				for (bool with_floor : {true, false}) {
+					if (with_floor && margin > 0)
+						continue;  // inside the floor's inflated shell, the floor answers at t = 0
+					auto c = slide(deg, gap, margin, with_floor);
+					check(dbl(c.time) == 1, c, deg, gap, margin);
+				}
+	}
+}
+
+template <typename S> static void direct(const char * type) {
+	slide_over_seams_reports_nothing<S>(type);
+	box_hits_shelf_edge<S>(type);
+	sphere_lands_on_shelf_edge<S>(type);
+	turned_box_lands_on_shelf_edge<S>(type);
+	convex_hits_turned_mesh<S>(type);
+	overlap_depth<S>(type);
+	crease<S>(type);
+	printf("  %s: seams, creases, shelf edges, turned mesh and overlap depth ok\n", type);
+}
+
+// --- Through the simulator: a frictionless box shoved across a fine flat mesh keeps its
+// speed and stays flat ---
+
+template <typename Ground> static void slide_keeps_speed(const char * name, Ground && make_ground) {
+	using K = mesh_kit<double>;
+	using V = K::V;
+	for (double yaw : {0.0, 0.4}) {
+		hop::simulator<double> sim;
+		sim.set_gravity(V(0, -20, 0));
+		auto config = sim.get_config();
+		config.default_contact_mode = hop::contact_mode::speculative;
+		sim.set_config(config);
+		auto world = std::make_shared<hop::solid<double>>();
+		world->set_infinite_mass();
+		world->set_coefficient_of_gravity(0);
+		world->add_shape(std::make_shared<hop::shape<double>>(make_ground()));
+		world->set_collision_scope(1);
+		world->set_collide_with_scope(0);
+		world->set_coefficient_of_static_friction(0);
+		world->set_coefficient_of_dynamic_friction(0);
+		sim.add_solid(world);
+
+		auto box = K::box(0.4, 0.4, 0.4);
+		box->set_mass(1);
+		box->set_inertia(V(0.1, 0.1, 0.1));
+		box->set_orientation(K::yaw(yaw));
+		box->set_coefficient_of_static_friction(0);
+		box->set_coefficient_of_dynamic_friction(0);
+		box->set_coefficient_of_restitution(0);
+		box->set_position(V(-6, 0.4, 0.13));
+		sim.add_solid(box);
+		box->set_contact_mode(hop::contact_mode::speculative);
+		box->set_collision_scope(0);
+		box->set_collide_with_scope(1);
+
+		for (int i = 0; i < 30; ++i)
+			sim.update(1.0 / 60.0);  // settle
+		box->set_velocity(V(4, 0, 0));
+		double slowest = 1e9, highest = -1e9, lowest = 1e9, spin = 0;
+		for (int i = 0; i < 120; ++i) {
+			sim.update(1.0 / 60.0);
+			const V p = box->get_position();
+			slowest = std::min(slowest, box->get_velocity().x);
+			highest = std::max(highest, p.y);
+			lowest = std::min(lowest, p.y);
+			spin = std::max(spin, hop::length(box->get_angular_velocity()));
+		}
+		const bool ok = slowest > 3.6 && highest < 0.45 && lowest > 0.35 && spin < 0.5;
+		if (!ok)
+			printf("  FAIL %s yaw=%.1f: slowest %.3f, y in [%.4f, %.4f], max spin %.3f\n", name, yaw, slowest, lowest,
+			       highest, spin);
+		assert(ok && "slides across the seams without catching or hopping");
+	}
+	printf("  a box slides across %s ok\n", name);
+}
+
+int main() {
+	printf("test_mesh_sweeps:\n");
+	direct<double>("double");
+	direct<float>("float");
+	direct<hop::fixed32>("fixed32");
+	direct<hop::fixed16>("fixed16");
+	slide_keeps_speed("a trimesh", [] { return mesh_kit<double>::floor(-10, 10, -10, 10, 0, 40); });
+	slide_keeps_speed("a heightfield", [] {
+		const int n = 41;
+		std::vector<float> h(n * n, 0.0f);
+		auto f = std::make_unique<hop::heightfield_traceable<double>>();
+		f->build(n, n, h.data(), mesh_kit<double>::vec(0.5, 1, 0.5), mesh_kit<double>::V());
+		return f;
+	});
+	printf("ALL PASSED\n");
+	return 0;
+}

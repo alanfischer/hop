@@ -116,71 +116,20 @@ public:
 	                 const hop::vec3<T> & position,
 	                 const hop::mat3<T> & orientation,
 	                 const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
-		static const hop::mat3<T> identity;
-		if (orientation != identity || tri::turned_mover(s)) {
-			// Rotated grid: the shared driver handles the frame transform + mover
-			// spine reduction; we supply only the cell broadphase over the local AABB.
-			tri::trace_solid_rotated(result, s, position, orientation, seg, margin, seam_tol_, query,
-			    [&](const hop::aa_box<T> & q, auto && visit) {
-				    int i0, i1, j0, j1;
-				    if (!cell_range(q, i0, i1, j0, j1))
-					    return;
-				    for (int j = j0; j <= j1; ++j)
-					    for (int i = i0; i <= i1; ++i) {
-						    hop::vec3<T> a, b, c, n;
-						    for (int k = 0; k < 2; ++k) {
-							    cell_triangle(i, j, k, a, b, c, n);
-							    visit(a, b, c, n, triangle_id(i, j, k));
-						    }
+		tri::trace_solid_triangles(result, s, position, orientation, seg, margin, query,
+		    [&](const hop::aa_box<T> & q, auto && visit) {
+			    int i0, i1, j0, j1;
+			    if (!cell_range(q, i0, i1, j0, j1))
+				    return;
+			    for (int j = j0; j <= j1; ++j)
+				    for (int i = i0; i <= i1; ++i) {
+					    hop::vec3<T> a, b, c, n;
+					    for (int k = 0; k < 2; ++k) {
+						    cell_triangle(i, j, k, a, b, c, n);
+						    visit(a, b, c, n, triangle_id(i, j, k), active_edges(i, j, k, a, b, c, n));
 					    }
-			    });
-			return;
-		}
-		// Swept query AABB in heightfield-local space (mirrors the trimesh path — see
-		// there for why this is the solid's oriented bound and not a merge of raw shape
-		// bounds, which are intrinsic and omit local_position/local_rotation).
-		hop::aa_box<T> swept_box;
-		s->get_bound_about_position(swept_box);
-
-		hop::vec3<T> local_origin;
-		hop::sub(local_origin, seg.origin, position);
-
-		hop::aa_box<T> q;
-		add_box(q, local_origin, swept_box);
-		hop::vec3<T> end;
-		hop::add(end, local_origin, seg.direction);
-		hop::aa_box<T> end_box;
-		add_box(end_box, end, swept_box);
-		q.merge(end_box);
-
-		int i0, i1, j0, j1;
-		if (!cell_range(q, i0, i1, j0, j1))
-			return;
-
-		const bool is_static = (hop::dot(seg.direction, seg.direction) == T {});
-		bool found = false;
-		T best_depth = T {};
-
-		for (int j = j0; j <= j1; ++j) {
-			for (int i = i0; i <= i1; ++i) {
-				hop::vec3<T> a, b, c, n;
-				for (int t = 0; t < 2; ++t) {
-					cell_triangle(i, j, t, a, b, c, n);
-					if (tri::culls_solid(query, n, a, local_origin))
-						continue;
-					tri::query_triangle(query, triangle_id(i, j, t), result, found, best_depth, [&] {
-						for (const auto & sh_ptr : s->get_shapes()) {
-							if (is_static)
-								tri::recover_shape_vs_triangle(sh_ptr.get(), local_origin, seg, margin,
-								    seam_tol_, a, b, c, n, result, found, best_depth);
-							else
-								tri::sweep_shape_vs_triangle(sh_ptr.get(), local_origin, seg, margin,
-								    seam_tol_, a, b, c, n, result);
-						}
-					});
-				}
-			}
-		}
+				    }
+		    });
 	}
 
 private:
@@ -190,8 +139,6 @@ private:
 	T cell_x_ = tr::one(), cell_z_ = tr::one();
 	T half_x_ {}, half_z_ {};
 	T min_h_ {}, max_h_ {};
-	// Seam tolerance for the non-capsule support-plane path (matches the trimesh).
-	T seam_tol_ = tr::from_int(1) / tr::from_int(100);
 
 	static T from_float(float f) {
 		if constexpr (std::is_floating_point_v<T>)
@@ -233,6 +180,35 @@ private:
 		hop::sub(e2, c, a);
 		hop::cross(n, e1, e2);
 		hop::normalize_carefully(n, T {});
+	}
+
+	// The active-edge mask (see tri::edge_is_active) of cell (i, j)'s t-th triangle,
+	// corners a, b, c and normal n as cell_triangle gives them. Each edge's neighbour
+	// is the other triangle of the cell (the diagonal) or of the next cell over; an edge
+	// on the grid's border has none and stays active.
+	unsigned active_edges(int i, int j, int t, const hop::vec3<T> & a, const hop::vec3<T> & b,
+	                      const hop::vec3<T> & c, const hop::vec3<T> & n) const {
+		// Per edge (a→b, b→c, c→a): the far corner of the neighbour across it, by grid
+		// point, or none off the grid.
+		int qi[3], qj[3];
+		if (t == 0) {  // (i,j) (i,j+1) (i+1,j+1)
+			qi[0] = i - 1; qj[0] = j;          // x = i line, cell (i-1, j)
+			qi[1] = i + 1; qj[1] = j + 2;      // z = j+1 line, cell (i, j+1)
+			qi[2] = i + 1; qj[2] = j;          // the diagonal
+		} else {       // (i,j) (i+1,j+1) (i+1,j)
+			qi[0] = i;     qj[0] = j + 1;      // the diagonal
+			qi[1] = i + 2; qj[1] = j + 1;      // x = i+1 line, cell (i+1, j)
+			qi[2] = i;     qj[2] = j - 1;      // z = j line, cell (i, j-1)
+		}
+		const hop::vec3<T> * corner[3] = {&a, &b, &c};
+		unsigned active = tri::all_edges;
+		for (int k = 0; k < 3; ++k) {
+			if (qi[k] < 0 || qi[k] >= width_ || qj[k] < 0 || qj[k] >= depth_)
+				continue;
+			if (!tri::edge_is_active(n, *corner[k], *corner[(k + 1) % 3], point_at(qi[k], qj[k])))
+				active &= ~(1u << k);
+		}
+		return active;
 	}
 
 	static void add_box(hop::aa_box<T> & out, const hop::vec3<T> & o, const hop::aa_box<T> & b) {

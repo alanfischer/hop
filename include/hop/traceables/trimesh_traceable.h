@@ -1,6 +1,9 @@
 #pragma once
 
 #include <hop/hop.h>
+#include <algorithm>
+#include <cstdint>
+#include <numeric>
 #include <type_traits>
 #include <vector>
 
@@ -54,6 +57,7 @@ public:
 		bvh_.build(entries);
 		bits_.clear();
 		ids_.clear();
+		find_active_edges();
 
 		// Cache total bound
 		if (!bvh_.empty()) {
@@ -137,107 +141,16 @@ public:
 	                 const hop::vec3<T> & position,
 	                 const hop::mat3<T> & orientation,
 	                 const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
-		static const hop::mat3<T> identity;
-		if (orientation != identity || tri::turned_mover(s)) {
-			// Rotated mesh: the shared driver handles the frame transform + mover
-			// spine reduction; we supply only the BVH broadphase over the local AABB.
-			tri::trace_solid_rotated(result, s, position, orientation, seg, margin, seam_tol_, query,
-			    [&](const hop::aa_box<T> & q, auto && visit) {
-				    bvh_.query_aabb(q, [&](int tri_idx) {
-					    if (!meets(query, tri_idx))
-						    return;
-					    const auto & tri = tris_[tri_idx];
-					    visit(verts_[tri.i0], verts_[tri.i1], verts_[tri.i2], normals_[tri_idx], id_of(tri_idx));
-				    });
+		tri::trace_solid_triangles(result, s, position, orientation, seg, margin, query,
+		    [&](const hop::aa_box<T> & q, auto && visit) {
+			    bvh_.query_aabb(q, [&](int tri_idx) {
+				    if (!meets(query, tri_idx))
+					    return;
+				    const auto & t = tris_[tri_idx];
+				    visit(verts_[t.i0], verts_[t.i1], verts_[t.i2], normals_[tri_idx], id_of(tri_idx),
+				          active_[tri_idx]);
 			    });
-			return;
-		}
-		// seg.origin = other solid's position, seg.direction = its movement
-		// position = traceable's solid position
-		//
-		// The player is a CAPSULE; for capsule shapes we do real capsule-segment-
-		// vs-triangle CLOSEST-POINT contact (Godot's approach), which fixes the two
-		// bugs the old center+plane approximation couldn't:
-		//   * Recovery pushes out along the triangle's FRONT face, by the true
-		//     penetration, and never flips downward when the body sinks below a
-		//     floor (the basement fall-through). One-sided front gating rejects the
-		//     coincident back-wound twin on the BSP's mixed-winding ramps.
-		//   * The swept cast is distance-based (two-sided by nature), so it stops
-		//     the capsule at the surface from whichever side it approaches — no
-		//     holes on the mixed-winding ramp — keeping penetration shallow so the
-		//     recovery only ever sees the clean case.
-		// Non-capsule shapes (boxes/spheres, e.g. area queries) keep the older
-		// winding-agnostic support-plane approximation.
-
-		// Bound of the other solid's shapes about its position, for the BVH query. Not a
-		// merge of raw shape bounds: get_bound() is INTRINSIC (the shape's own frame), so
-		// that silently drops every shape's local_position and local_rotation and the
-		// solid's orientation with them, and an under-sized query box means missed
-		// triangles.
-		hop::aa_box<T> swept_box;
-		s->get_bound_about_position(swept_box);
-
-		// swept_box is in solid-local space; expand to cover the full sweep path
-		// Work in mesh-local space (subtract traceable position)
-		hop::vec3<T> local_origin;
-		hop::sub(local_origin, seg.origin, position);
-
-		hop::aa_box<T> query_box;
-		query_box.mins.x = local_origin.x + swept_box.mins.x;
-		query_box.mins.y = local_origin.y + swept_box.mins.y;
-		query_box.mins.z = local_origin.z + swept_box.mins.z;
-		query_box.maxs.x = local_origin.x + swept_box.maxs.x;
-		query_box.maxs.y = local_origin.y + swept_box.maxs.y;
-		query_box.maxs.z = local_origin.z + swept_box.maxs.z;
-
-		// Zero-direction static-overlap (recovery) path. The swept cast's
-		// "moving-into" guard skips everything when the direction is zero, so the
-		// depenetration query is handled separately here.
-		if (hop::dot(seg.direction, seg.direction) == T{}) {
-			bool found = false;
-			T best_depth = T{};
-			bvh_.query_aabb(query_box, [&](int tri_idx) {
-				if (!candidate(query, tri_idx, local_origin))
-					return;
-				const auto & tri = tris_[tri_idx];
-				tri::query_triangle(query, id_of(tri_idx), result, found, best_depth, [&] {
-					for (const auto & sh_ptr : s->get_shapes()) {
-						tri::recover_shape_vs_triangle(sh_ptr.get(), local_origin, seg, margin, seam_tol_,
-						    verts_[tri.i0], verts_[tri.i1], verts_[tri.i2], normals_[tri_idx],
-						    result, found, best_depth);
-					}
-				});
-			});
-			return;
-		}
-
-		// Expand by endpoint
-		hop::vec3<T> end;
-		end.x = local_origin.x + seg.direction.x;
-		end.y = local_origin.y + seg.direction.y;
-		end.z = local_origin.z + seg.direction.z;
-		hop::aa_box<T> end_box;
-		end_box.mins.x = end.x + swept_box.mins.x;
-		end_box.mins.y = end.y + swept_box.mins.y;
-		end_box.mins.z = end.z + swept_box.mins.z;
-		end_box.maxs.x = end.x + swept_box.maxs.x;
-		end_box.maxs.y = end.y + swept_box.maxs.y;
-		end_box.maxs.z = end.z + swept_box.maxs.z;
-		query_box.merge(end_box);
-
-		bool found = false;
-		T best_depth = T {};
-		bvh_.query_aabb(query_box, [&](int tri_idx) {
-			if (!candidate(query, tri_idx, local_origin))
-				return;
-			const auto & tri = tris_[tri_idx];
-			tri::query_triangle(query, id_of(tri_idx), result, found, best_depth, [&] {
-				for (const auto & sh_ptr : s->get_shapes()) {
-					tri::sweep_shape_vs_triangle(sh_ptr.get(), local_origin, seg, margin, seam_tol_,
-					    verts_[tri.i0], verts_[tri.i1], verts_[tri.i2], normals_[tri_idx], result);
-				}
-			});
-		});
+		    });
 	}
 
 private:
@@ -250,13 +163,7 @@ private:
 	hop::aa_box<T> total_bound_;
 	bool backface_collision_ = false;
 	T bound_padding_ = tr::from_milli(1);
-	// World-space tolerance for accepting a contact just off a triangle, so
-	// hairline seam / T-junction gaps can't tunnel a swept step. Used only by the
-	// non-capsule (box/sphere) support-plane fallback; the capsule closest-point
-	// path is distance-based and bridges seams up to the capsule radius for free.
-	// ~1cm at the game's scale: bridges sub-cm mesh seams without papering over
-	// real holes.
-	T seam_tol_ = tr::from_int(1) / tr::from_int(100);
+	std::vector<uint8_t> active_;  // per triangle: tri::edge_is_active for each edge
 
 	uintptr_t id_of(int tri) const {
 		return ids_.empty() ? static_cast<uintptr_t>(tri) : ids_[tri];
@@ -266,8 +173,80 @@ private:
 		return query.meets(bits_.empty() ? -1 : bits_[tri]);
 	}
 
-	bool candidate(const hop::trace_query & query, int tri, const hop::vec3<T> & local_origin) const {
-		return meets(query, tri) && !tri::culls_solid(query, normals_[tri], verts_[tris_[tri].i0], local_origin);
+
+	// Which edges are real features (see tri::edge_is_active). An edge with no
+	// neighbour stays active, and so does one shared by more than one other surface. A
+	// coincident twin (the same corners, either winding) is not a neighbour. Corners at
+	// the same position are one corner here, whether or not the caller welded them.
+	void find_active_edges() {
+		const int n = (int)tris_.size();
+		active_.assign(n, tri::all_edges);
+		std::vector<int> canon(verts_.size());
+		std::vector<int> order(verts_.size());
+		std::iota(order.begin(), order.end(), 0);
+		std::sort(order.begin(), order.end(), [&](int i, int j) {
+			const auto & a = verts_[i];
+			const auto & b = verts_[j];
+			if (a.x != b.x) return a.x < b.x;
+			if (a.y != b.y) return a.y < b.y;
+			return a.z < b.z;
+		});
+		for (size_t k = 0; k < order.size(); ++k)
+			canon[order[k]] = k > 0 && verts_[order[k]] == verts_[order[k - 1]] ? canon[order[k - 1]] : order[k];
+
+		struct side {
+			uint64_t key;
+			int tri, k;
+		};
+		auto corners = [&](int t, int c[3]) {
+			c[0] = canon[tris_[t].i0];
+			c[1] = canon[tris_[t].i1];
+			c[2] = canon[tris_[t].i2];
+		};
+		std::vector<side> sides;
+		sides.reserve(n * 3);
+		for (int t = 0; t < n; ++t) {
+			int c[3];
+			corners(t, c);
+			for (int k = 0; k < 3; ++k) {
+				uint64_t u = (uint32_t)c[k], v = (uint32_t)c[(k + 1) % 3];
+				if (u > v)
+					std::swap(u, v);
+				sides.push_back({u << 32 | v, t, k});
+			}
+		}
+		std::sort(sides.begin(), sides.end(), [](const side & a, const side & b) { return a.key < b.key; });
+		for (size_t g = 0; g < sides.size();) {
+			size_t end = g + 1;
+			while (end < sides.size() && sides[end].key == sides[g].key)
+				++end;
+			for (size_t e = g; e < end; ++e) {
+				int c[3];
+				corners(sides[e].tri, c);
+				const int k = sides[e].k;
+				const int mine = c[(k + 2) % 3];
+				int other = -1;
+				bool many = false;
+				for (size_t f = g; f < end; ++f) {
+					if (f == e)
+						continue;
+					int d[3];
+					corners(sides[f].tri, d);
+					const int far = d[(sides[f].k + 2) % 3];
+					if (far == mine)
+						continue;  // a twin
+					if (other < 0)
+						other = far;
+					else if (other != far)
+						many = true;
+				}
+				if (other < 0 || many)
+					continue;
+				if (!tri::edge_is_active(normals_[sides[e].tri], verts_[c[k]], verts_[c[(k + 1) % 3]], verts_[other]))
+					active_[sides[e].tri] &= ~(1u << k);
+			}
+			g = end;
+		}
 	}
 
 	void tri_aabb(int idx, hop::aa_box<T> & box) const {

@@ -99,3 +99,7 @@ add_test(NAME test_trimesh_traceable COMMAND test_trimesh_traceable)
 add_executable(test_heightfield_traceable test_heightfield_traceable.cpp)
 target_link_libraries(test_heightfield_traceable PRIVATE hop)
 add_test(NAME test_heightfield_traceable COMMAND test_heightfield_traceable)
+
+add_executable(test_mesh_sweeps test_mesh_sweeps.cpp)
+target_link_libraries(test_mesh_sweeps PRIVATE hop)
+add_test(NAME test_mesh_sweeps COMMAND test_mesh_sweeps)

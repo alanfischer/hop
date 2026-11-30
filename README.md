@@ -38,7 +38,7 @@ See `docs/rotation_plan.md` for the full roadmap and the per-phase design notes.
 - **Constraint system** with spring constants, damping, and distance thresholds; anchors live in each body's local frame and rotate with it, so an off-center anchor torques a dynamic body through its lever arm
 - **Rigid joints** — ball-socket pins with optional cone-twist angular limits, solved as velocity impulses plus a mass-weighted position pass, which is enough to hang a 21-body ragdoll off 20 of them. A mass-weighted pass cannot close a joint whose ends are BOTH held, though, and nothing else bounds how far a pin may be pried open, so `simulator_config::joint_projection` adds a last-resort geometric pass that moves the dependent end of an over-stretched joint by the excess — bounded error, bought with penetration
 - **Deactivation/sleeping** for inactive solids
-- **Mesh traceables** — triangle meshes (`trimesh_traceable`, BVH-accelerated), heightfield grids (`heightfield_traceable`) and half-spaces (`plane_traceable`), as optional headers in `include/hop/traceables/`. Attach one to a static solid as a `traceable` shape
+- **Mesh traceables** — triangle meshes (`trimesh_traceable`, BVH-accelerated), heightfield grids (`heightfield_traceable`) and half-spaces (`plane_traceable`), as optional headers in `include/hop/traceables/`. Attach one to a static solid as a `traceable` shape. Every mover shape sweeps exactly against a triangle, edges and corners included, and a seam between flat or concave neighbours is not an edge (active edges), so a body slides over a mesh without catching
 - **BVH spatial acceleration** — bounding volume hierarchy for broad-phase collision queries via `bvh_manager`
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
@@ -99,14 +99,9 @@ if (denom >= T{}) continue;   // moving away or parallel — skip
 
 When `seg.direction` is zero, `denom` is always zero and **every face is skipped**, making the test silently report "clear" even when the solid is fully inside the mesh.
 
-Traceable implementations **must** add an explicit zero-direction branch.  The correct algorithm is a Minkowski-sum static overlap check:
+Traceable implementations **must** add an explicit zero-direction branch: a static overlap test against the geometry inflated by `margin`, reporting `result.time = T{}` and the depth on a hit.
 
-1. Compute `expanded_d = dot(face_n, v0) + dot(support(shape, -face_n), -face_n)` — the triangle plane expanded outward by the solid's extent.
-2. If `dot(face_n, local_origin) <= expanded_d`, the solid's support surface has crossed the plane (penetrating from this face's side).
-3. Project `local_origin` onto the original triangle plane and run a barycentric in-triangle test.
-4. On a hit, set `result.time = T{}` and return.
-
-See `trimesh_traceable::trace_solid` in `include/hop/traceables/` for a reference implementation.
+The mesh traceables in `include/hop/traceables/` do it per triangle: a capsule or sphere by the closest points of its spine, a box or convex solid by its signed distance to the pair's configuration-space obstacle (`tri::polytope_local_vs_triangle`). See `trimesh_traceable::trace_solid` for a reference implementation.
 
 ### Migrating a custom `traceable` for rotation
 
