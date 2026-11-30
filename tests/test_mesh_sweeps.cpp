@@ -326,12 +326,11 @@ template <typename Ground> static void slide_keeps_speed(const char * name, Grou
 
 // --- Several surfaces of one mesh (#125) ---
 //
-// Bodies shoved into a corner: floor y = 0, walls x = W and z = W. Built as ONE mesh,
-// the corner must hold them as well as the same three surfaces built as three meshes,
-// where each is a partner of its own. Before a traceable reported every surface it
-// touched, the one mesh gave each body one contact a tick and let a crowd press it in by
-// centimetres.
-static double corner_press(int kind, bool one_mesh) {
+// Bodies shoved into a corner: floor y = 0, walls x = W and z = W. Before a traceable
+// reported every surface it touched, one mesh gave each body one contact a tick and let
+// a crowd press it in by centimetres.
+// walls: 0 one mesh, 1 three meshes, 2 three box solids.
+static double corner_press(int kind, int walls) {
 	using K = mesh_kit<float>;
 	using V = K::V;
 	const float W = 3;
@@ -351,22 +350,31 @@ static double corner_press(int kind, bool one_mesh) {
 	quad(V(-10, 0, -10), V(-10, 0, W), V(W, 0, W), V(W, 0, -10));  // floor
 	quad(V(W, 0, -10), V(W, 0, W), V(W, 4, W), V(W, 4, -10));      // wall x = W
 	quad(V(-10, 0, W), V(-10, 4, W), V(W, 4, W), V(W, 0, W));      // wall z = W
-	auto add_mesh = [&](const K::Tri * tris, int n) {
-		auto m = std::make_unique<hop::trimesh_traceable<float>>();
-		m->build(v.data(), (int)v.size(), tris, n);
+	auto add_wall = [&](std::shared_ptr<hop::shape<float>> shape) {
 		auto w = std::make_shared<hop::solid<float>>();
 		w->set_infinite_mass();
 		w->set_coefficient_of_gravity(0);
-		w->add_shape(std::make_shared<hop::shape<float>>(std::move(m)));
+		w->add_shape(std::move(shape));
 		w->set_collision_scope(1);
 		w->set_collide_with_scope(0);
 		sim.add_solid(w);
 	};
-	if (one_mesh)
+	auto add_mesh = [&](const K::Tri * tris, int n) {
+		auto m = std::make_unique<hop::trimesh_traceable<float>>();
+		m->build(v.data(), (int)v.size(), tris, n);
+		add_wall(std::make_shared<hop::shape<float>>(std::move(m)));
+	};
+	auto add_box = [&](V lo, V hi) { add_wall(std::make_shared<hop::shape<float>>(hop::aa_box<float>(lo, hi))); };
+	if (walls == 0) {
 		add_mesh(t.data(), (int)t.size());
-	else
+	} else if (walls == 1) {
 		for (int q = 0; q < 3; ++q)
 			add_mesh(&t[2 * q], 2);
+	} else {
+		add_box(V(-10, -1, -10), V(W, 0, W));
+		add_box(V(W, -1, -10), V(W + 1, 4, W));
+		add_box(V(-10, -1, W), V(W, 4, W + 1));
+	}
 
 	std::vector<std::shared_ptr<hop::solid<float>>> bodies;
 	for (int k = 0; k < 6; ++k) {
@@ -395,8 +403,20 @@ static double corner_press(int kind, bool one_mesh) {
 		if (i < 120)
 			continue;
 		for (auto & b : bodies) {
+			// A rolled sphere's bound is its local box turned, up to √3 too big, so a
+			// rounded shape is measured by its turned spine.
 			hop::aa_box<float> bb;
-			b->get_bound_about_position(bb);
+			const auto & sh = *b->get_shapes()[0];
+			if (kind == 0) {
+				b->get_bound_about_position(bb);
+			} else if (kind == 1) {
+				hop::find_bounding_box(bb, sh.get_sphere());
+			} else {
+				hop::capsule<float> c = sh.get_capsule();
+				hop::mul(c.origin, b->get_orientation(), sh.get_capsule().origin);
+				hop::mul(c.direction, b->get_orientation(), sh.get_capsule().direction);
+				hop::find_bounding_box(bb, c);
+			}
 			const V p = b->get_position();
 			worst = std::max({worst, (double)(p.x + bb.maxs.x - W), (double)(p.z + bb.maxs.z - W),
 			                  (double)-(p.y + bb.mins.y)});
@@ -405,15 +425,19 @@ static double corner_press(int kind, bool one_mesh) {
 	return worst;
 }
 
-// Boxes only: a pressed crowd of spheres or capsules sinks into any corner, mesh or
-// solid, which is a separate fault from the one this guards.
+// Every kind against every wall build (#125, #139).
 static void corner_holds() {
-	const double one = corner_press(0, true), three = corner_press(0, false);
-	const bool ok = one < 0.003 && one < three + 0.001;
-	if (!ok)
-		printf("  FAIL corner: one mesh lets boxes %.4f in, three meshes %.4f\n", one, three);
-	assert(ok && "a corner of one mesh holds a crowd as well as three meshes do");
-	printf("  a corner of one mesh holds a crowd of boxes ok\n");
+	const char * kinds[] = {"boxes", "spheres", "capsules"};
+	const char * walls[] = {"one mesh", "three meshes", "three boxes"};
+	for (int kind = 0; kind < 3; ++kind) {
+		for (int w = 0; w < 3; ++w) {
+			const double in = corner_press(kind, w);
+			if (in >= 0.003)
+				printf("  FAIL corner of %s lets %s %.4f in\n", walls[w], kinds[kind], in);
+			assert(in < 0.003 && "a corner holds a crowd");
+		}
+		printf("  a corner holds a crowd of %s ok\n", kinds[kind]);
+	}
 }
 
 int main() {

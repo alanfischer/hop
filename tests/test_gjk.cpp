@@ -501,9 +501,19 @@ template <typename T> static void test_triangle_primitives(const char * label) {
 
 // --- issue #118 regressions -------------------------------------------------
 
+// Minimum of a convex f over [0, 1], by ternary search in double.
+template <typename F> static float ternary_min(F f) {
+	double lo = 0, hi = 1;
+	for (int i = 0; i < 200; ++i) {
+		const double m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+		if (f(m1) < f(m2)) hi = m2; else lo = m1;
+	}
+	return static_cast<float>(std::min(f(0.5 * (lo + hi)), std::min(f(0.0), f(1.0))));
+}
+
 // Reference distance between two segments: the distance from seg1(u) to seg2 is
-// convex in u, so a ternary search (in double, with an exact point-to-segment
-// projection onto seg2) converges to the true minimum.
+// convex in u, so a ternary search (with an exact point-to-segment projection onto
+// seg2) converges to the true minimum.
 static float ref_segment_distance(const float o1[3], const float d1[3], const float o2[3], const float d2[3]) {
 	const double dd2 = double(d2[0]) * d2[0] + double(d2[1]) * d2[1] + double(d2[2]) * d2[2];
 	auto f = [&](double u) {
@@ -513,12 +523,7 @@ static float ref_segment_distance(const float o1[3], const float d1[3], const fl
 		const double q[3] = {o2[0] + t * d2[0] - p[0], o2[1] + t * d2[1] - p[1], o2[2] + t * d2[2] - p[2]};
 		return std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
 	};
-	double lo = 0, hi = 1;
-	for (int i = 0; i < 200; ++i) {
-		const double m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
-		if (f(m1) < f(m2)) hi = m2; else lo = m1;
-	}
-	return static_cast<float>(std::min(f(0.5 * (lo + hi)), std::min(f(0.0), f(1.0))));
+	return ternary_min(f);
 }
 
 template <typename T> static float seg_seg_distance(const float o1[3], const float d1[3], const float o2[3],
@@ -662,6 +667,71 @@ template <typename T> static void test_segment_segment_closest(const char * labe
 		printf("long=%.4f ", dist);
 		assert(std::fabs(dist - 1.0f) < tol);
 	}
+	printf("OK\n");
+}
+
+// Reference distance from a segment to a box, convex along the segment.
+static float ref_segment_box_distance(const float o[3], const float d[3], const float lo[3], const float hi[3]) {
+	return ternary_min([&](double u) {
+		double s = 0;
+		for (int i = 0; i < 3; ++i) {
+			const double x = o[i] + u * d[i];
+			const double g = x < lo[i] ? lo[i] - x : (x > hi[i] ? x - hi[i] : 0);
+			s += g * g;
+		}
+		return std::sqrt(s);
+	});
+}
+
+template <typename T> static float seg_box_distance(const float o[3], const float d[3], const float lo[3],
+                                                    const float hi[3]) {
+	using tr = scalar_traits<T>;
+	const aa_box<T> box(v3<T>(lo[0], lo[1], lo[2]), v3<T>(hi[0], hi[1], hi[2]));
+	const vec3<T> p0 = v3<T>(o[0], o[1], o[2]), p1 = v3<T>(o[0] + d[0], o[1] + d[1], o[2] + d[2]);
+	const mat3<T> I;
+	T dist;
+	vec3<T> n;
+	bool deep;
+	box_segment_core_closest(p0, p1, vec3<T>(), I, I, box, true, dist, n, deep, tr::from_milli(1));
+	return tr::to_float(dist);
+}
+
+// Capsule spine vs box, near parallel to a face (#139): a tilted capsule 1 cm into a
+// wall read 1 cm clear.
+template <typename T> static void test_segment_box_closest(const char * label) {
+	printf("  segment_box_closest[%s]: ", label);
+	const float tol = std::is_same<T, fixed16>::value ? 2e-3f : 1e-3f;
+	{
+		const float lo[3] = {-10, -1, 3}, hi[3] = {3, 4, 4};
+		const float o[3] = {2.749f, 0.251f, 2.739f}, d[3] = {-0.069f, 0.291f, 0.021f};
+		const float dist = seg_box_distance<T>(o, d, lo, hi), ref = ref_segment_box_distance(o, d, lo, hi);
+		printf("issue=%.4f(ref %.4f) ", dist, ref);
+		assert(std::fabs(dist - ref) < tol);
+	}
+	unsigned seed = 139u;
+	auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return ((seed >> 8) & 0xFFFF) / 32767.5f - 1.0f; };
+	auto q = [](float x) { return lroundf(x * 1000) / 1000.0f; };
+	float worst = 0;
+	for (float L : {0.1f, 0.3f, 1.0f, 3.0f}) {
+		for (int k = 0; k < 500; ++k) {
+			const float lo[3] = {q(-0.5f + rnd() * 0.2f), q(-0.3f + rnd() * 0.2f), q(-0.7f + rnd() * 0.2f)};
+			const float hi[3] = {q(0.5f + rnd() * 0.2f), q(0.3f + rnd() * 0.2f), q(0.7f + rnd() * 0.2f)};
+			float o[3], d[3];
+			for (int i = 0; i < 3; ++i) {
+				o[i] = q(rnd() * 1.5f);
+				d[i] = rnd();
+			}
+			// Half the spines lie within a few degrees of a face.
+			if (k & 1)
+				d[k / 2 % 3] *= 0.05f;
+			const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-6f;
+			for (int i = 0; i < 3; ++i)
+				d[i] = q(d[i] / len * L);
+			worst = std::max(worst, std::fabs(seg_box_distance<T>(o, d, lo, hi) - ref_segment_box_distance(o, d, lo, hi)));
+		}
+	}
+	printf("sweep_worst=%.5f ", worst);
+	assert(worst < tol);
 	printf("OK\n");
 }
 
@@ -1025,6 +1095,7 @@ template <typename T> static void run_gjk_tests(const char * label) {
 	test_ca_custom_closest<T>(label);
 	test_triangle_primitives<T>(label);
 	test_segment_segment_closest<T>(label);
+	test_segment_box_closest<T>(label);
 	test_degenerate_triangles<T>(label);
 	test_gjk_no_stall<T>(label);
 	test_gjk_solid_orientation<T>(label);
