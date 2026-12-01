@@ -201,6 +201,21 @@ namespace detail {
 // |x| of a fixed16's raw bits, as unsigned so INT32_MIN has one.
 inline uint32_t fixed16_mag(int32_t x) { return x < 0 ? 0u - static_cast<uint32_t>(x) : static_cast<uint32_t>(x); }
 
+// The components' raw magnitudes OR-ed: the same top bit as their max, without compares.
+inline uint32_t fixed16_mag(const vec3<fixed16> & v) {
+	return fixed16_mag(v.x.raw) | fixed16_mag(v.y.raw) | fixed16_mag(v.z.raw);
+}
+
+// f·2^shift for shift >= 0, on the raw bits (as unsigned: `<<` on a negative is UB).
+inline fixed16 fixed16_shl(fixed16 f, int shift) {
+	return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(f.raw) << shift));
+}
+inline void fixed16_shl(vec3<fixed16> & v, int shift) {
+	v.x = fixed16_shl(v.x, shift);
+	v.y = fixed16_shl(v.y, shift);
+	v.z = fixed16_shl(v.z, shift);
+}
+
 // Index of m's highest set bit (0 for m == 0).
 inline int fixed16_topbit(uint32_t m) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -217,21 +232,17 @@ inline int fixed16_topbit(uint32_t m) {
 }
 
 // fixed16's length() squares first, so anything under ~4 mm (|v|² below one raw unit)
-// comes out 0: a broadphase box grown by a resting body's motion wasn't grown at all,
-// and a stop backed off "epsilon along the motion" wasn't backed off. A length is
-// invariant under a uniform scale, so a short vector (every component under 0.5) has
-// its largest component lifted into [32, 64) by a power of two (the squares' sum stays
-// under 2^14) and the result shifted back down. Anything longer, unit vectors
-// included, squares without losing much and takes the plain path, as before.
+// comes out 0. A length is invariant under a uniform scale, so a short vector (every
+// component under 0.5) has its largest component lifted into [32, 64) by a power of
+// two (the squares' sum stays under 2^14) and the result shifted back down. Anything
+// longer, unit vectors included, squares without losing much and takes the plain path.
 inline fixed16 fixed16_length(const vec3<fixed16> & v) {
-	const uint32_t m = fixed16_mag(v.x.raw) | fixed16_mag(v.y.raw) | fixed16_mag(v.z.raw);
+	const uint32_t m = fixed16_mag(v);
 	if (m >> (fixed16::bits - 1))
 		return scalar_traits<fixed16>::sqrt(length_squared(v));
 	const int shift = fixed16::bits + 5 - fixed16_topbit(m);
-	auto up = [shift](fixed16 f) { // shift as unsigned: `<<` on a negative is UB
-		return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(f.raw) << shift));
-	};
-	const vec3<fixed16> s(up(v.x), up(v.y), up(v.z));
+	vec3<fixed16> s(v);
+	fixed16_shl(s, shift);
 	const int32_t l = scalar_traits<fixed16>::sqrt(length_squared(s)).raw;
 	return fixed16::from_raw((l + (int32_t(1) << (shift - 1))) >> shift);
 }
@@ -255,9 +266,8 @@ template <typename T> inline T accurate_length(const vec3<T> & v) {
 		return length(v);
 }
 
-// Exactly zero. Not length_squared(v) == 0: in fixed16 that squares away any component
-// under ~0.004, so a small friction impulse tested that way was computed and never
-// applied, and a slow sweep was taken for a point query.
+// Exactly zero. Not length_squared(v) == 0, which in fixed16 squares away any
+// component under ~0.004.
 template <typename T> inline bool is_zero(const vec3<T> & v) { return v.x == T {} && v.y == T {} && v.z == T {}; }
 
 template <typename T> inline T dot(const vec3<T> & a, const vec3<T> & b) { return a.x * b.x + a.y * b.y + a.z * b.z; }

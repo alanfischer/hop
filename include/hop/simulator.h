@@ -1586,7 +1586,7 @@ template <typename T> void simulator<T>::try_deactivate(solid<T> * solid_ptr, co
 			// If gravity is non-zero, we only increment the deactivation count if
 			// we are actually supported by something (contact or constraint).
 			bool supported = false;
-			if (gravity_.x == T {} && gravity_.y == T {} && gravity_.z == T {}) {
+			if (is_zero(gravity_)) {
 				supported = true;
 			} else {
 				for (int k = 0; k < solid_ptr->touch_count_; ++k) {
@@ -2621,9 +2621,7 @@ bool simulator<T>::constraint_force_on(constraint<T> * c,
 	vec3<T> tx;
 	sub(tx, end_world, start_world);
 
-	// accurate_length: in fixed16, length() reads anything under ~4 mm as 0, and a
-	// zero-rest spring then pushes nothing until the anchors are that far apart.
-	T dist = accurate_length(tx);
+	T dist = accurate_length(tx); // a zero-rest spring's anchors can be millimetres apart
 	// Spring: any nonzero displacement engages force (the dist > 0 guard
 	// just protects the divide). Rope: only stretched past rest engages.
 	T gate = (c->type_ == constraint<T>::type::spring) ? T {} : c->rest_length_;
@@ -3708,7 +3706,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		const T c2 = p.at2;
 		T n1 = c1 - (p.kt11 * v1 + p.kt12 * v2);
 		T n2 = c2 - (p.kt12 * v1 + p.kt22 * v2);
-		const T mag = accurate_length(vec3<T>(n1, n2, T {})); // see the linear path below
+		const T mag = accurate_length(vec3<T>(n1, n2, T {})); // a light contact's cone is a few thousandths
 		if (mag > p.mu_s * p.accum_n && mag > T {}) {
 			const T max_d = p.mu_d * p.accum_n;
 			if (max_d < mag) {
@@ -3793,9 +3791,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			// friction drops to the kinetic cone mu_d·N. The `max_d < mag` guard
 			// scales down only — it skips the degenerate mu_d > mu_s case, which
 			// would otherwise scale the impulse *up* and inject energy.
-			// accurate_length: a light contact's cone is a few thousandths, where fixed16's
-			// length() reads low or 0 and lets friction run past mu·N.
-			T mag = accurate_length(new_accum_t);
+			T mag = accurate_length(new_accum_t); // a light contact's cone is a few thousandths
 			T max_s = p.mu_s * p.accum_n;
 			if (mag > max_s && mag > zero_val) {
 				T max_d = p.mu_d * p.accum_n;

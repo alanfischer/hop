@@ -75,29 +75,24 @@ template <typename T> inline T sphere_discriminant(const vec3<T> & p, const vec3
 // Only ever up, and capped so |p|², b² and a·c stay under 2^14: one shift is chosen
 // from the components' top bits, so it adds no compares per axis.
 inline void fixed16_sphere_rescale(vec3<fixed16> & p, vec3<fixed16> & v, fixed16 & r) {
-	auto mag = fixed16_mag;
-	auto topbit = fixed16_topbit;
-	const uint32_t mv = mag(v.x.raw) | mag(v.y.raw) | mag(v.z.raw);
+	const uint32_t mv = fixed16_mag(v);
 	if (mv == 0)
 		return;
 	// log2 of the largest component, give or take one: of p (and r), and of v.
-	const int dp = topbit(mag(p.x.raw) | mag(p.y.raw) | mag(p.z.raw) | mag(r.raw)) - fixed16::bits;
-	const int dv = topbit(mv) - fixed16::bits;
+	const int dp = fixed16_topbit(fixed16_mag(p) | fixed16_mag(r.raw)) - fixed16::bits;
+	const int dv = fixed16_topbit(mv) - fixed16::bits;
 	// After a shift s, |p| < √3·2^(dp+1+s) and |v| < √3·2^(dv+1+s). So |p|² < 2^14 needs
-	// s <= 5 - dp, and b², a·c < |p|²|v|² < 2^14 need 4s <= 6 - 2dp - 2dv (rounded down).
+	// s <= 5 - dp, and b², a·c < |p|²|v|² < 2^14 need 4s <= 6 - 2dp - 2dv. A negative
+	// bound truncates to 0 or less either way, which is no shift.
 	int shift = 5 - dp;
-	const int pair = 6 - 2 * dp - 2 * dv;
-	const int pair_shift = pair >= 0 ? pair / 4 : -((-pair + 3) / 4);
+	const int pair_shift = (6 - 2 * dp - 2 * dv) / 4;
 	if (pair_shift < shift)
 		shift = pair_shift;
 	if (shift <= 0)
 		return;
-	auto up = [shift](fixed16 & f) { // shift as unsigned: `<<` on a negative is UB
-		f.raw = static_cast<int32_t>(static_cast<uint32_t>(f.raw) << shift);
-	};
-	up(p.x); up(p.y); up(p.z);
-	up(v.x); up(v.y); up(v.z);
-	up(r);
+	fixed16_shl(p, shift);
+	fixed16_shl(v, shift);
+	r = fixed16_shl(r, shift);
 }
 } // namespace detail
 
@@ -161,24 +156,15 @@ inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T
 					return tr::one(); // starts inside and is still inside at the end
 				time1 = (-c) / q;    // the exit
 			}
-			mul(point, sd, time1);
-			add(point, so);
 		} else {
 			T inv_a = tr::one() / a;
 			time1 = ((-b) - root) * inv_a;
 			T time2 = ((-b) + root) * inv_a;
 
-			if (time1 > tr::one() || time2 < zero_val) {
+			if (time1 > tr::one() || time2 < zero_val)
 				return tr::one();
-			} else if (time1 >= zero_val) {
-				mul(point, sd, time1);
-				add(point, so);
-			} else {
-				// Segment starts inside sphere — use exit point
-				time1 = time2;
-				mul(point, sd, time1);
-				add(point, so);
-			}
+			if (time1 < zero_val)
+				time1 = time2; // starts inside the sphere: the exit point
 		}
 	} else {
 		if constexpr (is_fixed_scalar<T>::value) {
@@ -186,14 +172,12 @@ inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T
 				return tr::one();
 		}
 		time1 = (-b) / a;
-		if (zero_val <= time1 && time1 <= tr::one()) {
-			mul(point, sd, time1);
-			add(point, so);
-		} else {
+		if (time1 < zero_val || time1 > tr::one())
 			return tr::one();
-		}
 	}
 
+	mul(point, sd, time1);
+	add(point, so);
 	if (time1 != tr::one()) {
 		sub(normal, point, sp);
 		normalize_carefully(normal, zero_val);

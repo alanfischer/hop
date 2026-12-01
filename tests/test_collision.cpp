@@ -159,8 +159,9 @@ template <typename T> static hop::convex_solid<T> make_convex_cube(T half) {
 	return cs;
 }
 
-// Helper: create a convex floor at z=0 as a convex_solid (thick slab)
-template <typename T> static std::shared_ptr<solid<T>> make_convex_floor(simulator<T> & sim) {
+// Helper: create a convex floor at z=0 as a convex_solid (thick slab), `half` wide each way
+template <typename T>
+static std::shared_ptr<solid<T>> make_convex_floor(simulator<T> & sim, T half = scalar_traits<T>::from_int(10)) {
 	using tr = scalar_traits<T>;
 	T one = tr::one();
 	T zero = T {};
@@ -169,14 +170,14 @@ template <typename T> static std::shared_ptr<solid<T>> make_convex_floor(simulat
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(zero);
 	wall->set_coefficient_of_restitution(one);
-	// Convex slab: 6 planes forming a 20x20x1 box centered at z=-0.5
+	// Convex slab: 6 planes forming a 2·half x 2·half x 1 box centered at z=-0.5
 	hop::convex_solid<T> cs;
 	cs.planes.push_back(hop::plane<T>(zero, zero, one, zero));              // top face at z=0
 	cs.planes.push_back(hop::plane<T>(zero, zero, neg_one, one));           // bottom face at z=-1
-	cs.planes.push_back(hop::plane<T>(one, zero, zero, tr::from_int(10))); // +x
-	cs.planes.push_back(hop::plane<T>(neg_one, zero, zero, tr::from_int(10))); // -x
-	cs.planes.push_back(hop::plane<T>(zero, one, zero, tr::from_int(10))); // +y
-	cs.planes.push_back(hop::plane<T>(zero, neg_one, zero, tr::from_int(10))); // -y
+	cs.planes.push_back(hop::plane<T>(one, zero, zero, half));     // +x
+	cs.planes.push_back(hop::plane<T>(neg_one, zero, zero, half)); // -x
+	cs.planes.push_back(hop::plane<T>(zero, one, zero, half));     // +y
+	cs.planes.push_back(hop::plane<T>(zero, neg_one, zero, half)); // -y
 	wall->add_shape(std::make_shared<shape<T>>(cs));
 	sim.add_solid(wall);
 	return wall;
@@ -608,27 +609,13 @@ template <typename T> static void test_constraint_anchors(const char * label) {
 	printf("OK\n");
 }
 
-// A sphere or capsule swept onto a big convex_solid stops at its face. GJK rebuilds the
-// contact from the polytope's far vertices, which fixed16 loses to cancellation: on a
-// slab 40 wide a sphere 3 mm above it passed straight through (and sank 4 mm into one
-// 10 wide). The face planes now give that distance directly.
+// A sphere or capsule swept onto a big convex_solid stops at its face. Under GJK, fixed16
+// lost the contact to cancellation on a slab this wide and the sweep passed straight through.
 template <typename T> static void test_rounded_onto_big_convex(const char * label) {
 	using tr = scalar_traits<T>;
-	const T h = tr::from_int(20);
-	convex_solid<T> cs;
-	cs.planes.push_back({ { T {}, T {}, tr::one() }, T {} });
-	cs.planes.push_back({ { T {}, T {}, -tr::one() }, tr::one() });
-	cs.planes.push_back({ { tr::one(), T {}, T {} }, h });
-	cs.planes.push_back({ { -tr::one(), T {}, T {} }, h });
-	cs.planes.push_back({ { T {}, tr::one(), T {} }, h });
-	cs.planes.push_back({ { T {}, -tr::one(), T {} }, h });
 	for (int capsule = 0; capsule < 2; ++capsule) {
 		simulator<T> sim;
-		auto slab = std::make_shared<solid<T>>();
-		slab->set_infinite_mass();
-		slab->set_coefficient_of_gravity(T {});
-		slab->add_shape(std::make_shared<shape<T>>(cs));
-		sim.add_solid(slab);
+		auto slab = make_convex_floor(sim, tr::from_int(20));
 		const T r = tr::from_milli(400), gap = tr::from_milli(3);
 		auto b = std::make_shared<solid<T>>();
 		b->set_mass(tr::one());
