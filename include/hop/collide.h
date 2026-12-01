@@ -69,7 +69,7 @@ void trace_aa_box(collision<T> & c, const segment<T> & seg, const aa_box<T> & bo
 		// would silently mislead a caller using it as a containment test.
 		c.started_inside = true;
 
-		if (length_squared(seg.direction) > T {} && dot(seg.direction, face_normal) >= T {})
+		if (!is_zero(seg.direction) && dot(seg.direction, face_normal) >= T {})
 			return;
 
 		c.time = T {};
@@ -105,7 +105,7 @@ void trace_sphere(collision<T> & c, const segment<T> & seg, const sphere<T> & sp
 		// a sphere/capsule touching a neighbour re-traced the same t=0 hit until
 		// max_collision_iterations and never moved.
 		const T d = dot(n, seg.direction);
-		const bool blocked = exact ? (length_squared(seg.direction) == T {} || d < T {}) : d <= epsilon;
+		const bool blocked = exact ? (is_zero(seg.direction) || d < T {}) : d <= epsilon;
 		if (blocked) {
 			c.time = T {};
 			c.depth = sph.radius - dist;
@@ -880,6 +880,73 @@ inline void box_segment_core_closest(const vec3<T> & p0, const vec3<T> & p1, con
 	box_local_result(pl, cl, Rbox, identity, dist, n, epsilon);
 }
 
+// Rounded core against a convex_solid's face planes, in the convex's local frame: a
+// sphere's centre (l1 == l0) or a capsule's spine l0→l1. GJK rebuilds the small contact
+// vector from the polytope's far vertices, which fixed16 loses to cancellation on a big
+// convex; a plane's signed distance is one dot product, exact at any size.
+//
+// Each plane i bounds the distance from below by the least s_i = n_i·x − d_i along the
+// spine (at an end, s_i being linear), and the largest such bound m is the best. Its
+// face settles the query when the stretch of spine whose projection lands on the face
+// comes within epsilon of m: m <= distance <= s_i there. Report m, which errs toward
+// stopping short, and the face normal. Edges, vertices, touching and overlap return
+// false for GJK to decide.
+template <typename T>
+inline bool convex_face_core_closest(const convex_solid<T> & cs, const vec3<T> & l0, const vec3<T> & l1,
+                                     T & dist, int & face, T epsilon) {
+	using tr = scalar_traits<T>;
+	const T zero {};
+	const bool point = l0.x == l1.x && l0.y == l1.y && l0.z == l1.z; // a sphere: one end
+	const int np = static_cast<int>(cs.planes.size());
+	int best = -1;
+	T bm {}, b0 {}, b1 {};
+	for (int i = 0; i < np; ++i) {
+		const plane<T> & pl = cs.planes[i];
+		const T s0 = dot(pl.normal, l0) - pl.distance;
+		const T s1 = point ? s0 : dot(pl.normal, l1) - pl.distance;
+		const T m = tr::min_val(s0, s1);
+		if (best < 0 || m > bm) {
+			best = i;
+			bm = m;
+			b0 = s0;
+			b1 = s1;
+		}
+	}
+	if (best < 0 || bm <= zero)
+		return false;
+	const vec3<T> & ni = cs.planes[best].normal;
+	// The spine's span [ta, tb] whose projection onto plane i stays inside every other
+	// plane (within epsilon): each such test is linear in t, so it cuts an interval.
+	T ta = zero, tb = tr::one();
+	for (int j = 0; j < np; ++j) {
+		if (j == best)
+			continue;
+		const plane<T> & pl = cs.planes[j];
+		const T c = dot(pl.normal, ni);
+		const T g0 = dot(pl.normal, l0) - pl.distance - b0 * c;
+		const T g1 = point ? g0 : dot(pl.normal, l1) - pl.distance - b1 * c;
+		const bool in0 = g0 <= epsilon, in1 = g1 <= epsilon;
+		if (!in0 && !in1)
+			return false;
+		if (in0 != in1) {
+			const T t = (epsilon - g0) / (g1 - g0); // straddles, so in [0, 1]: no overflow
+			if (in0)
+				tb = tr::min_val(tb, t);
+			else
+				ta = tr::max_val(ta, t);
+			if (ta > tb)
+				return false;
+		}
+	}
+	// The lowest point of that span over plane i, against the bound.
+	const T t = b1 < b0 ? tb : ta;
+	if (b0 + (b1 - b0) * t - bm > epsilon)
+		return false;
+	dist = bm;
+	face = best;
+	return true;
+}
+
 template <typename T>
 inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
                                   solid<T> * s1, solid<T> * s2, shape<T> * sh1, shape<T> * sh2,
@@ -902,31 +969,34 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 	gjk_sweep_result<T> res;
 	const mat3<T> identity;
 
-	// Rounded (sphere/capsule) × box: use the analytic closest point instead of GJK.
-	// GJK's closest-point reconstruction loses the (small) contact vector to
-	// fixed-point cancellation on a large box (see box_point_core_closest); the
-	// analytic form is exact at any box size, so a sphere/capsule resting on or
-	// sliding across a big box top keeps its contact under fixed16. conservative_advance
-	// still owns the swept semantics — only the closest-point method changes.
-	const bool sh1_rounded_sh2_box = is_rounded_shape(sh1->get_type()) && sh2->get_type() == shape_type::box;
-	const bool sh1_box_sh2_rounded = sh1->get_type() == shape_type::box && is_rounded_shape(sh2->get_type());
-	if (sh1_rounded_sh2_box || sh1_box_sh2_rounded) {
-		// Roles: the mover is shape A (swept by xA); the box may be the mover or the
-		// target. box_*_core_closest returns the axis outward from the box toward the
-		// rounded core, so when the box is the mover we negate it (conservative_advance
-		// wants outward from B(target) toward A).
-		const bool box_is_target = sh1_rounded_sh2_box;
-		shape<T> * rsh = box_is_target ? sh1 : sh2;
-		const mat3<T> & Rbox = box_is_target ? Rb : Ra;
-		const mat3<T> & Rr = box_is_target ? Ra : Rb;
-		const vec3<T> & box_base0 = box_is_target ? base_b : base_a; // box origin, pre-sweep
-		const vec3<T> & rnd_base0 = box_is_target ? base_a : base_b; // rounded origin, pre-sweep
-		const aa_box<T> & box = (box_is_target ? sh2 : sh1)->get_box();
-		const bool box_id = (Rbox == identity);
+	// Rounded (sphere/capsule) × box or convex_solid: an analytic closest point instead of
+	// GJK, whose reconstruction of the (small) contact vector from the polytope's far
+	// vertices loses it to fixed-point cancellation on a big polytope. A box's is exact
+	// everywhere (box_*_core_closest); a convex's face planes are exact when a face holds
+	// the contact (convex_face_core_closest), and GJK keeps its edges and vertices. So a
+	// sphere/capsule resting on or sliding across a big top keeps its contact under
+	// fixed16. conservative_advance still owns the swept semantics — only the
+	// closest-point method changes.
+	const shape_type t1 = sh1->get_type(), t2 = sh2->get_type();
+	const bool poly_is_target = is_rounded_shape(t1) && (t2 == shape_type::box || t2 == shape_type::convex_solid);
+	const bool poly_is_mover = is_rounded_shape(t2) && (t1 == shape_type::box || t1 == shape_type::convex_solid);
+	if (poly_is_target || poly_is_mover) {
+		// Roles: the mover is shape A (swept by xA); the polytope may be the mover or the
+		// target. The analytic closest points return the axis outward from the polytope
+		// toward the rounded core, so when the polytope is the mover we negate it
+		// (conservative_advance wants outward from B(target) toward A).
+		shape<T> * rsh = poly_is_target ? sh1 : sh2;
+		const shape<T> * psh = poly_is_target ? sh2 : sh1;
+		const bool is_box = psh->get_type() == shape_type::box;
+		const mat3<T> & Rp = poly_is_target ? Rb : Ra;
+		const mat3<T> & Rr = poly_is_target ? Ra : Rb;
+		const vec3<T> & poly_base0 = poly_is_target ? base_b : base_a; // polytope origin, pre-sweep
+		const vec3<T> & rnd_base0 = poly_is_target ? base_a : base_b; // rounded origin, pre-sweep
+		const bool poly_id = (Rp == identity);
 		const bool rnd_id = (Rr == identity);
-		mat3<T> RboxT;
-		if (!box_id)
-			transpose(RboxT, Rbox);
+		mat3<T> RpT;
+		if (!poly_id)
+			transpose(RpT, Rp);
 		// Rounded core endpoints in the rounded shape's local frame (e1 == e0 for a
 		// sphere), rotated into world orientation ONCE here — they are invariant across
 		// the conservative_advance iterations, so the lambda only adds the (moving) base.
@@ -947,24 +1017,74 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 			mul(re0, Rr, e0);
 			mul(re1, Rr, e1);
 		}
-		conservative_advance<T>(res, seg.direction, combined_radius, epsilon,
-		    [&](const vec3<T> & xA, const vec3<T> &, T & dist, vec3<T> & n, bool & deep) {
-			    // Only the mover (shape A) gets the sweep offset.
-			    vec3<T> rnd_base(rnd_base0), bbase(box_base0);
-			    if (box_is_target)
-				    add(rnd_base, xA);
-			    else
-				    add(bbase, xA);
-			    vec3<T> p0, p1; // rounded core endpoints in world
-			    add(p0, rnd_base, re0);
-			    add(p1, rnd_base, re1);
-			    if (is_capsule)
-				    box_segment_core_closest(p0, p1, bbase, Rbox, RboxT, box, box_id, dist, n, deep, epsilon);
-			    else
-				    box_point_core_closest(p0, bbase, Rbox, RboxT, box, box_id, dist, n, deep, epsilon);
-			    if (!box_is_target)
-				    neg(n);
-		    }, discovery);
+		// One conservative_advance per polytope type, so each compiles to its own tight
+		// loop. `closest` gets the core's world endpoints and the polytope's base at this
+		// step, and returns whether its normal is the analytic one, outward from the
+		// polytope (to be negated when the polytope is the mover) rather than GJK's.
+		auto advance = [&](auto && closest) {
+			conservative_advance<T>(res, seg.direction, combined_radius, epsilon,
+			    [&](const vec3<T> & xA, const vec3<T> & seed, T & dist, vec3<T> & n, bool & deep) {
+				    // Only the mover (shape A) gets the sweep offset.
+				    vec3<T> rnd_base(rnd_base0), pbase(poly_base0);
+				    if (poly_is_target)
+					    add(rnd_base, xA);
+				    else
+					    add(pbase, xA);
+				    vec3<T> p0, p1; // rounded core endpoints in world
+				    add(p0, rnd_base, re0);
+				    add(p1, rnd_base, re1);
+				    if (closest(p0, p1, pbase, xA, seed, dist, n, deep) && poly_is_mover)
+					    neg(n);
+			    }, discovery);
+		};
+		if (is_box) {
+			const aa_box<T> & box = psh->get_box();
+			advance([&](const vec3<T> & p0, const vec3<T> & p1, const vec3<T> & pbase, const vec3<T> &,
+			            const vec3<T> &, T & dist, vec3<T> & n, bool & deep) {
+				if (is_capsule)
+					box_segment_core_closest(p0, p1, pbase, Rp, RpT, box, poly_id, dist, n, deep, epsilon);
+				else
+					box_point_core_closest(p0, pbase, Rp, RpT, box, poly_id, dist, n, deep, epsilon);
+				return true;
+			});
+		} else {
+			const convex_solid<T> & cs = psh->get_convex_solid();
+			// GJK, for a contact no face settles.
+			const bool rot = Ra != identity || Rb != identity;
+			mat3<T> Rat, Rbt;
+			if (rot) {
+				transpose(Rat, Ra);
+				transpose(Rbt, Rb);
+			}
+			auto gjk_closest = [&](const vec3<T> & xA, const vec3<T> & seed, T & dist, vec3<T> & n, bool & deep) {
+				if (rot) {
+					auto support_a = [&](const vec3<T> & dir, vec3<T> & o) { gjk_core_support(o, sh1, Ra, Rat, base_a, dir); };
+					auto support_b = [&](const vec3<T> & dir, vec3<T> & o) { gjk_core_support(o, sh2, Rb, Rbt, base_b, dir); };
+					gjk_core_distance<T>(support_a, support_b, xA, seed, epsilon, dist, n, deep);
+				} else {
+					auto support_a = [&](const vec3<T> & dir, vec3<T> & o) { gjk_core_support(o, sh1, base_a, dir); };
+					auto support_b = [&](const vec3<T> & dir, vec3<T> & o) { gjk_core_support(o, sh2, base_b, dir); };
+					gjk_core_distance<T>(support_a, support_b, xA, seed, epsilon, dist, n, deep);
+				}
+			};
+			advance([&](const vec3<T> & p0, const vec3<T> & p1, const vec3<T> & pbase, const vec3<T> & xA,
+			            const vec3<T> & seed, T & dist, vec3<T> & n, bool & deep) {
+				vec3<T> l0, l1; // the core in the convex's local frame
+				box_to_local(l0, p0, pbase, RpT, poly_id);
+				box_to_local(l1, p1, pbase, RpT, poly_id);
+				int face;
+				if (!convex_face_core_closest(cs, l0, l1, dist, face, epsilon)) {
+					gjk_closest(xA, seed, dist, n, deep); // already outward from the target
+					return false;
+				}
+				deep = false;
+				if (poly_id)
+					n.set(cs.planes[face].normal);
+				else
+					mul(n, Rp, cs.planes[face].normal);
+				return true;
+			});
+		}
 	} else if (Ra != identity || Rb != identity) {
 		// Oriented: bake each shape's rotation into its support (world-space).
 		mat3<T> Rat, Rbt;

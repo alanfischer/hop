@@ -159,8 +159,9 @@ template <typename T> static hop::convex_solid<T> make_convex_cube(T half) {
 	return cs;
 }
 
-// Helper: create a convex floor at z=0 as a convex_solid (thick slab)
-template <typename T> static std::shared_ptr<solid<T>> make_convex_floor(simulator<T> & sim) {
+// Helper: create a convex floor at z=0 as a convex_solid (thick slab), `half` wide each way
+template <typename T>
+static std::shared_ptr<solid<T>> make_convex_floor(simulator<T> & sim, T half = scalar_traits<T>::from_int(10)) {
 	using tr = scalar_traits<T>;
 	T one = tr::one();
 	T zero = T {};
@@ -169,14 +170,14 @@ template <typename T> static std::shared_ptr<solid<T>> make_convex_floor(simulat
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(zero);
 	wall->set_coefficient_of_restitution(one);
-	// Convex slab: 6 planes forming a 20x20x1 box centered at z=-0.5
+	// Convex slab: 6 planes forming a 2·half x 2·half x 1 box centered at z=-0.5
 	hop::convex_solid<T> cs;
 	cs.planes.push_back(hop::plane<T>(zero, zero, one, zero));              // top face at z=0
 	cs.planes.push_back(hop::plane<T>(zero, zero, neg_one, one));           // bottom face at z=-1
-	cs.planes.push_back(hop::plane<T>(one, zero, zero, tr::from_int(10))); // +x
-	cs.planes.push_back(hop::plane<T>(neg_one, zero, zero, tr::from_int(10))); // -x
-	cs.planes.push_back(hop::plane<T>(zero, one, zero, tr::from_int(10))); // +y
-	cs.planes.push_back(hop::plane<T>(zero, neg_one, zero, tr::from_int(10))); // -y
+	cs.planes.push_back(hop::plane<T>(one, zero, zero, half));     // +x
+	cs.planes.push_back(hop::plane<T>(neg_one, zero, zero, half)); // -x
+	cs.planes.push_back(hop::plane<T>(zero, one, zero, half));     // +y
+	cs.planes.push_back(hop::plane<T>(zero, neg_one, zero, half)); // -y
 	wall->add_shape(std::make_shared<shape<T>>(cs));
 	sim.add_solid(wall);
 	return wall;
@@ -605,6 +606,108 @@ template <typename T> static void test_constraint_anchors(const char * label) {
 	float dist = std::fabs(tr::to_float(s1->get_position().x) - tr::to_float(s2->get_position().x));
 	printf("dist=%.2f ", dist);
 	assert(dist > 1.7f && dist < 2.3f);
+	printf("OK\n");
+}
+
+// A sphere or capsule swept onto a big convex_solid stops at its face. Under GJK, fixed16
+// lost the contact to cancellation on a slab this wide and the sweep passed straight through.
+template <typename T> static void test_rounded_onto_big_convex(const char * label) {
+	using tr = scalar_traits<T>;
+	for (int capsule = 0; capsule < 2; ++capsule) {
+		simulator<T> sim;
+		auto slab = make_convex_floor(sim, tr::from_int(20));
+		const T r = tr::from_milli(400), gap = tr::from_milli(3);
+		auto b = std::make_shared<solid<T>>();
+		b->set_mass(tr::one());
+		if (capsule)
+			b->add_shape(std::make_shared<shape<T>>(hop::capsule<T>({}, { tr::from_milli(300), T {}, T {} }, r)));
+		else
+			b->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(r)));
+		const vec3<T> p0(tr::from_milli(123), tr::from_milli(456), r + gap);
+		b->set_position(p0);
+		sim.add_solid(b);
+		segment<T> seg;
+		seg.set_start_dir(p0, { T {}, T {}, -tr::from_milli(20) });
+		collision<T> c;
+		sim.test_solid(c, b.get(), seg, slab.get());
+		const float travel = tr::to_float(c.time) * 0.02f;
+		printf("  rounded_onto_big_convex[%s %s]: t=%.4f, stops %.2f mm short ", label, capsule ? "capsule" : "sphere",
+		       tr::to_float(c.time), (0.003f - travel) * 1000);
+		assert(c.time < tr::one());
+		assert(travel <= 0.003f && travel > 0.0015f);
+		printf("OK\n");
+	}
+}
+
+// Coulomb friction for a light body: a 20 g box on a floor (mu 0.5) pushed by 2·mu·m·g
+// slides at mu·g whatever its mass. In fixed16 a friction impulse that small was tested
+// non-zero by squaring it, which rounds to 0 below ~0.004, so a non-rotating box had no
+// friction at all (a ≈ 2·mu·g); and the cone's magnitude came from length(), so a
+// rotating one had too much (a ≈ 0.7·mu·g).
+template <typename T> static void test_light_body_friction(const char * label) {
+	using tr = scalar_traits<T>;
+	for (int rotating = 0; rotating < 2; ++rotating) {
+		simulator<T> sim;
+		const T mu = tr::half(), mass = tr::from_milli(20), h = tr::from_milli(100);
+		auto floor = std::make_shared<solid<T>>();
+		floor->set_infinite_mass();
+		floor->set_coefficient_of_gravity(T {});
+		floor->set_coefficient_of_static_friction(mu);
+		floor->set_coefficient_of_dynamic_friction(mu);
+		floor->add_shape(std::make_shared<shape<T>>(
+		    aa_box<T>({ -tr::from_int(50), -tr::from_int(5), -tr::one() }, { tr::from_int(50), tr::from_int(5), T {} })));
+		sim.add_solid(floor);
+		auto b = std::make_shared<solid<T>>();
+		b->set_mass(mass);
+		b->set_coefficient_of_static_friction(mu);
+		b->set_coefficient_of_dynamic_friction(mu);
+		b->add_shape(std::make_shared<shape<T>>(aa_box<T>({ -h, -h, -h }, { h, h, h })));
+		if (rotating) {
+			const T I = mass * tr::from_milli(80) / tr::from_int(12);
+			b->set_inertia({ I, I, I });
+		}
+		b->set_position({ T {}, T {}, h });
+		sim.add_solid(b);
+		for (int i = 0; i < 50; ++i)
+			sim.update(tr::from_milli(10));
+		const T push = tr::from_int(2) * mu * mass * tr::from_milli(9810);
+		const float v0 = tr::to_float(b->get_velocity().x);
+		for (int i = 0; i < 100; ++i) {
+			b->add_force({ push, T {}, T {} });
+			b->activate();
+			sim.update(tr::from_milli(10));
+		}
+		const float a = tr::to_float(b->get_velocity().x) - v0; // over 1 s
+		printf("  light_body_friction[%s %s]: a=%.3f (expected 4.905) ", label, rotating ? "rotating" : "linear", a);
+		assert(std::fabs(a - 4.905f) < 0.3f);
+		printf("OK\n");
+	}
+}
+
+// A stiff zero-rest-length spring holds a hanging body m·g/k below its anchor. fixed16's
+// length() reads any separation under ~4 mm as 0, which left such a spring pushing nothing
+// until the body had sagged past it: at k = 5000 the 1.96 mm sag came out 4.1 mm.
+template <typename T> static void test_spring_holds_near_its_anchor(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  spring_holds_near_its_anchor[%s]: ", label);
+	simulator<T> sim;
+	auto s = std::make_shared<solid<T>>();
+	s->set_mass(tr::one());
+	s->set_collide_with_scope(0);
+	s->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::from_milli(100))));
+	sim.add_solid(s);
+	auto c = std::make_shared<constraint<T>>(s, vec3<T> {});
+	c->set_type(constraint<T>::type::spring);
+	c->set_rest_length(T {});
+	c->set_spring_constant(tr::from_int(5000));
+	c->set_damping_constant(tr::from_int(141)); // critical: 2·sqrt(k·m)
+	sim.add_constraint(c);
+	for (int i = 0; i < 400; ++i)
+		sim.update(tr::from_milli(10));
+	const float sag = -tr::to_float(s->get_position().z);
+	const float expected = 9.81f / 5000.0f;
+	printf("sag=%.2f mm (expected %.2f) ", sag * 1000, expected * 1000);
+	assert(std::fabs(sag - expected) < expected * 0.1f);
 	printf("OK\n");
 }
 
@@ -1689,6 +1792,9 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_spring_constraint<T>(label);
 	test_constraint_anchors<T>(label);
 	test_spring_sleep_aware<T>(label);
+	test_spring_holds_near_its_anchor<T>(label);
+	test_light_body_friction<T>(label);
+	test_rounded_onto_big_convex<T>(label);
 	test_rope_slack_sleeps<T>(label);
 	test_add_remove_solid<T>(label);
 	test_impact_sphere_on_floor<T>(label);

@@ -2,6 +2,10 @@
 
 #include <hop/math/segment.h>
 #include <hop/math/support.h>
+#include <hop/scalar_traits.h>
+
+#include <cstdint>
+#include <type_traits>
 
 namespace hop {
 
@@ -62,6 +66,34 @@ template <typename T> inline T sphere_discriminant(const vec3<T> & p, const vec3
 		return b * b - a * c;
 	return far_sphere_discriminant(p, v, a, b, r);
 }
+
+// fixed16 only. The sphere quadratic squares the motion: a body moving 1 cm a tick has
+// a = |v|² ≈ 6 raw units and b² ≈ 2, so the discriminant rounds away and a slow body
+// sweeps straight into its neighbour (every sphere in a resting pile, each tick). Its
+// times are invariant under a uniform scale, so lift p, v and r by a power of two
+// first: a shift on the raw bits, the same idea as project()'s segment-pair rescale.
+// Only ever up, and capped so |p|², b² and a·c stay under 2^14: one shift is chosen
+// from the components' top bits, so it adds no compares per axis.
+inline void fixed16_sphere_rescale(vec3<fixed16> & p, vec3<fixed16> & v, fixed16 & r) {
+	const uint32_t mv = fixed16_mag(v);
+	if (mv == 0)
+		return;
+	// log2 of the largest component, give or take one: of p (and r), and of v.
+	const int dp = fixed16_topbit(fixed16_mag(p) | fixed16_mag(r.raw)) - fixed16::bits;
+	const int dv = fixed16_topbit(mv) - fixed16::bits;
+	// After a shift s, |p| < √3·2^(dp+1+s) and |v| < √3·2^(dv+1+s). So |p|² < 2^14 needs
+	// s <= 5 - dp, and b², a·c < |p|²|v|² < 2^14 need 4s <= 6 - 2dp - 2dv. A negative
+	// bound truncates to 0 or less either way, which is no shift.
+	int shift = 5 - dp;
+	const int pair_shift = (6 - 2 * dp - 2 * dv) / 4;
+	if (pair_shift < shift)
+		shift = pair_shift;
+	if (shift <= 0)
+		return;
+	fixed16_shl(p, shift);
+	fixed16_shl(v, shift);
+	r = fixed16_shl(r, shift);
+}
 } // namespace detail
 
 // find_intersection: segment vs sphere
@@ -75,12 +107,16 @@ inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T
 
 	vec3<T> diff;
 	sub(diff, so, sp);
-	T a = length_squared(sd);
+	vec3<T> v(sd);
+	T r = sph.radius;
+	if constexpr (std::is_same_v<T, fixed16>)
+		detail::fixed16_sphere_rescale(diff, v, r);
+	T a = length_squared(v);
 	if (a <= zero_val)
 		return tr::one();
 
-	T b = dot(diff, sd);
-	T c = length_squared(diff) - tr::square(sph.radius);
+	T b = dot(diff, v);
+	T c = length_squared(diff) - tr::square(r);
 	T time1 = tr::one();
 
 	T discr;
@@ -92,33 +128,43 @@ inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T
 		return tr::one();
 	} else if (discr > zero_val) {
 		T root = tr::sqrt(discr);
-		T time2;
 		if constexpr (is_fixed_scalar<T>::value) {
-			// A near-zero-length segment makes 1/a overflow: fixed32's divide faults on
-			// MSVC (_div128) and truncates on GCC. Only times in [0, 1] can hit, so test
-			// the numerators against a first; every divide that remains has a quotient
-			// of at most 1.
-			const T n1 = (-b) - root, n2 = (-b) + root;
-			if (n1 > a || n2 < zero_val || (n1 < zero_val && n2 > a))
-				return tr::one();
-			time1 = n1 >= zero_val ? n1 / a : -tr::one(); // negative: exit-point branch below
-			time2 = n2 / a;
+			// The roots as (−b ∓ root)/a lose the near one to cancellation when root ≈ |b|,
+			// a segment starting just off the surface: fixed16's sqrt is good to ~2e-4,
+			// enough to turn a body leaving a neighbour into a hit at t≈0 and one closing
+			// on it into a miss. So take q = −b − sign(b)·root, which adds like signs, and
+			// the near root as c/q (the roots' product is c/a).
+			// Every divide below runs only with a quotient in [0, 1]: a near-zero-length
+			// segment makes 1/a overflow, which fixed32's divide faults on with MSVC
+			// (_div128) and truncates on GCC.
+			if (b < zero_val) { // closing on the centre: q = root − b > 0
+				const T q = root - b;
+				if (c >= zero_val) { // starts outside: enters at c/q
+					if (c > q)
+						return tr::one();
+					time1 = c / q;
+				} else { // starts inside: leaves at q/a
+					if (q > a)
+						return tr::one();
+					time1 = q / a;
+				}
+			} else { // leaving it: both roots are <= 0 unless the segment starts inside
+				if (c > zero_val)
+					return tr::one();
+				const T q = b + root; // −q, > 0
+				if (-c > q)
+					return tr::one(); // starts inside and is still inside at the end
+				time1 = (-c) / q;    // the exit
+			}
 		} else {
 			T inv_a = tr::one() / a;
 			time1 = ((-b) - root) * inv_a;
-			time2 = ((-b) + root) * inv_a;
-		}
+			T time2 = ((-b) + root) * inv_a;
 
-		if (time1 > tr::one() || time2 < zero_val) {
-			return tr::one();
-		} else if (time1 >= zero_val) {
-			mul(point, sd, time1);
-			add(point, so);
-		} else {
-			// Segment starts inside sphere — use exit point
-			time1 = time2;
-			mul(point, sd, time1);
-			add(point, so);
+			if (time1 > tr::one() || time2 < zero_val)
+				return tr::one();
+			if (time1 < zero_val)
+				time1 = time2; // starts inside the sphere: the exit point
 		}
 	} else {
 		if constexpr (is_fixed_scalar<T>::value) {
@@ -126,14 +172,12 @@ inline T find_intersection(const segment<T> & seg, const sphere<T> & sph, vec3<T
 				return tr::one();
 		}
 		time1 = (-b) / a;
-		if (zero_val <= time1 && time1 <= tr::one()) {
-			mul(point, sd, time1);
-			add(point, so);
-		} else {
+		if (time1 < zero_val || time1 > tr::one())
 			return tr::one();
-		}
 	}
 
+	mul(point, sd, time1);
+	add(point, so);
 	if (time1 != tr::one()) {
 		sub(normal, point, sp);
 		normalize_carefully(normal, zero_val);

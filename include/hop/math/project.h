@@ -15,7 +15,7 @@ inline void project(vec3<T> & result, const segment<T> & seg, const vec3<T> & po
 	const vec3<T> & d = seg.direction;
 
 	T zero_val {};
-	if (d.x == zero_val && d.y == zero_val && d.z == zero_val) {
+	if (is_zero(d)) {
 		result = o;
 	} else {
 		T u = (d.x * (point.x - o.x) + d.y * (point.y - o.y) + d.z * (point.z - o.z)) /
@@ -77,36 +77,21 @@ inline void project(vec3<T> & point1, vec3<T> & point2, const segment<T> & seg1,
 	vec3<T> r, d1 = seg1.direction, d2 = seg2.direction;
 	sub(r, seg1.origin, seg2.origin);
 	if constexpr (std::is_same_v<T, fixed16>) {
-		// Done on the raw bits: the scale is a power of two, so it's a shift. OR-ing
-		// the magnitudes gives the same top bit as their max, without compares.
-		auto mag = [](const vec3<T> & v) {
-			auto m1 = [](int32_t x) { return x < 0 ? 0u - static_cast<uint32_t>(x) : static_cast<uint32_t>(x); };
-			return m1(v.x.raw) | m1(v.y.raw) | m1(v.z.raw);
-		};
-		auto topbit = [](uint32_t m) { // index of m's highest set bit (0 for m == 0)
-			int top = 0;
-			if (m >> 16) { m >>= 16; top += 16; }
-			if (m >> 8) { m >>= 8; top += 8; }
-			if (m >> 4) { m >>= 4; top += 4; }
-			if (m >> 2) { m >>= 2; top += 2; }
-			if (m >> 1) { top += 1; }
-			return top;
-		};
+		// Done on the raw bits: the scale is a power of two, so it's a shift.
+		using detail::fixed16_mag;
+		using detail::fixed16_topbit;
 		// The offset r only enters the products to the first power (d = d1·r, e = d2·r),
 		// so scale on the directions alone: lift short ones into [1, 2), shrink long ones
 		// only past |d| >= 8, then cap the shift so r can't overflow.
-		const int kd = topbit(mag(d1) | mag(d2)) - fixed16::bits;
+		const int kd = fixed16_topbit(fixed16_mag(d1) | fixed16_mag(d2)) - fixed16::bits;
 		int shift = -kd;
 		if (shift < 0) shift = kd > 2 ? 2 - kd : 0;
-		const int topr = topbit(mag(r));
+		const int topr = fixed16_topbit(fixed16_mag(r));
 		if (topr + shift > fixed16::bits + 8) shift = fixed16::bits + 8 - topr;
 		if (shift > 0) {
-			auto up = [shift](vec3<T> & v) { // shift as unsigned: `<<` on a negative is UB
-				v.x.raw = static_cast<int32_t>(static_cast<uint32_t>(v.x.raw) << shift);
-				v.y.raw = static_cast<int32_t>(static_cast<uint32_t>(v.y.raw) << shift);
-				v.z.raw = static_cast<int32_t>(static_cast<uint32_t>(v.z.raw) << shift);
-			};
-			up(d1); up(d2); up(r);
+			detail::fixed16_shl(d1, shift);
+			detail::fixed16_shl(d2, shift);
+			detail::fixed16_shl(r, shift);
 		} else if (shift < 0) {
 			auto down = [shift](vec3<T> & v) { v.x.raw >>= -shift; v.y.raw >>= -shift; v.z.raw >>= -shift; };
 			down(d1); down(d2); down(r);

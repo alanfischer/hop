@@ -1156,7 +1156,7 @@ template <typename T> void simulator<T>::integrate_angular(solid<T> * solid_ptr,
 	// Exponential orientation step (drift-free for constant ω): q ← dq · q, with dq
 	// built from the world-frame axis/angle. set_orientation_from_quat renormalizes,
 	// syncs the queried mat3, and refreshes the oriented world AABB as one unit.
-	T speed = length(w);
+	T speed = detail::guard_length(w); // a guard: w/speed is the spin axis
 	if (speed > config_.epsilon) {
 		vec3<T> axis;
 		mul(axis, w, tr::one() / speed);
@@ -1586,7 +1586,7 @@ template <typename T> void simulator<T>::try_deactivate(solid<T> * solid_ptr, co
 			// If gravity is non-zero, we only increment the deactivation count if
 			// we are actually supported by something (contact or constraint).
 			bool supported = false;
-			if (gravity_.x == T {} && gravity_.y == T {} && gravity_.z == T {}) {
+			if (is_zero(gravity_)) {
 				supported = true;
 			} else {
 				for (int k = 0; k < solid_ptr->touch_count_; ++k) {
@@ -2014,7 +2014,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 // a pseudo-position (velocity is untouched), so it removes penetration without
 // adding energy.
 template <typename T> bool simulator<T>::correction_quat(const solid<T> * s, quat<T> & dq) const {
-	const T angle = length(s->rot_correction_);
+	const T angle = detail::guard_length(s->rot_correction_); // a guard: the axis divides by it
 	if (angle <= config_.epsilon)
 		return false;
 	vec3<T> axis;
@@ -3671,7 +3671,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		if (p.friction_rows) {
 			if (p.at1 != zero_val || p.at2 != zero_val)
 				apply_friction_rows(p, p.at1, p.at2);
-		} else if (length_squared(p.accum_t) > zero_val) {
+		} else if (!is_zero(p.accum_t)) {
 			apply_pair_impulse(p, p.accum_t, p.inv_ma, p.inv_mb);
 		}
 	}
@@ -3706,7 +3706,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		const T c2 = p.at2;
 		T n1 = c1 - (p.kt11 * v1 + p.kt12 * v2);
 		T n2 = c2 - (p.kt12 * v1 + p.kt22 * v2);
-		const T mag = tr::sqrt(n1 * n1 + n2 * n2);
+		const T mag = length(vec3<T>(n1, n2, T {})); // not sqrt(n1² + n2²): see length()
 		if (mag > p.mu_s * p.accum_n && mag > T {}) {
 			const T max_d = p.mu_d * p.accum_n;
 			if (max_d < mag) {
@@ -3761,7 +3761,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 					sync_friction_rows<T>(p);
 					p.at1 = p.at2 = zero_val;
 				}
-				if (length_squared(p.accum_t) > zero_val) {
+				if (!is_zero(p.accum_t)) {
 					vec3<T> undo;
 					neg(undo, p.accum_t);
 					p.accum_t.reset();
@@ -3801,7 +3801,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			vec3<T> delta;
 			sub(delta, new_accum_t, p.accum_t);
 			p.accum_t.set(new_accum_t);
-			if (length_squared(delta) > zero_val) {
+			if (!is_zero(delta)) {
 				apply_pair_impulse(p, delta, p.inv_ma, p.inv_mb);
 			}
 		}

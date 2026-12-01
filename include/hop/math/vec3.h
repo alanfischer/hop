@@ -2,6 +2,9 @@
 
 #include <hop/scalar_traits.h>
 
+#include <cstdint>
+#include <type_traits>
+
 namespace hop {
 
 template <typename T> struct vec3 {
@@ -194,11 +197,84 @@ template <typename T> inline T length_squared(const vec3<T> & a, const vec3<T> &
 	return dx * dx + dy * dy + dz * dz;
 }
 
-template <typename T> inline T length(const vec3<T> & v) { return scalar_traits<T>::sqrt(length_squared(v)); }
+namespace detail {
+// |x| of a fixed16's raw bits, as unsigned so INT32_MIN has one.
+inline uint32_t fixed16_mag(int32_t x) { return x < 0 ? 0u - static_cast<uint32_t>(x) : static_cast<uint32_t>(x); }
+
+// The components' raw magnitudes OR-ed: the same top bit as their max, without compares.
+inline uint32_t fixed16_mag(const vec3<fixed16> & v) {
+	return fixed16_mag(v.x.raw) | fixed16_mag(v.y.raw) | fixed16_mag(v.z.raw);
+}
+
+// f·2^shift for shift >= 0, on the raw bits (as unsigned: `<<` on a negative is UB).
+inline fixed16 fixed16_shl(fixed16 f, int shift) {
+	return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(f.raw) << shift));
+}
+inline void fixed16_shl(vec3<fixed16> & v, int shift) {
+	v.x = fixed16_shl(v.x, shift);
+	v.y = fixed16_shl(v.y, shift);
+	v.z = fixed16_shl(v.z, shift);
+}
+
+// Index of m's highest set bit (0 for m == 0).
+inline int fixed16_topbit(uint32_t m) {
+#if defined(__GNUC__) || defined(__clang__)
+	return m ? 31 - __builtin_clz(m) : 0;
+#else
+	int top = 0;
+	if (m >> 16) { m >>= 16; top += 16; }
+	if (m >> 8) { m >>= 8; top += 8; }
+	if (m >> 4) { m >>= 4; top += 4; }
+	if (m >> 2) { m >>= 2; top += 2; }
+	if (m >> 1) { top += 1; }
+	return top;
+#endif
+}
+
+// fixed16's length() squares first, so anything under ~4 mm (|v|² below one raw unit)
+// comes out 0. A length is invariant under a uniform scale, so a short vector (every
+// component under 0.5) has its largest component lifted into [32, 64) by a power of
+// two (the squares' sum stays under 2^14) and the result shifted back down. Anything
+// longer, unit vectors included, squares without losing much and takes the plain path.
+inline fixed16 fixed16_length(const vec3<fixed16> & v) {
+	const uint32_t m = fixed16_mag(v);
+	if (m >> (fixed16::bits - 1))
+		return scalar_traits<fixed16>::sqrt(length_squared(v));
+	const int shift = fixed16::bits + 5 - fixed16_topbit(m);
+	vec3<fixed16> s(v);
+	fixed16_shl(s, shift);
+	const int32_t l = scalar_traits<fixed16>::sqrt(length_squared(s)).raw;
+	return fixed16::from_raw((l + (int32_t(1) << (shift - 1))) >> shift);
+}
+} // namespace detail
+
+// In fixed16 this is exact down to a raw unit (see fixed16_length); the plain
+// sqrt(length_squared) it replaces read every vector under ~4 mm as 0.
+template <typename T> inline T length(const vec3<T> & v) {
+	if constexpr (std::is_same_v<T, fixed16>)
+		return detail::fixed16_length(v);
+	else
+		return scalar_traits<T>::sqrt(length_squared(v));
+}
 
 template <typename T> inline T length(const vec3<T> & a, const vec3<T> & b) {
-	return scalar_traits<T>::sqrt(length_squared(a, b));
+	if constexpr (std::is_same_v<T, fixed16>)
+		return detail::fixed16_length(vec3<T>(a.x - b.x, a.y - b.y, a.z - b.z));
+	else
+		return scalar_traits<T>::sqrt(length_squared(a, b));
 }
+
+namespace detail {
+// The length a "can this be normalized?" guard compares, keeping fixed16's old floor:
+// a vector under ~4 mm measures 0 and is refused. A direction from a few raw units is
+// noise, and refusing it sends the caller to its better fallback normal; box piles
+// churn without that. Everything that wants the amount itself uses length().
+template <typename T> inline T guard_length(const vec3<T> & v) { return scalar_traits<T>::sqrt(length_squared(v)); }
+} // namespace detail
+
+// Exactly zero. Not length_squared(v) == 0, which in fixed16 squares away any
+// component under ~0.004.
+template <typename T> inline bool is_zero(const vec3<T> & v) { return v.x == T {} && v.y == T {} && v.z == T {}; }
 
 template <typename T> inline T dot(const vec3<T> & a, const vec3<T> & b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
@@ -236,7 +312,7 @@ template <typename T> inline bool length_overflowed(T l) {
 } // namespace detail
 
 template <typename T> inline void normalize(vec3<T> & v) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(v, v);
 	} else if (l > T {}) {
@@ -248,7 +324,7 @@ template <typename T> inline void normalize(vec3<T> & v) {
 }
 
 template <typename T> inline void normalize(vec3<T> & r, const vec3<T> & v) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(r, v);
 	} else if (l > T {}) {
@@ -262,7 +338,7 @@ template <typename T> inline void normalize(vec3<T> & r, const vec3<T> & v) {
 }
 
 template <typename T> inline bool normalize_carefully(vec3<T> & v, T epsilon) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(v, v);
 		return true;
@@ -278,7 +354,7 @@ template <typename T> inline bool normalize_carefully(vec3<T> & v, T epsilon) {
 }
 
 template <typename T> inline bool normalize_carefully(vec3<T> & r, const vec3<T> & v, T epsilon) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(r, v);
 		return true;
