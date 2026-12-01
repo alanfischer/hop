@@ -3,3 +3,4 @@ build-web/
 build-release/
 build-repro/
 build-examples/
+build-bench-compare/

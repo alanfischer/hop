@@ -43,4 +43,25 @@ template <typename F> inline void go(const char * name, long long iterations, F 
 	print(run(name, iterations, static_cast<F &&>(body)));
 }
 
+// Time `ticks` steps of a freshly built scene, `count` times over, and report the
+// mean per step. `make()` builds the scene (untimed) and returns the callable that
+// steps it. For scenes that settle: timing one long run would mostly time sleeping
+// bodies, so each sample covers the same active window from the start.
+template <typename Make> inline void episodes(const char * name, int count, int ticks, Make && make) {
+	{
+		auto step = make(); // warm-up episode
+		for (int t = 0; t < ticks; ++t) step();
+	}
+	long long elapsed = 0;
+	for (int i = 0; i < count; ++i) {
+		auto step = make();
+		auto t0 = std::chrono::steady_clock::now();
+		for (int t = 0; t < ticks; ++t) step();
+		auto t1 = std::chrono::steady_clock::now();
+		elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+	}
+	const long long steps = static_cast<long long>(count) * ticks;
+	print({ name, double(elapsed) / steps, elapsed, steps });
+}
+
 } // namespace hop::bench

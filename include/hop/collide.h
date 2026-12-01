@@ -2400,9 +2400,10 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 	collision<T> col;
 	col.collider = s2;
 	// A traceable's answer: out[0] into `col` (keeping who is who), and when s2 owns
-	// the traceable, its other surfaces into `extras`.
-	collision<T> out[1 + contact_list<T>::capacity];
-	auto take = [&](int n, bool keep_rest) {
+	// the traceable, its other surfaces into `extras`. Each traceable branch declares
+	// its own `out` array: hoisted here, every pair (traceable or not) would pay to
+	// zero-construct nine collisions on every call.
+	auto take = [&](collision<T> * out, int n, bool keep_rest) {
 		solid<T> * collider = col.collider;
 		solid<T> * collidee = col.collidee;
 		if (n > 0) {
@@ -2496,7 +2497,8 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
 				add(tr_origin, seg.origin, roff);
-				take(sh1->get_traceable()->trace_solid(out, 1, s2, tr_origin, R, iseg, margin, query), false);
+				collision<T> out[1];
+				take(out, sh1->get_traceable()->trace_solid(out, 1, s2, tr_origin, R, iseg, margin, query), false);
 				col.invert();
 				sub(iseg.origin, col.point);
 				add(col.point, seg.origin, iseg.origin);
@@ -2508,7 +2510,8 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				mul(roff, s2->get_orientation(), lp2);
 				add(tr_origin, s2->get_position(), roff);
 				const int room = extras ? contact_list<T>::capacity - extras->count : 0;
-				take(sh2->get_traceable()->trace_solid(out, 1 + room, s1, tr_origin, R, seg, margin, query), room > 0);
+				collision<T> out[1 + contact_list<T>::capacity];
+				take(out, sh2->get_traceable()->trace_solid(out, 1 + room, s1, tr_origin, R, seg, margin, query), room > 0);
 				modify_scope = true;
 			}
 			// Accurate GJK for the rounded×polytope pairs (one decision, not a guard

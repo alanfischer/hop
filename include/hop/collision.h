@@ -104,6 +104,12 @@ template <typename T> struct collision {
 	// as the traceable chose to name it. Only traceables set it; hop never reads it.
 	uintptr_t user_id = 0;
 
+	// User-provided on purpose, so the members above initialise field by field. Left an
+	// aggregate, GCC on x86 clears the whole struct (88 bytes) with `rep stos`, whose
+	// start-up cost outweighs the clear itself: ~15 ns on every collision built, which
+	// made cheap pairs like box-vs-box ~25% slower.
+	collision() {}
+
 	// The report IS the start overlap, rather than something crossed later. Both halves are
 	// needed and neither implies the other: a segment can begin inside a non-convex collidee
 	// and still report a crossing further along (time > 0), and a contact at time 0 can be a
