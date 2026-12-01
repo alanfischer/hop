@@ -286,6 +286,70 @@ template <typename T> static void test_resting_body_sleeps(const char * label, f
 	printf("  resting_body_sleeps[%s gap=%.4f]: OK\n", label, start_gap);
 }
 
+// A settled stack must sleep, top to bottom. The partner-wake test takes this tick's
+// gravity back out of the approach, and it used to get that wrong in two ways that only
+// a stack (a body with a body under it, not the floor) can show: it read the increment
+// of a partner that hadn't integrated yet, which still held last tick's, and it clamped
+// the approach at zero before correcting it. Either way a motionless box woke its
+// neighbour with the full g·dt, the tick order flips every tick, and the pile never
+// slept. Both contact modes, and 20 m/s² so g·dt is over deactivate_speed.
+template <typename T> static void test_box_stack_sleeps(const char * label, contact_mode mode) {
+	using tr = scalar_traits<T>;
+	const char * mode_name = mode == contact_mode::speculative ? "speculative" : "sweep_slide";
+	printf("  box_stack_sleeps[%s %s]: ", label, mode_name);
+
+	simulator<T> sim;
+	sim.set_gravity({ T {}, T {}, -tr::from_int(20) });
+	auto config = sim.get_config();
+	config.default_contact_mode = mode;
+	sim.set_config(config);
+
+	auto floor_solid = std::make_shared<solid<T>>();
+	floor_solid->set_infinite_mass();
+	floor_solid->set_coefficient_of_gravity(T {});
+	floor_solid->set_position({ T {}, T {}, -tr::half() });
+	floor_solid->add_shape(std::make_shared<shape<T>>(
+	    aa_box<T>(-tr::from_int(20), -tr::from_int(20), -tr::half(),
+	              tr::from_int(20), tr::from_int(20), tr::half())));
+	sim.add_solid(floor_solid);
+
+	// 2x2 columns, three high: 0.4 m boxes on a 0.41 m lattice, as bench's pile.
+	std::vector<std::shared_ptr<solid<T>>> boxes;
+	for (int layer = 0; layer < 3; ++layer)
+		for (int i = 0; i < 2; ++i)
+			for (int j = 0; j < 2; ++j) {
+				auto b = std::make_shared<solid<T>>();
+				b->set_mass(tr::one());
+				b->set_inertia({ tr::from_milli(27), tr::from_milli(27), tr::from_milli(27) });
+				b->set_coefficient_of_restitution(T {});
+				b->set_position({ tr::from_milli(410 * i - 205), tr::from_milli(410 * j - 205),
+				                  tr::from_milli(210 + 430 * layer) });
+				b->add_shape(std::make_shared<shape<T>>(aa_box<T>(tr::from_milli(200))));
+				sim.add_solid(b);
+				boxes.push_back(b);
+			}
+
+	int all_asleep_at = -1;
+	for (int i = 0; i < 300; ++i) {
+		sim.update(tr::from_milli(16));
+		bool any_awake = false;
+		for (auto & b : boxes)
+			any_awake = any_awake || b->active();
+		if (!any_awake && all_asleep_at < 0)
+			all_asleep_at = i;
+		assert(!(any_awake && all_asleep_at >= 0) && "a sleeping stack stays asleep");
+	}
+	float worst = 0.0f;
+	for (size_t k = 0; k < boxes.size(); ++k) {
+		const float want = 0.2f + 0.4f * (float)(k / 4);
+		worst = std::max(worst, std::fabs(tr::to_float(boxes[k]->get_position().z) - want));
+	}
+	printf("all asleep at tick %d, worst height error %.4f m\n", all_asleep_at, worst);
+	assert(all_asleep_at >= 0 && all_asleep_at < 150 && "a settled stack sleeps");
+	assert(worst < 0.02f && "and sleeps where it settled, not mid-fall");
+	printf("  box_stack_sleeps[%s %s]: OK\n", label, mode_name);
+}
+
 // Sleeping and waking must agree on what "at rest" means. They used to disagree about
 // spin — the sleep test bounded length(w), the solver's wake test bounded each axis of w
 // against the same number — so w = (0.15, 0.15, 0.15) rad/s, one body turning at 0.26
@@ -2840,6 +2904,8 @@ int main() {
 	test_bouncy_ball_settles<float>("float");
 	test_resting_body_sleeps<float>("float", 0.001f);
 	test_resting_body_sleeps<float>("float", 0.005f);
+	test_box_stack_sleeps<float>("float", contact_mode::speculative);
+	test_box_stack_sleeps<float>("float", contact_mode::sweep_slide);
 	test_at_rest_is_one_shape<float>("float");
 	test_speculative_manager_response<float>("float");
 	test_mixed_modes_push<float>("float");
@@ -2935,6 +3001,8 @@ int main() {
 	test_speculative_manager_floor<fixed16>("fixed16");
 	test_bouncy_ball_settles<fixed16>("fixed16");
 	test_resting_body_sleeps<fixed16>("fixed16", 0.005f);
+	test_box_stack_sleeps<fixed16>("fixed16", contact_mode::speculative);
+	test_box_stack_sleeps<fixed16>("fixed16", contact_mode::sweep_slide);
 	test_at_rest_is_one_shape<fixed16>("fixed16");
 	test_speculative_manager_response<fixed16>("fixed16");
 	test_mixed_modes_push<fixed16>("fixed16");
