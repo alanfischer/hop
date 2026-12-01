@@ -3673,7 +3673,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		if (p.friction_rows) {
 			if (p.at1 != zero_val || p.at2 != zero_val)
 				apply_friction_rows(p, p.at1, p.at2);
-		} else if (length_squared(p.accum_t) > zero_val) {
+		} else if (!is_zero(p.accum_t)) {
 			apply_pair_impulse(p, p.accum_t, p.inv_ma, p.inv_mb);
 		}
 	}
@@ -3708,7 +3708,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		const T c2 = p.at2;
 		T n1 = c1 - (p.kt11 * v1 + p.kt12 * v2);
 		T n2 = c2 - (p.kt12 * v1 + p.kt22 * v2);
-		const T mag = tr::sqrt(n1 * n1 + n2 * n2);
+		const T mag = accurate_length(vec3<T>(n1, n2, T {})); // see the linear path below
 		if (mag > p.mu_s * p.accum_n && mag > T {}) {
 			const T max_d = p.mu_d * p.accum_n;
 			if (max_d < mag) {
@@ -3763,7 +3763,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 					sync_friction_rows<T>(p);
 					p.at1 = p.at2 = zero_val;
 				}
-				if (length_squared(p.accum_t) > zero_val) {
+				if (!is_zero(p.accum_t)) {
 					vec3<T> undo;
 					neg(undo, p.accum_t);
 					p.accum_t.reset();
@@ -3793,7 +3793,9 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			// friction drops to the kinetic cone mu_d·N. The `max_d < mag` guard
 			// scales down only — it skips the degenerate mu_d > mu_s case, which
 			// would otherwise scale the impulse *up* and inject energy.
-			T mag = length(new_accum_t);
+			// accurate_length: a light contact's cone is a few thousandths, where fixed16's
+			// length() reads low or 0 and lets friction run past mu·N.
+			T mag = accurate_length(new_accum_t);
 			T max_s = p.mu_s * p.accum_n;
 			if (mag > max_s && mag > zero_val) {
 				T max_d = p.mu_d * p.accum_n;
@@ -3803,7 +3805,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			vec3<T> delta;
 			sub(delta, new_accum_t, p.accum_t);
 			p.accum_t.set(new_accum_t);
-			if (length_squared(delta) > zero_val) {
+			if (!is_zero(delta)) {
 				apply_pair_impulse(p, delta, p.inv_ma, p.inv_mb);
 			}
 		}

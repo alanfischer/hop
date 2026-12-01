@@ -105,7 +105,7 @@ void trace_sphere(collision<T> & c, const segment<T> & seg, const sphere<T> & sp
 		// a sphere/capsule touching a neighbour re-traced the same t=0 hit until
 		// max_collision_iterations and never moved.
 		const T d = dot(n, seg.direction);
-		const bool blocked = exact ? (length_squared(seg.direction) == T {} || d < T {}) : d <= epsilon;
+		const bool blocked = exact ? (is_zero(seg.direction) || d < T {}) : d <= epsilon;
 		if (blocked) {
 			c.time = T {};
 			c.depth = sph.radius - dist;

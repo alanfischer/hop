@@ -608,6 +608,51 @@ template <typename T> static void test_constraint_anchors(const char * label) {
 	printf("OK\n");
 }
 
+// Coulomb friction for a light body: a 20 g box on a floor (mu 0.5) pushed by 2·mu·m·g
+// slides at mu·g whatever its mass. In fixed16 a friction impulse that small was tested
+// non-zero by squaring it, which rounds to 0 below ~0.004, so a non-rotating box had no
+// friction at all (a ≈ 2·mu·g); and the cone's magnitude came from length(), so a
+// rotating one had too much (a ≈ 0.7·mu·g).
+template <typename T> static void test_light_body_friction(const char * label) {
+	using tr = scalar_traits<T>;
+	for (int rotating = 0; rotating < 2; ++rotating) {
+		simulator<T> sim;
+		const T mu = tr::half(), mass = tr::from_milli(20), h = tr::from_milli(100);
+		auto floor = std::make_shared<solid<T>>();
+		floor->set_infinite_mass();
+		floor->set_coefficient_of_gravity(T {});
+		floor->set_coefficient_of_static_friction(mu);
+		floor->set_coefficient_of_dynamic_friction(mu);
+		floor->add_shape(std::make_shared<shape<T>>(
+		    aa_box<T>({ -tr::from_int(50), -tr::from_int(5), -tr::one() }, { tr::from_int(50), tr::from_int(5), T {} })));
+		sim.add_solid(floor);
+		auto b = std::make_shared<solid<T>>();
+		b->set_mass(mass);
+		b->set_coefficient_of_static_friction(mu);
+		b->set_coefficient_of_dynamic_friction(mu);
+		b->add_shape(std::make_shared<shape<T>>(aa_box<T>({ -h, -h, -h }, { h, h, h })));
+		if (rotating) {
+			const T I = mass * tr::from_milli(80) / tr::from_int(12);
+			b->set_inertia({ I, I, I });
+		}
+		b->set_position({ T {}, T {}, h });
+		sim.add_solid(b);
+		for (int i = 0; i < 50; ++i)
+			sim.update(tr::from_milli(10));
+		const T push = tr::from_int(2) * mu * mass * tr::from_milli(9810);
+		const float v0 = tr::to_float(b->get_velocity().x);
+		for (int i = 0; i < 100; ++i) {
+			b->add_force({ push, T {}, T {} });
+			b->activate();
+			sim.update(tr::from_milli(10));
+		}
+		const float a = tr::to_float(b->get_velocity().x) - v0; // over 1 s
+		printf("  light_body_friction[%s %s]: a=%.3f (expected 4.905) ", label, rotating ? "rotating" : "linear", a);
+		assert(std::fabs(a - 4.905f) < 0.3f);
+		printf("OK\n");
+	}
+}
+
 // A stiff zero-rest-length spring holds a hanging body m·g/k below its anchor. fixed16's
 // length() reads any separation under ~4 mm as 0, which left such a spring pushing nothing
 // until the body had sagged past it: at k = 5000 the 1.96 mm sag came out 4.1 mm.
@@ -1717,6 +1762,7 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_constraint_anchors<T>(label);
 	test_spring_sleep_aware<T>(label);
 	test_spring_holds_near_its_anchor<T>(label);
+	test_light_body_friction<T>(label);
 	test_rope_slack_sleeps<T>(label);
 	test_add_remove_solid<T>(label);
 	test_impact_sphere_on_floor<T>(label);

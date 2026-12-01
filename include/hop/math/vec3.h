@@ -255,6 +255,11 @@ template <typename T> inline T accurate_length(const vec3<T> & v) {
 		return length(v);
 }
 
+// Exactly zero. Not length_squared(v) == 0: in fixed16 that squares away any component
+// under ~0.004, so a small friction impulse tested that way was computed and never
+// applied, and a slow sweep was taken for a point query.
+template <typename T> inline bool is_zero(const vec3<T> & v) { return v.x == T {} && v.y == T {} && v.z == T {}; }
+
 template <typename T> inline T dot(const vec3<T> & a, const vec3<T> & b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
 template <typename T> inline void cross(vec3<T> & r, const vec3<T> & a, const vec3<T> & b) {
