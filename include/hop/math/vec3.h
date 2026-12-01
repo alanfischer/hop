@@ -2,6 +2,9 @@
 
 #include <hop/scalar_traits.h>
 
+#include <cstdint>
+#include <type_traits>
+
 namespace hop {
 
 template <typename T> struct vec3 {
@@ -194,10 +197,62 @@ template <typename T> inline T length_squared(const vec3<T> & a, const vec3<T> &
 	return dx * dx + dy * dy + dz * dz;
 }
 
+namespace detail {
+// |x| of a fixed16's raw bits, as unsigned so INT32_MIN has one.
+inline uint32_t fixed16_mag(int32_t x) { return x < 0 ? 0u - static_cast<uint32_t>(x) : static_cast<uint32_t>(x); }
+
+// Index of m's highest set bit (0 for m == 0).
+inline int fixed16_topbit(uint32_t m) {
+#if defined(__GNUC__) || defined(__clang__)
+	return m ? 31 - __builtin_clz(m) : 0;
+#else
+	int top = 0;
+	if (m >> 16) { m >>= 16; top += 16; }
+	if (m >> 8) { m >>= 8; top += 8; }
+	if (m >> 4) { m >>= 4; top += 4; }
+	if (m >> 2) { m >>= 2; top += 2; }
+	if (m >> 1) { top += 1; }
+	return top;
+#endif
+}
+
+// fixed16's length() squares first, so anything under ~4 mm (|v|² below one raw unit)
+// comes out 0: a broadphase box grown by a resting body's motion wasn't grown at all,
+// and a stop backed off "epsilon along the motion" wasn't backed off. A length is
+// invariant under a uniform scale, so a short vector (every component under 0.5) has
+// its largest component lifted into [32, 64) by a power of two (the squares' sum stays
+// under 2^14) and the result shifted back down. Anything longer, unit vectors
+// included, squares without losing much and takes the plain path, as before.
+inline fixed16 fixed16_length(const vec3<fixed16> & v) {
+	const uint32_t m = fixed16_mag(v.x.raw) | fixed16_mag(v.y.raw) | fixed16_mag(v.z.raw);
+	if (m >> (fixed16::bits - 1))
+		return scalar_traits<fixed16>::sqrt(length_squared(v));
+	const int shift = fixed16::bits + 5 - fixed16_topbit(m);
+	auto up = [shift](fixed16 f) { // shift as unsigned: `<<` on a negative is UB
+		return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(f.raw) << shift));
+	};
+	const vec3<fixed16> s(up(v.x), up(v.y), up(v.z));
+	const int32_t l = scalar_traits<fixed16>::sqrt(length_squared(s)).raw;
+	return fixed16::from_raw((l + (int32_t(1) << (shift - 1))) >> shift);
+}
+} // namespace detail
+
 template <typename T> inline T length(const vec3<T> & v) { return scalar_traits<T>::sqrt(length_squared(v)); }
 
 template <typename T> inline T length(const vec3<T> & a, const vec3<T> & b) {
 	return scalar_traits<T>::sqrt(length_squared(a, b));
+}
+
+// length() for a caller that needs the magnitude of a possibly tiny vector: how far a
+// motion reaches, or the motion's own length to back off along it. In fixed16, length()
+// is 0 below ~4 mm; this isn't (see fixed16_length). length() keeps that floor on
+// purpose: normalize_carefully() refuses a vector it measures as 0, and callers rely on
+// that to fall back to a better normal than one built from a few raw units.
+template <typename T> inline T accurate_length(const vec3<T> & v) {
+	if constexpr (std::is_same_v<T, fixed16>)
+		return detail::fixed16_length(v);
+	else
+		return length(v);
 }
 
 template <typename T> inline T dot(const vec3<T> & a, const vec3<T> & b) { return a.x * b.x + a.y * b.y + a.z * b.z; }

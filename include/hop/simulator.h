@@ -549,7 +549,7 @@ private:
 	}
 
 	void calculate_epsilon_offset(vec3<T> & result, const vec3<T> & direction, const vec3<T> & normal) const {
-		T len = length(direction);
+		T len = accurate_length(direction);
 		if (len > config_.epsilon) {
 			result.x = (-direction.x / len) * config_.epsilon;
 			result.y = (-direction.y / len) * config_.epsilon;
@@ -815,7 +815,7 @@ private:
 			aa_box<T> box(mover->world_bound_);
 			sub(box, mover->position_);
 			add(box, pos);
-			T m = length(delta) + config_.epsilon;
+			T m = accurate_length(delta) + config_.epsilon;
 			box.mins.x -= m;
 			box.mins.y -= m;
 			box.mins.z -= m;
@@ -1281,7 +1281,7 @@ template <typename T> void simulator<T>::update_solid(solid<T> * solid_ptr, T dt
 		// a neighbor only reachable after the redirect would be missed this tick.
 		// length(temp) bounds the whole reachable envelope, making the one gather valid
 		// for every substep that reuses it.
-		T m = length(temp) + config_.epsilon;
+		T m = accurate_length(temp) + config_.epsilon;
 		m += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
 
 		// Use the cached world AABB (world_bound_ = rotate_aabb(local_bound_,
