@@ -2621,7 +2621,9 @@ bool simulator<T>::constraint_force_on(constraint<T> * c,
 	vec3<T> tx;
 	sub(tx, end_world, start_world);
 
-	T dist = length(tx);
+	// accurate_length: in fixed16, length() reads anything under ~4 mm as 0, and a
+	// zero-rest spring then pushes nothing until the anchors are that far apart.
+	T dist = accurate_length(tx);
 	// Spring: any nonzero displacement engages force (the dist > 0 guard
 	// just protects the divide). Rope: only stretched past rest engages.
 	T gate = (c->type_ == constraint<T>::type::spring) ? T {} : c->rest_length_;

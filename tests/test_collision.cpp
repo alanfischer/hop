@@ -608,6 +608,33 @@ template <typename T> static void test_constraint_anchors(const char * label) {
 	printf("OK\n");
 }
 
+// A stiff zero-rest-length spring holds a hanging body m·g/k below its anchor. fixed16's
+// length() reads any separation under ~4 mm as 0, which left such a spring pushing nothing
+// until the body had sagged past it: at k = 5000 the 1.96 mm sag came out 4.1 mm.
+template <typename T> static void test_spring_holds_near_its_anchor(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  spring_holds_near_its_anchor[%s]: ", label);
+	simulator<T> sim;
+	auto s = std::make_shared<solid<T>>();
+	s->set_mass(tr::one());
+	s->set_collide_with_scope(0);
+	s->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::from_milli(100))));
+	sim.add_solid(s);
+	auto c = std::make_shared<constraint<T>>(s, vec3<T> {});
+	c->set_type(constraint<T>::type::spring);
+	c->set_rest_length(T {});
+	c->set_spring_constant(tr::from_int(5000));
+	c->set_damping_constant(tr::from_int(141)); // critical: 2·sqrt(k·m)
+	sim.add_constraint(c);
+	for (int i = 0; i < 400; ++i)
+		sim.update(tr::from_milli(10));
+	const float sag = -tr::to_float(s->get_position().z);
+	const float expected = 9.81f / 5000.0f;
+	printf("sag=%.2f mm (expected %.2f) ", sag * 1000, expected * 1000);
+	assert(std::fabs(sag - expected) < expected * 0.1f);
+	printf("OK\n");
+}
+
 // Test: load-aware sleep. A sprung pair settling toward equilibrium can hit the sleep
 // velocity threshold simultaneously at non-rest — without the constraint::is_loaded check
 // in the deactivation loop, both bodies freeze mid-decay and the system never reaches its
@@ -1689,6 +1716,7 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_spring_constraint<T>(label);
 	test_constraint_anchors<T>(label);
 	test_spring_sleep_aware<T>(label);
+	test_spring_holds_near_its_anchor<T>(label);
 	test_rope_slack_sleeps<T>(label);
 	test_add_remove_solid<T>(label);
 	test_impact_sphere_on_floor<T>(label);
