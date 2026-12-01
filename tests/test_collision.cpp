@@ -608,6 +608,50 @@ template <typename T> static void test_constraint_anchors(const char * label) {
 	printf("OK\n");
 }
 
+// A sphere or capsule swept onto a big convex_solid stops at its face. GJK rebuilds the
+// contact from the polytope's far vertices, which fixed16 loses to cancellation: on a
+// slab 40 wide a sphere 3 mm above it passed straight through (and sank 4 mm into one
+// 10 wide). The face planes now give that distance directly.
+template <typename T> static void test_rounded_onto_big_convex(const char * label) {
+	using tr = scalar_traits<T>;
+	const T h = tr::from_int(20);
+	convex_solid<T> cs;
+	cs.planes.push_back({ { T {}, T {}, tr::one() }, T {} });
+	cs.planes.push_back({ { T {}, T {}, -tr::one() }, tr::one() });
+	cs.planes.push_back({ { tr::one(), T {}, T {} }, h });
+	cs.planes.push_back({ { -tr::one(), T {}, T {} }, h });
+	cs.planes.push_back({ { T {}, tr::one(), T {} }, h });
+	cs.planes.push_back({ { T {}, -tr::one(), T {} }, h });
+	for (int capsule = 0; capsule < 2; ++capsule) {
+		simulator<T> sim;
+		auto slab = std::make_shared<solid<T>>();
+		slab->set_infinite_mass();
+		slab->set_coefficient_of_gravity(T {});
+		slab->add_shape(std::make_shared<shape<T>>(cs));
+		sim.add_solid(slab);
+		const T r = tr::from_milli(400), gap = tr::from_milli(3);
+		auto b = std::make_shared<solid<T>>();
+		b->set_mass(tr::one());
+		if (capsule)
+			b->add_shape(std::make_shared<shape<T>>(hop::capsule<T>({}, { tr::from_milli(300), T {}, T {} }, r)));
+		else
+			b->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(r)));
+		const vec3<T> p0(tr::from_milli(123), tr::from_milli(456), r + gap);
+		b->set_position(p0);
+		sim.add_solid(b);
+		segment<T> seg;
+		seg.set_start_dir(p0, { T {}, T {}, -tr::from_milli(20) });
+		collision<T> c;
+		sim.test_solid(c, b.get(), seg, slab.get());
+		const float travel = tr::to_float(c.time) * 0.02f;
+		printf("  rounded_onto_big_convex[%s %s]: t=%.4f, stops %.2f mm short ", label, capsule ? "capsule" : "sphere",
+		       tr::to_float(c.time), (0.003f - travel) * 1000);
+		assert(c.time < tr::one());
+		assert(travel <= 0.003f && travel > 0.0015f);
+		printf("OK\n");
+	}
+}
+
 // Coulomb friction for a light body: a 20 g box on a floor (mu 0.5) pushed by 2·mu·m·g
 // slides at mu·g whatever its mass. In fixed16 a friction impulse that small was tested
 // non-zero by squaring it, which rounds to 0 below ~0.004, so a non-rotating box had no
@@ -1763,6 +1807,7 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_spring_sleep_aware<T>(label);
 	test_spring_holds_near_its_anchor<T>(label);
 	test_light_body_friction<T>(label);
+	test_rounded_onto_big_convex<T>(label);
 	test_rope_slack_sleeps<T>(label);
 	test_add_remove_solid<T>(label);
 	test_impact_sphere_on_floor<T>(label);
