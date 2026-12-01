@@ -307,6 +307,18 @@ ctest
 
 Requires a C++17 compiler. Header-only — link against the `hop` CMake interface library to get the include path.
 
+### Checking performance
+
+`scripts/bench_compare.sh BASE [HEAD]` builds `bench/main.cpp` against two git refs' headers (HEAD defaults to the working tree), runs them interleaved and prints the median change per benchmark:
+
+```sh
+scripts/bench_compare.sh main                      # this branch vs main
+scripts/bench_compare.sh -f "stress fixed16" -r 7 main
+CXX=clang++ scripts/bench_compare.sh main          # codegen differs; check both compilers
+```
+
+Run it before merging anything that touches a hot path. The full_tick and stress scenes time the first 300 ticks of a fresh scene, while bodies are still falling and piling up; a scene left to settle would mostly time sleeping bodies. `scripts/profile_stress.sh` (macOS) samples `demo_stress` for a function-level breakdown.
+
 ## Structure
 
 ```

@@ -99,19 +99,20 @@ template <typename T> static void bench_narrow_phase(const char * label) {
 // 10 dynamic spheres bouncing inside a 6-wall box room under gravity.
 // ----------------------------------------------------------------------------
 
-template <typename T> static void bench_full_tick(const char * label) {
+template <typename T> static std::shared_ptr<simulator<T>> make_full_tick_scene() {
 	using tr = scalar_traits<T>;
-	printf("[full_tick %s]\n", label);
-
 	auto sim = std::make_shared<simulator<T>>();
 	sim->set_gravity({ T {}, T {}, -tr::from_milli(9810) });
 
 	// Static walls: 6 thin boxes forming a 20×20×20 room centered at origin.
+	// Infinite mass doesn't exempt a solid from gravity: without the zero
+	// coefficient the whole room falls with the spheres inside it.
 	T r = tr::from_int(10);
 	T t = tr::half();  // wall thickness
 	auto add_wall = [&](const vec3<T> & center, const vec3<T> & half_extent) {
 		auto s = std::make_shared<solid<T>>();
 		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T {});
 		s->set_position(center);
 		s->add_shape(std::make_shared<shape<T>>(aa_box<T>{ -half_extent.x, -half_extent.y, -half_extent.z,
 		                                                  half_extent.x, half_extent.y, half_extent.z }));
@@ -135,9 +136,19 @@ template <typename T> static void bench_full_tick(const char * label) {
 		s->add_shape(std::make_shared<shape<T>>(sphere<T>{ vec3<T>{}, tr::half() }));
 		sim->add_solid(s);
 	}
+	return sim;
+}
 
-	// Measure ms/tick over a long run so the number is stable.
-	bench::go("sim->update(10ms)", 5000, [&] { sim->update(tr::from_milli(10)); });
+template <typename T> static void bench_full_tick(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("[full_tick %s]\n", label);
+
+	// The spheres land around tick 140 and are mostly asleep by tick 500, so time
+	// the first 300 ticks (fall, impact, bounce) of a fresh scene, 20 times over.
+	bench::episodes("sim->update(10ms), ticks 1-300", 20, 300, [] {
+		auto sim = make_full_tick_scene<T>();
+		return [sim] { sim->update(tr::from_milli(10)); };
+	});
 }
 
 // ----------------------------------------------------------------------------
@@ -157,6 +168,7 @@ template <typename T> static void setup_stress_scene(simulator<T> & sim, int n) 
 	auto add_wall = [&](const vec3<T> & center, const vec3<T> & half_extent) {
 		auto s = std::make_shared<solid<T>>();
 		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T {}); // or the room falls too
 		s->set_position(center);
 		s->add_shape(std::make_shared<shape<T>>(aa_box<T>{ -half_extent.x, -half_extent.y, -half_extent.z,
 		                                                  half_extent.x, half_extent.y, half_extent.z }));
@@ -198,35 +210,33 @@ template <typename T> static void bench_stress(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("[stress %s]\n", label);
 
-	// Tune iterations so each sweep runs in ~1s even at the largest N.
-	struct config { int n; int iters; };
-	config configs[] = { { 50, 2000 }, { 100, 1000 }, { 200, 500 } };
+	// Time the first 300 ticks of a fresh scene (the drop, the pile-up and most of
+	// the settling); past that most bodies sleep and a tick measures little.
+	struct config { int n; int count; };
+	config configs[] = { { 50, 20 }, { 100, 10 }, { 200, 5 } };
 
 	for (auto c : configs) {
+		char name[64];
 		// Linear broad-phase (simulator's default O(n) fallback per active solid).
-		{
+		std::snprintf(name, sizeof(name), "N=%d linear, ticks 1-300", c.n);
+		bench::episodes(name, c.count, 300, [&] {
 			auto sim = std::make_shared<simulator<T>>();
 			setup_stress_scene(*sim, c.n);
-			char name[64];
-			std::snprintf(name, sizeof(name), "N=%d linear", c.n);
-			bench::go(name, c.iters, [&] { sim->update(tr::from_milli(10)); });
-		}
-		// BVH broad-phase.
-		{
+			return [sim] { sim->update(tr::from_milli(10)); };
+		});
+		// BVH broad-phase. Only the walls (the first 6 solids setup_stress_scene
+		// adds) go in as static; the dynamic spheres stay in the flat list.
+		std::snprintf(name, sizeof(name), "N=%d bvh, ticks 1-300", c.n);
+		bench::episodes(name, c.count, 300, [&] {
+			auto mgr = std::make_shared<bvh_manager<T>>();
 			auto sim = std::make_shared<simulator<T>>();
-			bvh_manager<T> mgr;
-			sim->set_manager(&mgr);
+			sim->set_manager(mgr.get());
 			setup_stress_scene(*sim, c.n);
-			// Register only the walls as static; dynamic spheres stay in the flat
-			// list. The first 6 solids added are the walls — this matches the
-			// order setup_stress_scene uses.
 			const auto & solids = sim->get_solids();
 			for (size_t i = 0; i < solids.size(); ++i)
-				mgr.add_solid(solids[i].get(), i < 6);
-			char name[64];
-			std::snprintf(name, sizeof(name), "N=%d bvh", c.n);
-			bench::go(name, c.iters, [&] { sim->update(tr::from_milli(10)); });
-		}
+				mgr->add_solid(solids[i].get(), i < 6);
+			return [sim, mgr] { sim->update(tr::from_milli(10)); };
+		});
 	}
 }
 
