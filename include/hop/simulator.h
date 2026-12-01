@@ -549,7 +549,7 @@ private:
 	}
 
 	void calculate_epsilon_offset(vec3<T> & result, const vec3<T> & direction, const vec3<T> & normal) const {
-		T len = accurate_length(direction);
+		T len = length(direction);
 		if (len > config_.epsilon) {
 			result.x = (-direction.x / len) * config_.epsilon;
 			result.y = (-direction.y / len) * config_.epsilon;
@@ -815,7 +815,7 @@ private:
 			aa_box<T> box(mover->world_bound_);
 			sub(box, mover->position_);
 			add(box, pos);
-			T m = accurate_length(delta) + config_.epsilon;
+			T m = length(delta) + config_.epsilon;
 			box.mins.x -= m;
 			box.mins.y -= m;
 			box.mins.z -= m;
@@ -1156,7 +1156,7 @@ template <typename T> void simulator<T>::integrate_angular(solid<T> * solid_ptr,
 	// Exponential orientation step (drift-free for constant ω): q ← dq · q, with dq
 	// built from the world-frame axis/angle. set_orientation_from_quat renormalizes,
 	// syncs the queried mat3, and refreshes the oriented world AABB as one unit.
-	T speed = length(w);
+	T speed = detail::guard_length(w); // a guard: w/speed is the spin axis
 	if (speed > config_.epsilon) {
 		vec3<T> axis;
 		mul(axis, w, tr::one() / speed);
@@ -1281,7 +1281,7 @@ template <typename T> void simulator<T>::update_solid(solid<T> * solid_ptr, T dt
 		// a neighbor only reachable after the redirect would be missed this tick.
 		// length(temp) bounds the whole reachable envelope, making the one gather valid
 		// for every substep that reuses it.
-		T m = accurate_length(temp) + config_.epsilon;
+		T m = length(temp) + config_.epsilon;
 		m += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
 
 		// Use the cached world AABB (world_bound_ = rotate_aabb(local_bound_,
@@ -2014,7 +2014,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 // a pseudo-position (velocity is untouched), so it removes penetration without
 // adding energy.
 template <typename T> bool simulator<T>::correction_quat(const solid<T> * s, quat<T> & dq) const {
-	const T angle = length(s->rot_correction_);
+	const T angle = detail::guard_length(s->rot_correction_); // a guard: the axis divides by it
 	if (angle <= config_.epsilon)
 		return false;
 	vec3<T> axis;
@@ -2621,7 +2621,7 @@ bool simulator<T>::constraint_force_on(constraint<T> * c,
 	vec3<T> tx;
 	sub(tx, end_world, start_world);
 
-	T dist = accurate_length(tx); // a zero-rest spring's anchors can be millimetres apart
+	T dist = length(tx);
 	// Spring: any nonzero displacement engages force (the dist > 0 guard
 	// just protects the divide). Rope: only stretched past rest engages.
 	T gate = (c->type_ == constraint<T>::type::spring) ? T {} : c->rest_length_;
@@ -3706,7 +3706,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		const T c2 = p.at2;
 		T n1 = c1 - (p.kt11 * v1 + p.kt12 * v2);
 		T n2 = c2 - (p.kt12 * v1 + p.kt22 * v2);
-		const T mag = accurate_length(vec3<T>(n1, n2, T {})); // a light contact's cone is a few thousandths
+		const T mag = length(vec3<T>(n1, n2, T {})); // not sqrt(n1² + n2²): see length()
 		if (mag > p.mu_s * p.accum_n && mag > T {}) {
 			const T max_d = p.mu_d * p.accum_n;
 			if (max_d < mag) {
@@ -3791,7 +3791,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			// friction drops to the kinetic cone mu_d·N. The `max_d < mag` guard
 			// scales down only — it skips the degenerate mu_d > mu_s case, which
 			// would otherwise scale the impulse *up* and inject energy.
-			T mag = accurate_length(new_accum_t); // a light contact's cone is a few thousandths
+			T mag = length(new_accum_t);
 			T max_s = p.mu_s * p.accum_n;
 			if (mag > max_s && mag > zero_val) {
 				T max_d = p.mu_d * p.accum_n;

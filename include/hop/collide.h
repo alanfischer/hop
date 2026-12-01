@@ -69,7 +69,7 @@ void trace_aa_box(collision<T> & c, const segment<T> & seg, const aa_box<T> & bo
 		// would silently mislead a caller using it as a containment test.
 		c.started_inside = true;
 
-		if (length_squared(seg.direction) > T {} && dot(seg.direction, face_normal) >= T {})
+		if (!is_zero(seg.direction) && dot(seg.direction, face_normal) >= T {})
 			return;
 
 		c.time = T {};

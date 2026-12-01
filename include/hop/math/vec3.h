@@ -248,23 +248,29 @@ inline fixed16 fixed16_length(const vec3<fixed16> & v) {
 }
 } // namespace detail
 
-template <typename T> inline T length(const vec3<T> & v) { return scalar_traits<T>::sqrt(length_squared(v)); }
-
-template <typename T> inline T length(const vec3<T> & a, const vec3<T> & b) {
-	return scalar_traits<T>::sqrt(length_squared(a, b));
-}
-
-// length() for a caller that needs the magnitude of a possibly tiny vector: how far a
-// motion reaches, or the motion's own length to back off along it. In fixed16, length()
-// is 0 below ~4 mm; this isn't (see fixed16_length). length() keeps that floor on
-// purpose: normalize_carefully() refuses a vector it measures as 0, and callers rely on
-// that to fall back to a better normal than one built from a few raw units.
-template <typename T> inline T accurate_length(const vec3<T> & v) {
+// In fixed16 this is exact down to a raw unit (see fixed16_length); the plain
+// sqrt(length_squared) it replaces read every vector under ~4 mm as 0.
+template <typename T> inline T length(const vec3<T> & v) {
 	if constexpr (std::is_same_v<T, fixed16>)
 		return detail::fixed16_length(v);
 	else
-		return length(v);
+		return scalar_traits<T>::sqrt(length_squared(v));
 }
+
+template <typename T> inline T length(const vec3<T> & a, const vec3<T> & b) {
+	if constexpr (std::is_same_v<T, fixed16>)
+		return detail::fixed16_length(vec3<T>(a.x - b.x, a.y - b.y, a.z - b.z));
+	else
+		return scalar_traits<T>::sqrt(length_squared(a, b));
+}
+
+namespace detail {
+// The length a "can this be normalized?" guard compares, keeping fixed16's old floor:
+// a vector under ~4 mm measures 0 and is refused. A direction from a few raw units is
+// noise, and refusing it sends the caller to its better fallback normal; box piles
+// churn without that. Everything that wants the amount itself uses length().
+template <typename T> inline T guard_length(const vec3<T> & v) { return scalar_traits<T>::sqrt(length_squared(v)); }
+} // namespace detail
 
 // Exactly zero. Not length_squared(v) == 0, which in fixed16 squares away any
 // component under ~0.004.
@@ -306,7 +312,7 @@ template <typename T> inline bool length_overflowed(T l) {
 } // namespace detail
 
 template <typename T> inline void normalize(vec3<T> & v) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(v, v);
 	} else if (l > T {}) {
@@ -318,7 +324,7 @@ template <typename T> inline void normalize(vec3<T> & v) {
 }
 
 template <typename T> inline void normalize(vec3<T> & r, const vec3<T> & v) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(r, v);
 	} else if (l > T {}) {
@@ -332,7 +338,7 @@ template <typename T> inline void normalize(vec3<T> & r, const vec3<T> & v) {
 }
 
 template <typename T> inline bool normalize_carefully(vec3<T> & v, T epsilon) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(v, v);
 		return true;
@@ -348,7 +354,7 @@ template <typename T> inline bool normalize_carefully(vec3<T> & v, T epsilon) {
 }
 
 template <typename T> inline bool normalize_carefully(vec3<T> & r, const vec3<T> & v, T epsilon) {
-	T l = length(v);
+	T l = detail::guard_length(v);
 	if (detail::length_overflowed(l)) {
 		detail::normalize_overflowed(r, v);
 		return true;
