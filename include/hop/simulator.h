@@ -260,13 +260,25 @@ public:
 		// pass and shock propagation have work to do; a scene with no speculative
 		// body skips both.
 		bool any_speculative = false;
+		// Each integration path accumulates into ext_dv_ (the angular-CCD loop below
+		// calls update_solid several times), so it starts the tick at zero — and for
+		// every body BEFORE any of them integrates, not one at a time as each comes up.
+		// Pass A's wake test reads a partner's ext_dv_ to take this tick's gravity back
+		// out of the approach. A partner later in the order hasn't integrated yet: its
+		// velocity_ is last tick's solved one, so its share of the increment is zero.
+		// Reset lazily, it still held last tick's g·dt, which cancelled the caller's own,
+		// and the full g·dt read as an impact. The order flips every tick, so in any
+		// stack the upper body came first every other tick and woke the one under it —
+		// a speculative box pile never slept at all.
 		for (size_t ii = 0; ii < num; ++ii) {
 			solid<T> * s = select(ii);
 			if (!s) continue;
-			// Each integration path accumulates into this (the angular-CCD loop below
-			// calls update_solid several times), so it starts the tick at zero.
 			s->ext_dv_.reset();
 			s->ext_dv_unearned_ = tr::one(); // until the sweep proves travel; see update_solid
+		}
+		for (size_t ii = 0; ii < num; ++ii) {
+			solid<T> * s = select(ii);
+			if (!s) continue;
 			if (manager_) manager_->pre_update(s, dt);
 			if (s->uses_speculative_solve()) {
 				any_speculative = true;
@@ -1461,12 +1473,13 @@ template <typename T> void simulator<T>::update_solid(solid<T> * solid_ptr, T dt
 				// Wake the partner if it was sleeping — pass B needs it
 				// participating in the solver to redistribute force properly. On the
 				// approach the pair actually had: this tick's own gravity increment is
-				// not an impact (see the speculative path's copy of this rule).
+				// not an impact, and it comes out before the clamp, not after (see the
+				// speculative path's copy of this rule).
 				vec3<T> wake_dv(solid_ptr->ext_dv_);
 				sub(wake_dv, hit_solid->ext_dv_);
 				if ((hit_solid->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
 				    hit_solid->should_collide(solid_ptr) &&
-				    impact_speed + dot(wake_dv, pair_normal) > config_.deactivate_speed) {
+				    dot(wake_dv, pair_normal) - dot(c.velocity, pair_normal) > config_.deactivate_speed) {
 					hit_solid->activate();
 				}
 			}
@@ -1908,10 +1921,15 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		// deactivate_speed — so a settled body and the floor under it woke each
 		// other forever and neither could ever sleep. (n runs partner→solid, so the
 		// external increment's contribution to the approach is -dot(ext_dv, n).)
+		//
+		// From the raw approach, not impact_speed: that is clamped at zero, and the
+		// clamp must come after the increment is taken out. A body under its partner
+		// separates from it by exactly its own g·dt; clamped first, that reads as 0,
+		// the correction then adds g·dt back, and a still stack wakes itself.
 		vec3<T> wake_dv(solid_ptr->ext_dv_);
 		if (!partner_is_world)
 			sub(wake_dv, partner->ext_dv_);
-		const T wake_speed = impact_speed + dot(wake_dv, n);
+		const T wake_speed = dot(wake_dv, n) - dot(col.velocity, n);
 		if (!partner_is_world &&
 		    (partner->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
 		    partner->should_collide(solid_ptr) && wake_speed > config_.deactivate_speed) {

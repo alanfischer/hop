@@ -312,6 +312,9 @@ template <typename T> static void setup_pile_scene(simulator<T> & sim, int per_s
 	sim.set_gravity({ T {}, T {}, -tr::from_int(20) });
 	auto config = sim.get_config();
 	config.default_contact_mode = contact_mode::speculative;
+	// A settled pile sleeps within its 100-tick settle, and an asleep pile times
+	// nothing. This scenario measures the solver on a resting pile, so keep it awake.
+	config.deactivate_count = 0;
 	sim.set_config(config);
 
 	auto floor_solid = std::make_shared<solid<T>>();
