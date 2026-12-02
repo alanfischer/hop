@@ -307,6 +307,18 @@ ctest
 
 Requires a C++17 compiler. Header-only — link against the `hop` CMake interface library to get the include path.
 
+### Examples
+
+`cmake .. -DHOP_BUILD_EXAMPLES=ON` builds the raylib demos in `examples/` (and the window-less `headless_micro` / `headless_stress` harnesses). Every example takes a scalar flag that picks the arithmetic it simulates in:
+
+```sh
+./demo_bounce --fixed      # = --fixed16
+./demo_ragdoll --headless --fixed32
+./headless_stress 600 --double
+```
+
+The flags are `--float`, `--double`, `--fixed16`, `--fixed32` and `--fixed` (an alias for `--fixed16`). Most examples default to float; `demo_gib_floor` and `demo_pi_blocks` default to double. The parsing lives in `examples/example_common.h`. Not every scene holds up in fixed16, and that is deliberate: the flag exists to find where its range and resolution give out.
+
 ### Checking performance
 
 `scripts/bench_compare.sh BASE [HEAD]` builds `bench/main.cpp` against two git refs' headers (HEAD defaults to the working tree), runs them interleaved and prints the median change per benchmark:

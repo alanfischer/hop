@@ -11,13 +11,14 @@
 // finite inertia, so the same friction that drags them also spins them up,
 // and an off-center stack tumbles (a fun secondary effect).
 //
-// Pass --fixed to use fixed16 arithmetic instead of float.
+// Pass a scalar flag to pick the arithmetic: --float (default), --double,
+// --fixed16, --fixed32, or --fixed (= --fixed16). See example_common.h.
 
 #include <cmath>
-#include <cstring>
 #include <memory>
 #include <vector>
 #include <hop/hop.h>
+#include "example_common.h"
 #include <raylib.h>
 
 // Hop is Z-up, raylib is Y-up — swap Y and Z.
@@ -58,7 +59,7 @@ static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<T> & R,
 				DrawLine3D(c[i], c[i ^ b], wire);
 }
 
-template <typename T> static void run(bool fixed_label) {
+template <typename T> static void run() {
 	using tr = hop::scalar_traits<T>;
 	const T zero = T {};
 
@@ -153,7 +154,7 @@ template <typename T> static void run(bool fixed_label) {
 
 		DrawText("kinematic angular carry (a spinning platform carries its riders)", 14, 12, 20, RAYWHITE);
 		DrawText(TextFormat("scalar: %s   |   platform spins about +Z; riders dragged around by friction (omega x r)",
-		                    fixed_label ? "fixed16" : "float"),
+		                    ex::scalar_name<T>()),
 		         14, 38, 16, LIGHTGRAY);
 		DrawText("riders also have inertia, so the same friction spins them up", 14, 58, 16,
 		         (Color){ 180, 200, 180, 255 });
@@ -163,13 +164,7 @@ template <typename T> static void run(bool fixed_label) {
 }
 
 int main(int argc, char ** argv) {
-	bool fixed = false;
-	for (int i = 1; i < argc; ++i)
-		if (std::strcmp(argv[i], "--fixed") == 0)
-			fixed = true;
-	if (fixed)
-		run<hop::fixed16>(true);
-	else
-		run<float>(false);
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
 	return 0;
 }

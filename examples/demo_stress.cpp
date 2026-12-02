@@ -7,6 +7,9 @@
 // single source of truth for both the interactive demo and profiling; drive it
 // with scripts/profile_stress.sh for a self-time function breakdown.
 //   ./demo_stress --headless 400
+//
+// Pass a scalar flag to pick the arithmetic: --float (default), --double,
+// --fixed16, --fixed32, or --fixed (= --fixed16). See example_common.h.
 
 #include <chrono>
 #include <cmath>
@@ -14,6 +17,7 @@
 #include <cstring>
 #include <hop/bvh_manager.h>
 #include <hop/hop.h>
+#include "example_common.h"
 #include <raylib.h>
 #include <vector>
 
@@ -65,7 +69,7 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	return w;
 }
 
-template <typename T> static void run(bool headless, int steps, bool fixed_label) {
+template <typename T> static void run(bool headless, int steps) {
 	using tr = hop::scalar_traits<T>;
 
 	constexpr int   ROOM_HALF   = 6;
@@ -173,7 +177,7 @@ template <typename T> static void run(bool headless, int steps, bool fixed_label
 	// and report timing, without opening a window or rendering. Same sim.update
 	// call the interactive loop uses below, so the profile reflects the real demo.
 	if (headless) {
-		std::printf("headless: %d spheres, %d steps\n", COUNT, steps);
+		std::printf("headless: %d spheres, %d steps, %s\n", COUNT, steps, ex::scalar_name<T>());
 		auto t0     = std::chrono::high_resolution_clock::now();
 		auto bucket = t0;
 		for (int s = 0; s < steps; ++s) {
@@ -266,7 +270,7 @@ template <typename T> static void run(bool headless, int steps, bool fixed_label
 		DrawText(TextFormat("Objects: %d  (sleep: %d)", COUNT, sleeping), 12, 38, 22, WHITE);
 		Color pc = phys_ms < 8.0f ? GREEN : phys_ms < 16.0f ? YELLOW : RED;
 		DrawText(TextFormat("Physics: %.1f ms", (double)phys_ms),      12, 64, 22, pc);
-		DrawText(TextFormat("Scalar: %s", fixed_label ? "fixed16" : "float"), 12, 92, 22, WHITE);
+		DrawText(TextFormat("Scalar: %s", ex::scalar_name<T>()), 12, 92, 22, WHITE);
 
 		if (paused)
 			DrawText("PAUSED", 560, 330, 48, { 255, 220, 60, 220 });
@@ -280,20 +284,15 @@ template <typename T> static void run(bool headless, int steps, bool fixed_label
 }
 
 int main(int argc, char ** argv) {
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
 	bool headless = false;
-	bool fixed    = false;
 	int  steps    = 400;
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--headless") == 0)
 			headless = true;
-		else if (std::strcmp(argv[i], "--fixed") == 0)
-			fixed = true;
 		else
 			steps = std::atoi(argv[i]);
 	}
-	if (fixed)
-		run<hop::fixed16>(headless, steps, true);
-	else
-		run<float>(headless, steps, false);
+	ex::with_scalar(kind, [&](auto tag) { run<typename decltype(tag)::type>(headless, steps); });
 	return 0;
 }

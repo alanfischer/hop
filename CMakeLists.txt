@@ -50,6 +50,12 @@ if(HOP_BUILD_EXAMPLES)
     add_executable(demo_gib_floor examples/demo_gib_floor.cpp)
     target_link_libraries(demo_gib_floor PRIVATE hop raylib)
     target_include_directories(demo_gib_floor PRIVATE examples)
+
+    # Window-less diagnostics harnesses; no raylib.
+    add_executable(headless_micro examples/headless_micro.cpp)
+    target_link_libraries(headless_micro PRIVATE hop)
+    add_executable(headless_stress examples/headless_stress.cpp)
+    target_link_libraries(headless_stress PRIVATE hop)
 endif()
 
 # ReactPhysics3D port of demo_bounce — side-by-side performance comparison.

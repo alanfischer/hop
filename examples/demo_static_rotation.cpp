@@ -15,11 +15,12 @@
 // it. The oriented narrowphase makes the *contact* correct, not the spin. The gold
 // box below is the opposite case — finite inertia, so its spin is integrated.
 //
-// Pass --fixed to use fixed16 arithmetic instead of float.
+// Pass a scalar flag to pick the arithmetic: --float (default), --double,
+// --fixed16, --fixed32, or --fixed (= --fixed16). See example_common.h.
 
 #include <cmath>
-#include <cstring>
 #include <hop/hop.h>
+#include "example_common.h"
 #include <raylib.h>
 
 // Hop is Z-up, raylib is Y-up — swap Y and Z.
@@ -64,7 +65,7 @@ static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<T> & R,
 				DrawLine3D(c[i], c[i ^ b], wire);
 }
 
-template <typename T> static void run(bool fixed_label) {
+template <typename T> static void run() {
 	using tr = hop::scalar_traits<T>;
 	const T zero = T {};
 
@@ -163,7 +164,7 @@ template <typename T> static void run(bool fixed_label) {
 		EndMode3D();
 
 		DrawText("static orientation in collision + dynamic spin", 14, 12, 20, RAYWHITE);
-		DrawText(TextFormat("scalar: %s   |   gray=axis-aligned (rests z=0.50)", fixed_label ? "fixed16" : "float"),
+		DrawText(TextFormat("scalar: %s   |   gray=axis-aligned (rests z=0.50)", ex::scalar_name<T>()),
 		         14, 38, 16, LIGHTGRAY);
 		DrawText(TextFormat("red 45 deg balances on edge: center z=%.3f (AABB would be 0.500)",
 		                    (double)hop::scalar_traits<T>::to_float(dia->get_position().z)),
@@ -176,13 +177,7 @@ template <typename T> static void run(bool fixed_label) {
 }
 
 int main(int argc, char ** argv) {
-	bool fixed = false;
-	for (int i = 1; i < argc; ++i)
-		if (std::strcmp(argv[i], "--fixed") == 0)
-			fixed = true;
-	if (fixed)
-		run<hop::fixed16>(true);
-	else
-		run<float>(false);
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
 	return 0;
 }
