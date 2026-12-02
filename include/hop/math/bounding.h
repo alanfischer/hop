@@ -17,6 +17,15 @@ template <typename T> inline void rotate_aabb(aa_box<T> & out, const aa_box<T> &
 	h.x = (box.maxs.x - box.mins.x) * tr::half();
 	h.y = (box.maxs.y - box.mins.y) * tr::half();
 	h.z = (box.maxs.z - box.mins.z) * tr::half();
+	if (R == mat3<T>()) {
+		// Identity: the same c ± h the general path produces (1·x + 0·y + 0·z == x),
+		// without the matrix work. Kept as c ± h rather than a copy of `box`, which can
+		// differ from it by an ulp, so bounds stay bit-identical either way.
+		out.mins.x = c.x - h.x; out.maxs.x = c.x + h.x;
+		out.mins.y = c.y - h.y; out.maxs.y = c.y + h.y;
+		out.mins.z = c.z - h.z; out.maxs.z = c.z + h.z;
+		return;
+	}
 	vec3<T> rc;
 	mul(rc, R, c);
 	vec3<T> rh;

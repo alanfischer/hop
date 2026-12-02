@@ -121,6 +121,7 @@ public:
 		inv_mass_ = tr::one();
 		position_.reset();
 		orientation_.reset();
+		oriented_ = false;
 		orientation_q_.reset();
 		velocity_.reset();
 		angular_velocity_.reset();
@@ -232,6 +233,7 @@ public:
 	// Identity by default, in which case it is an exact no-op everywhere.
 	void set_orientation(const mat3<T> & r) {
 		orientation_ = r;
+		oriented_ = !(r == mat3<T>());
 		set_quat_from_mat3(orientation_q_, r); // keep the integrated quat in sync with external writes
 		update_inv_inertia_world();            // world I⁻¹ depends on orientation
 		recompute_world_bound();
@@ -242,10 +244,12 @@ public:
 	void set_orientation_from_quat(const quat<T> & q) {
 		orientation_q_ = q;
 		set_mat3_from_quat(orientation_, q);
+		oriented_ = !(orientation_ == mat3<T>());
 		update_inv_inertia_world();            // world I⁻¹ depends on orientation
 		recompute_world_bound();
 	}
 	const mat3<T> & get_orientation() const { return orientation_; }
+	bool is_oriented() const { return oriented_; }
 	const quat<T> & get_orientation_quat() const { return orientation_q_; }
 	void set_velocity(const vec3<T> & vel) {
 		velocity_.set(vel);
@@ -492,6 +496,7 @@ private:
 	bool active_ = true;
 	int scope_ = -1;
 	vec3<T> position_;
+	bool oriented_ = false;       // orientation_ != identity, cached
 	mat3<T> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
 	quat<T> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
 	vec3<T> velocity_;

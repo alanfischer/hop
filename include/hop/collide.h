@@ -956,14 +956,24 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 	// Each shape's world rotation = solid_orientation · shape_local_rotation; its
 	// world origin = solid_position + solid_orientation · local_position. (For
 	// identity orientations this is exactly translation alone.)
-	mat3<T> Ra, Rb;
-	mul(Ra, s1->get_orientation(), sh1->get_local_rotation());
-	mul(Rb, s2->get_orientation(), sh2->get_local_rotation());
+	mat3<T> Ra, Rb; // identity unless a rotation is in play
 	vec3<T> base_a, base_b, off;
-	mul(off, s1->get_orientation(), lp1);
-	add(base_a, seg.origin, off);
-	mul(off, s2->get_orientation(), lp2);
-	add(base_b, s2->get_position(), off);
+	if (s1->is_oriented() || sh1->is_rotated())
+		mul(Ra, s1->get_orientation(), sh1->get_local_rotation());
+	if (s2->is_oriented() || sh2->is_rotated())
+		mul(Rb, s2->get_orientation(), sh2->get_local_rotation());
+	if (s1->is_oriented()) {
+		mul(off, s1->get_orientation(), lp1);
+		add(base_a, seg.origin, off);
+	} else {
+		add(base_a, seg.origin, lp1);
+	}
+	if (s2->is_oriented()) {
+		mul(off, s2->get_orientation(), lp2);
+		add(base_b, s2->get_position(), off);
+	} else {
+		add(base_b, s2->get_position(), lp2);
+	}
 
 	T combined_radius = gjk_core_radius(sh1) + gjk_core_radius(sh2) + margin;
 	gjk_sweep_result<T> res;
@@ -1456,9 +1466,7 @@ inline void trace_pair_oriented_polytope(collision<T> & col, const segment<T> & 
 template <typename T>
 inline bool pair_is_oriented(const solid<T> * s1, const solid<T> * s2,
                              const shape<T> * sh1, const shape<T> * sh2) {
-	const mat3<T> identity;
-	return s1->get_orientation() != identity || s2->get_orientation() != identity ||
-	       sh1->get_local_rotation() != identity || sh2->get_local_rotation() != identity;
+	return s1->is_oriented() || s2->is_oriented() || sh1->is_rotated() || sh2->is_rotated();
 }
 
 // ============================================================================
@@ -2397,7 +2405,7 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 	const mat3<T> identity_m;
 	// Loop-invariant: whether the solid itself turns. Hoisted so the common all-identity
 	// case costs one compare for the whole solid instead of a matrix multiply per shape.
-	const bool solid_oriented = s->get_orientation() != identity_m;
+	const bool solid_oriented = s->is_oriented();
 
 	for (int i = 0; i < n; ++i) {
 		auto * sh = shapes[i].get();
@@ -2419,7 +2427,7 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 			R.set(sh->get_local_rotation());
 			add(base, s->get_position(), sh->get_local_position());
 		}
-		const bool oriented = R != identity_m;
+		const bool oriented = (solid_oriented || sh->is_rotated()) && R != identity_m;
 
 		// Segment in the shape's own frame. Unrotated this is just the translation, which
 		// is why there is one code path here and not two: R == I makes the rotations below
@@ -2855,12 +2863,14 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				rounded_contact_point(s2, sh2, lp2, col.normal, col.impact);
 			} else if (col.time < one && sh1->get_type() != shape_type::traceable && sh2->get_type() != shape_type::traceable) {
 				mat3<T> R1;
-				mul(R1, s1->get_orientation(), sh1->get_local_rotation());
+				const bool posed = s1->is_oriented() || sh1->is_rotated();
+				if (posed)
+					mul(R1, s1->get_orientation(), sh1->get_local_rotation());
 				const mat3<T> identity;
 				vec3<T> sup;
 				vec3<T> neg_n;
 				neg(neg_n, col.normal);
-				if (R1 == identity) {
+				if (!posed || R1 == identity) {
 					support(sup, *sh1, neg_n);
 					add(col.impact, col.point, sup);
 					add(col.impact, lp1);

@@ -67,10 +67,12 @@ public:
 	// angular dynamics. get_bound()/support() stay intrinsic; callers apply this.
 	void set_local_rotation(const mat3<T> & r) {
 		local_rotation_ = r;
+		rotated_ = !(r == mat3<T>());
 		if (solid_)
 			solid_->update_local_bound();
 	}
 	const mat3<T> & get_local_rotation() const { return local_rotation_; }
+	bool is_rotated() const { return rotated_; }
 
 	// Assigning a new alternative destroys the outgoing one (and anything it owns).
 	void set_box(const aa_box<T> & box) {
@@ -178,6 +180,7 @@ private:
 
 	vec3<T> local_position_;
 	mat3<T> local_rotation_; // identity by default
+	bool rotated_ = false;    // local_rotation_ != identity, cached
 	solid<T> * solid_ = nullptr;
 
 	payload_t payload_;
@@ -218,9 +221,8 @@ template <typename T> inline void support(vec3<T> & result, const shape<T> & sh,
 // specifically want the raw geometry. Identity pose degenerates to the intrinsic call
 // exactly.
 template <typename T> inline void support_in_solid(vec3<T> & result, const shape<T> & sh, const vec3<T> & d) {
-	const mat3<T> identity;
 	const mat3<T> & R = sh.get_local_rotation();
-	if (R != identity) {
+	if (sh.is_rotated()) {
 		mat3<T> rt;
 		transpose(rt, R);
 		vec3<T> local_dir;
