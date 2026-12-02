@@ -931,6 +931,24 @@ private:
 		vec3<T> angular_velocity;
 	};
 	std::vector<solver_body> solver_bodies_;
+	// solve_contacts' phases, in the order it runs them (see its definition).
+	void build_contact_pairs(int nsolids);
+	void prepare_contact_pairs(T dt);
+	void warm_start_contacts();
+	void iterate_contacts();
+	void apply_rolling_resistance();
+	void propagate_shock();
+	void write_back_contacts();
+	void wake_pushed_sleepers(T dt);
+	void finalize_solver_velocities(T dt, int nsolids);
+	// The per-row impulse steps the phases share.
+	void contact_point_vrel(const contact_pair & p, vec3<T> & vrel) const;
+	static void apply_linear(solver_body & sa, solver_body & sb, const vec3<T> & delta, T inv_a, T inv_b);
+	void apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b);
+	void apply_normal_impulse(contact_pair & p, T effective, T inv_a, T inv_b);
+	void apply_friction_rows(contact_pair & p, T d1, T d2);
+	void solve_normal(contact_pair & p, T inv_a, T inv_b, T inv_sum);
+	void solve_friction_rows(contact_pair & p, const vec3<T> & vrel);
 	struct position_body {          // correct_positions' working copy of a body
 		vec3<T> pos;                // pos_correction_
 		vec3<T> rot;                // rot_correction_
@@ -3169,12 +3187,6 @@ void simulator<T>::solve_joints() {
 
 template <typename T>
 void simulator<T>::solve_contacts(T dt, bool has_speculative) {
-	const T zero_val {};
-	const T one = tr::one();
-	// Used by the speculative target to convert a separation distance into an
-	// allowed/required normal velocity (gap or recovery per tick).
-	const T inv_dt = (dt > zero_val) ? one / dt : zero_val;
-
 	contact_pairs_.clear();
 	// The iterative solve revisits a body through many contacts. Snapshot the
 	// mutable velocity state into one dense array and let pairs address it by
@@ -3197,6 +3209,208 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 	// contacts; the indices they address were just assigned above.
 	build_joint_rows(nsolids, dt);
 
+	// The phases, in order. Each is its own function so the compiler can inline the
+	// small impulse helpers into every one of them: as a single ~1000-line function
+	// this blew through GCC's inlining budget, and whether cross() and the impulse
+	// appliers were inlined flipped with unrelated edits.
+	build_contact_pairs(nsolids);
+
+	if (contact_pairs_.empty() && joint_rows_.empty())
+		return;
+
+	prepare_contact_pairs(dt);   // 2. vn0 snapshot, restitution target, friction rows
+	warm_start_contacts();       // 3.
+	iterate_contacts();          // 4. Gauss–Seidel sweeps (contacts + joints)
+	apply_rolling_resistance();  // 4a.
+	if (has_speculative)
+		propagate_shock();         // 4b.
+	write_back_contacts();       // 5.
+	wake_pushed_sleepers(dt);    // 5a.
+	finalize_solver_velocities(dt, nsolids); // 6. cap, then commit to the solids
+}
+
+// Relative velocity of the pair at the contact, used by the vn0 snapshot and both
+// GS sweeps. On the angular path it is the live surface velocity (v + ω×r) at the
+// lever arm — recomputed each visit because ω evolves; for an inv_inertia==0
+// kinematic body ω is fixed, so this *is* the kinematic v_bias carry (subsumed, not
+// duplicated). The non-angular path is the original v_b − v_a + v_bias, bit-identical.
+template <typename T>
+inline void simulator<T>::contact_point_vrel(const contact_pair & p, vec3<T> & vrel) const {
+	const solver_body & sa = solver_bodies_[p.index_a];
+	const solver_body & sb = solver_bodies_[p.index_b];
+	if (p.has_angular) {
+		vec3<T> va = sa.velocity;
+		if (p.a_rotates || p.a_kinematic_carry) {
+			vec3<T> wxa;
+			cross(wxa, sa.angular_velocity, p.r_a);
+			add(va, wxa);
+		}
+		vec3<T> vb = sb.velocity;
+		if (p.b_rotates || p.b_kinematic_carry) {
+			vec3<T> wxb;
+			cross(wxb, sb.angular_velocity, p.r_b);
+			add(vb, wxb);
+		}
+		sub(vrel, vb, va);
+	} else {
+		sub(vrel, sb.velocity, sa.velocity);
+		add(vrel, p.v_bias);
+	}
+}
+
+// Split a constraint impulse `delta` (a-side convention) across the pair's
+// linear velocities by inverse mass — the shared linear half of both impulse
+// appliers below. The inverse masses are passed explicitly (rather than read
+// from the pair) so the shock-propagation phase can substitute effective
+// masses that zero out frozen anchors.
+template <typename T>
+inline void simulator<T>::apply_linear(solver_body & sa, solver_body & sb, const vec3<T> & delta, T inv_a, T inv_b) {
+	const T zero_val {};
+	if (inv_a > zero_val) {
+		vec3<T> da;
+		mul(da, delta, -inv_a);
+		add(sa.velocity, da);
+	}
+	if (inv_b > zero_val) {
+		vec3<T> db;
+		mul(db, delta, inv_b);
+		add(sb.velocity, db);
+	}
+}
+
+// Apply a constraint impulse `delta` split across the pair — the general
+// split-impulse step shared by the friction sweep and shock phase.
+template <typename T>
+inline void simulator<T>::apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b) {
+	solver_body & sa = solver_bodies_[p.index_a];
+	solver_body & sb = solver_bodies_[p.index_b];
+	apply_linear(sa, sb, delta, inv_a, inv_b);
+	// The same impulse torques each finite-inertia body about the contact
+	// point. Δω_a -= Iₐ⁻¹(rₐ × J); Δω_b += I_b⁻¹(r_b × J) (delta is a's-convention
+	// J; b receives +J). No-op for inv_inertia==0 bodies (the gate keeps the
+	// non-spinning fast path untouched).
+	if (p.has_angular) {
+		if (p.a_rotates) {
+			vec3<T> rxj, dw;
+			cross(rxj, p.r_a, delta);
+			apply_inv_inertia_world(p.a, rxj, dw);
+			sub(sa.angular_velocity, dw);
+		}
+		if (p.b_rotates) {
+			vec3<T> rxj, dw;
+			cross(rxj, p.r_b, delta);
+			apply_inv_inertia_world(p.b, rxj, dw);
+			add(sb.angular_velocity, dw);
+		}
+	}
+}
+
+// Specialized apply for a normal-constraint impulse of magnitude `effective`
+// along p.normal — the case that runs solver_iterations × npairs × (1 + shock
+// passes) times. Shares apply_linear on the linear side; the angular term
+// reuses the precomputed p.ang_n_{a,b} (= I⁻¹(r×n)) scaled by `effective`
+// instead of recomputing cross + mat3×vec3 per visit. The a_rotates/b_rotates
+// gate matches apply_pair_impulse's, so the shock phase (which zeroes a frozen
+// anchor's inv mass but not its spin response) sees the same response through both.
+template <typename T>
+inline void simulator<T>::apply_normal_impulse(contact_pair & p, T effective, T inv_a, T inv_b) {
+	solver_body & sa = solver_bodies_[p.index_a];
+	solver_body & sb = solver_bodies_[p.index_b];
+	vec3<T> delta;
+	mul(delta, p.normal, effective);
+	apply_linear(sa, sb, delta, inv_a, inv_b);
+	if (p.has_angular) {
+		if (p.a_rotates) {
+			vec3<T> dw;
+			mul(dw, p.ang_n_a, effective);
+			sub(sa.angular_velocity, dw);
+		}
+		if (p.b_rotates) {
+			vec3<T> dw;
+			mul(dw, p.ang_n_b, effective);
+			add(sb.angular_velocity, dw);
+		}
+	}
+}
+
+// A friction impulse d1·t1 + d2·t2 through a rotating pair's rows.
+template <typename T>
+inline void simulator<T>::apply_friction_rows(contact_pair & p, T d1, T d2) {
+	solver_body & sa = solver_bodies_[p.index_a];
+	solver_body & sb = solver_bodies_[p.index_b];
+	vec3<T> delta, c;
+	mul(delta, p.t1, d1);
+	mul(c, p.t2, d2);
+	add(delta, c);
+	apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
+	if (p.a_rotates) {
+		vec3<T> dw;
+		mul(dw, p.ang_t1_a, d1);
+		mul(c, p.ang_t2_a, d2);
+		add(dw, c);
+		sub(sa.angular_velocity, dw);
+	}
+	if (p.b_rotates) {
+		vec3<T> dw;
+		mul(dw, p.ang_t1_b, d1);
+		mul(c, p.ang_t2_b, d2);
+		add(dw, c);
+		add(sb.angular_velocity, dw);
+	}
+}
+
+// One clamped normal-constraint solve for a pair: drive the relative normal
+// velocity to p.target, keep the accumulated impulse non-negative (no sticky
+// pull), and apply the resulting split impulse. Shared by the Gauss–Seidel
+// normal sweep (cached masses) and the shock-propagation walk (effective masses
+// with frozen anchors zeroed). inv_sum is passed in since the caller already
+// has it / needs to guard against the immovable-pair (inv_sum == 0) case.
+template <typename T>
+inline void simulator<T>::solve_normal(contact_pair & p, T inv_a, T inv_b, T inv_sum) {
+	const T zero_val {};
+	vec3<T> vrel;
+	contact_point_vrel(p, vrel);  // (v + ω×r) at the contact, or v_b−v_a+v_bias on the linear path
+	T vn = dot(vrel, p.normal);
+	T lambda_n = (p.target - vn) / inv_sum;
+	T new_acc = p.accum_n + lambda_n;
+	if (new_acc < zero_val)
+		new_acc = zero_val;
+	T effective = new_acc - p.accum_n;
+	p.accum_n = new_acc;
+	if (effective != zero_val)
+		apply_normal_impulse(p, effective, inv_a, inv_b);
+}
+
+// A rotating pair's friction visit, in its fixed rows (see build_friction_rows): the
+// slip cancelled in one step by K⁻¹, the Coulomb clamp below on the 2D accumulator,
+// and the change applied through the cached angular responses.
+template <typename T>
+inline void simulator<T>::solve_friction_rows(contact_pair & p, const vec3<T> & vrel) {
+	const T v1 = dot(vrel, p.t1);
+	const T v2 = dot(vrel, p.t2);
+	const T c1 = p.at1;
+	const T c2 = p.at2;
+	T n1 = c1 - (p.kt11 * v1 + p.kt12 * v2);
+	T n2 = c2 - (p.kt12 * v1 + p.kt22 * v2);
+	const T mag = length(vec3<T>(n1, n2, T {})); // not sqrt(n1² + n2²): see length()
+	if (mag > p.mu_s * p.accum_n && mag > T {}) {
+		const T max_d = p.mu_d * p.accum_n;
+		if (max_d < mag) {
+			const T f = max_d / mag;
+			n1 = n1 * f;
+			n2 = n2 * f;
+		}
+	}
+	const T d1 = n1 - c1;
+	const T d2 = n2 - c2;
+	p.at1 = n1;
+	p.at2 = n2;
+	if (d1 != T {} || d2 != T {})
+		apply_friction_rows(p, d1, d2);
+}
+
+template <typename T>
+void simulator<T>::build_contact_pairs(int nsolids) {
 	// --- 1. Build the canonical pair list ---
 	// Walk every active solid's cache exactly once. For each refreshed slot,
 	// look up the partner's slot (if any) and build a single canonical pair
@@ -3458,38 +3672,15 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 				other_slot->pair_built_tick = current_tick_;
 		}
 	}
+}
 
-	if (contact_pairs_.empty() && joint_rows_.empty())
-		return;
-
-	// Relative velocity of the pair at the contact, used by the vn0 snapshot and both
-	// GS sweeps. On the angular path it is the live surface velocity (v + ω×r) at the
-	// lever arm — recomputed each visit because ω evolves; for an inv_inertia==0
-	// kinematic body ω is fixed, so this *is* the kinematic v_bias carry (subsumed, not
-	// duplicated). The non-angular path is the original v_b − v_a + v_bias, bit-identical.
-	auto contact_point_vrel = [this](const contact_pair & p, vec3<T> & vrel) {
-		const solver_body & sa = solver_bodies_[p.index_a];
-		const solver_body & sb = solver_bodies_[p.index_b];
-		if (p.has_angular) {
-			vec3<T> va = sa.velocity;
-			if (p.a_rotates || p.a_kinematic_carry) {
-				vec3<T> wxa;
-				cross(wxa, sa.angular_velocity, p.r_a);
-				add(va, wxa);
-			}
-			vec3<T> vb = sb.velocity;
-			if (p.b_rotates || p.b_kinematic_carry) {
-				vec3<T> wxb;
-				cross(wxb, sb.angular_velocity, p.r_b);
-				add(vb, wxb);
-			}
-			sub(vrel, vb, va);
-		} else {
-			sub(vrel, sb.velocity, sa.velocity);
-			add(vrel, p.v_bias);
-		}
-	};
-
+template <typename T>
+void simulator<T>::prepare_contact_pairs(T dt) {
+	const T zero_val {};
+	const T one = tr::one();
+	// Used by the speculative target to convert a separation distance into an
+	// allowed/required normal velocity (gap or recovery per tick).
+	const T inv_dt = (dt > zero_val) ? one / dt : zero_val;
 	// --- 2. Snapshot pre-solver velocities ---
 	// Snapshot vn0 (relative normal velocity before any impulses run this tick)
 	// to guard restitution. The restitution target is only activated for pairs
@@ -3563,109 +3754,11 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			sync_friction_rows<T>(p);
 		}
 	}
+}
 
-	// --- 4. Gauss–Seidel sweeps ---
-	// Each iteration solves the normal constraint (clamped accumulated
-	// impulse ≥ 0 → no sticky pull) and then the friction constraint
-	// (Coulomb cone clamped to the current accumulated normal). Order is
-	// normal-then-friction so friction sees a meaningful normal load even
-	// on the very first iteration.
-	// Split a constraint impulse `delta` (a-side convention) across the pair's
-	// linear velocities by inverse mass — the shared linear half of both impulse
-	// appliers below. The inverse masses are passed explicitly (rather than read
-	// from the pair) so the shock-propagation phase can substitute effective
-	// masses that zero out frozen anchors.
-	auto apply_linear = [zero_val](solver_body & sa, solver_body & sb, const vec3<T> & delta, T inv_a, T inv_b) {
-		if (inv_a > zero_val) {
-			vec3<T> da;
-			mul(da, delta, -inv_a);
-			add(sa.velocity, da);
-		}
-		if (inv_b > zero_val) {
-			vec3<T> db;
-			mul(db, delta, inv_b);
-			add(sb.velocity, db);
-		}
-	};
-
-	// Apply a constraint impulse `delta` split across the pair — the general
-	// split-impulse step shared by the friction sweep and shock phase.
-	auto apply_pair_impulse = [this, &apply_linear](contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b) {
-		solver_body & sa = solver_bodies_[p.index_a];
-		solver_body & sb = solver_bodies_[p.index_b];
-		apply_linear(sa, sb, delta, inv_a, inv_b);
-		// The same impulse torques each finite-inertia body about the contact
-		// point. Δω_a -= Iₐ⁻¹(rₐ × J); Δω_b += I_b⁻¹(r_b × J) (delta is a's-convention
-		// J; b receives +J). No-op for inv_inertia==0 bodies (the gate keeps the
-		// non-spinning fast path untouched).
-		if (p.has_angular) {
-			if (p.a_rotates) {
-				vec3<T> rxj, dw;
-				cross(rxj, p.r_a, delta);
-				apply_inv_inertia_world(p.a, rxj, dw);
-				sub(sa.angular_velocity, dw);
-			}
-			if (p.b_rotates) {
-				vec3<T> rxj, dw;
-				cross(rxj, p.r_b, delta);
-				apply_inv_inertia_world(p.b, rxj, dw);
-				add(sb.angular_velocity, dw);
-			}
-		}
-	};
-
-	// Specialized apply for a normal-constraint impulse of magnitude `effective`
-	// along p.normal — the case that runs solver_iterations × npairs × (1 + shock
-	// passes) times. Shares apply_linear on the linear side; the angular term
-	// reuses the precomputed p.ang_n_{a,b} (= I⁻¹(r×n)) scaled by `effective`
-	// instead of recomputing cross + mat3×vec3 per visit. The a_rotates/b_rotates
-	// gate matches apply_pair_impulse's, so the shock phase (which zeroes a frozen
-	// anchor's inv mass but not its spin response) sees the same response through both.
-	auto apply_normal_impulse = [this, &apply_linear](contact_pair & p, T effective, T inv_a, T inv_b) {
-		solver_body & sa = solver_bodies_[p.index_a];
-		solver_body & sb = solver_bodies_[p.index_b];
-		vec3<T> delta;
-		mul(delta, p.normal, effective);
-		apply_linear(sa, sb, delta, inv_a, inv_b);
-		if (p.has_angular) {
-			if (p.a_rotates) {
-				vec3<T> dw;
-				mul(dw, p.ang_n_a, effective);
-				sub(sa.angular_velocity, dw);
-			}
-			if (p.b_rotates) {
-				vec3<T> dw;
-				mul(dw, p.ang_n_b, effective);
-				add(sb.angular_velocity, dw);
-			}
-		}
-	};
-
-	// A friction impulse d1·t1 + d2·t2 through a rotating pair's rows.
-	auto apply_friction_rows = [this, &apply_linear](contact_pair & p, T d1, T d2) {
-		solver_body & sa = solver_bodies_[p.index_a];
-		solver_body & sb = solver_bodies_[p.index_b];
-		vec3<T> delta, c;
-		mul(delta, p.t1, d1);
-		mul(c, p.t2, d2);
-		add(delta, c);
-		apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
-		if (p.a_rotates) {
-			vec3<T> dw;
-			mul(dw, p.ang_t1_a, d1);
-			mul(c, p.ang_t2_a, d2);
-			add(dw, c);
-			sub(sa.angular_velocity, dw);
-		}
-		if (p.b_rotates) {
-			vec3<T> dw;
-			mul(dw, p.ang_t1_b, d1);
-			mul(c, p.ang_t2_b, d2);
-			add(dw, c);
-			add(sb.angular_velocity, dw);
-		}
-	};
-
+template <typename T>
+void simulator<T>::warm_start_contacts() {
+	const T zero_val {};
 	// --- 3. Warm-start ---
 	// Open the solve with last tick's impulses already applied. accum_n / accum_t then
 	// hold THIS tick's impulse, which is what the clamp (>= 0, no pull), the Coulomb
@@ -3694,54 +3787,18 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			apply_pair_impulse(p, p.accum_t, p.inv_ma, p.inv_mb);
 		}
 	}
+}
 
-	// One clamped normal-constraint solve for a pair: drive the relative normal
-	// velocity to p.target, keep the accumulated impulse non-negative (no sticky
-	// pull), and apply the resulting split impulse. Shared by the Gauss–Seidel
-	// normal sweep (cached masses) and the shock-propagation walk (effective masses
-	// with frozen anchors zeroed). inv_sum is passed in since the caller already
-	// has it / needs to guard against the immovable-pair (inv_sum == 0) case.
-	auto solve_normal = [&apply_normal_impulse, &contact_point_vrel, zero_val](contact_pair & p, T inv_a, T inv_b, T inv_sum) {
-		vec3<T> vrel;
-		contact_point_vrel(p, vrel);  // (v + ω×r) at the contact, or v_b−v_a+v_bias on the linear path
-		T vn = dot(vrel, p.normal);
-		T lambda_n = (p.target - vn) / inv_sum;
-		T new_acc = p.accum_n + lambda_n;
-		if (new_acc < zero_val)
-			new_acc = zero_val;
-		T effective = new_acc - p.accum_n;
-		p.accum_n = new_acc;
-		if (effective != zero_val)
-			apply_normal_impulse(p, effective, inv_a, inv_b);
-	};
-
-	// A rotating pair's friction visit, in its fixed rows (see build_friction_rows): the
-	// slip cancelled in one step by K⁻¹, the Coulomb clamp below on the 2D accumulator,
-	// and the change applied through the cached angular responses.
-	auto solve_friction_rows = [&apply_friction_rows](contact_pair & p, const vec3<T> & vrel) {
-		const T v1 = dot(vrel, p.t1);
-		const T v2 = dot(vrel, p.t2);
-		const T c1 = p.at1;
-		const T c2 = p.at2;
-		T n1 = c1 - (p.kt11 * v1 + p.kt12 * v2);
-		T n2 = c2 - (p.kt12 * v1 + p.kt22 * v2);
-		const T mag = length(vec3<T>(n1, n2, T {})); // not sqrt(n1² + n2²): see length()
-		if (mag > p.mu_s * p.accum_n && mag > T {}) {
-			const T max_d = p.mu_d * p.accum_n;
-			if (max_d < mag) {
-				const T f = max_d / mag;
-				n1 = n1 * f;
-				n2 = n2 * f;
-			}
-		}
-		const T d1 = n1 - c1;
-		const T d2 = n2 - c2;
-		p.at1 = n1;
-		p.at2 = n2;
-		if (d1 != T {} || d2 != T {})
-			apply_friction_rows(p, d1, d2);
-	};
-
+template <typename T>
+void simulator<T>::iterate_contacts() {
+	const T zero_val {};
+	const bool flip = (current_tick_ & 1) != 0;
+	// --- 4. Gauss–Seidel sweeps ---
+	// Each iteration solves the normal constraint (clamped accumulated
+	// impulse ≥ 0 → no sticky pull) and then the friction constraint
+	// (Coulomb cone clamped to the current accumulated normal). Order is
+	// normal-then-friction so friction sees a meaningful normal load even
+	// on the very first iteration.
 	// Restitution note: p.target separates the pair at `cor` times the relative
 	// normal velocity it was *actually* closing at when the solver began (vn0,
 	// measured along this same pair normal). Because |target| = cor·|vn0| ≤ |vn0|
@@ -3825,7 +3882,11 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			}
 		}
 	}
+}
 
+template <typename T>
+void simulator<T>::apply_rolling_resistance() {
+	const T zero_val {};
 	// --- 4a. Rolling resistance ---
 	// For the shapes a manifold cannot help. A sphere touches a floor at one point, so
 	// does a capsule stood on its end and a box balanced on a corner it genuinely is
@@ -3887,7 +3948,12 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			sub(sb.angular_velocity, dw);
 		}
 	}
+}
 
+template <typename T>
+void simulator<T>::propagate_shock() {
+	const T zero_val {};
+	const int npairs = static_cast<int>(contact_pairs_.size());
 	// --- 4b. Shock propagation ---
 	// Plain Gauss–Seidel transmits one layer of support per sweep, so an N-deep
 	// pile needs ~N sweeps before the bottom contacts carry the weight above them.
@@ -3905,7 +3971,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 	// gas has no stacking chain to propagate, so skip it).
 	const bool have_gravity =
 	    gravity_.x != zero_val || gravity_.y != zero_val || gravity_.z != zero_val;
-	if (has_speculative && config_.shock_iterations > 0 && npairs > 0 && have_gravity) {
+	if (config_.shock_iterations > 0 && npairs > 0 && have_gravity) {
 		// A body is a standing anchor from the outset if it can't move (static /
 		// infinite mass) or is asleep (a settled lower layer supporting the rest).
 		auto pre_frozen = [zero_val](const solid<T> * s, T inv_m) {
@@ -3982,7 +4048,11 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			}
 		}
 	}
+}
 
+template <typename T>
+void simulator<T>::write_back_contacts() {
+	const T zero_val {};
 	// --- 5. Writeback ---
 	// Store the converged per-pair impulses back into both sides' cache slots
 	// so next tick's warm-start picks up where we left off.
@@ -4021,7 +4091,11 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 			p.slot_b->accum_t.set(p.accum_t);
 		}
 	}
+}
 
+template <typename T>
+void simulator<T>::wake_pushed_sleepers(T dt) {
+	const T zero_val {};
 	// --- 5a. Wake the sleepers that were pushed past what holds them ---
 	// A sleeper was an anchor all tick, so its velocity says nothing. What can move it is
 	// the impulse its awake partners handed it, plus its own weight, less whatever the
@@ -4100,7 +4174,11 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		if (!at_rest(s, disp, vec3<T>(), dt))
 			s->activate();
 	}
+}
 
+template <typename T>
+void simulator<T>::finalize_solver_velocities(T dt, int nsolids) {
+	const T zero_val {};
 	// --- 6. Cap solver-mutated velocities ---
 	// Cap: the per-body velocity cap in update_solid runs at integration time —
 	// a full tick before it would catch anything solve_contacts produced here.
@@ -4146,6 +4224,7 @@ void simulator<T>::solve_contacts(T dt, bool has_speculative) {
 		solids_[i]->angular_velocity_.set(solver_bodies_[i].angular_velocity);
 	}
 }
+
 
 template <typename T>
 void simulator<T>::integration_step(solid<T> * s,
