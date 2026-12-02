@@ -724,7 +724,7 @@ private:
 		constexpr int max_planes = 5;
 		vec3<T> planes[max_planes];
 		int num_planes = 0;
-		auto add_plane = [&](const vec3<T> & n) -> bool {
+		auto add_plane = [&](const vec3<T> & n, bool stop) -> bool {
 			if (num_planes == max_planes)
 				return false;
 			planes[num_planes++] = n;
@@ -734,7 +734,8 @@ private:
 				mul(cut, n, dn);
 				sub(rem, cut);
 			}
-			stop_into(n);
+			if (stop)
+				stop_into(n);
 			for (int j = 0; j < num_planes - 1; ++j)
 				if (dot(rem, planes[j]) < -config_.epsilon)
 					return false;
@@ -756,7 +757,7 @@ private:
 				if (c.started_inside || c.depth > zero) {
 					if (dot(rem, c.normal) < zero) { // heading deeper in
 						clipped = true;
-						if (!add_plane(c.normal))
+						if (!add_plane(c.normal, true))
 							blocked = true;
 					}
 				} else if (c.time < best.time) {
@@ -796,7 +797,7 @@ private:
 			mul(left, rem, one - best.time);
 			add(pos, best.point, back);
 			rem = left;
-			if (!add_plane(best.normal)) {
+			if (!add_plane(best.normal, false)) {
 				rem.reset();
 				break;
 			}

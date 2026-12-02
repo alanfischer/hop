@@ -4,8 +4,8 @@
 // It opens a raylib window and counts the collisions as they happen; --headless runs the
 // tables instead. Each ratio runs at 60 Hz in both contact modes, then with the
 // micro-collision threshold and speed cap lifted, at a tick rate where the small block never
-// moves more than a fraction of its width per tick. A second table repeats that last run in
-// each scalar type.
+// moves more than a fraction of the gap it bounces in per tick. A second table repeats that
+// last run in each scalar type.
 //
 // The window runs in double by default; --float, --double, --fixed16, --fixed32, or --fixed
 // (= --fixed16) pick another (see example_common.h). The tables already run every scalar
@@ -36,9 +36,21 @@ template <typename T> T num(double d) {
 template <typename T> double dbl(T v) { return hop::scalar_traits<T>::to_float(v); }
 
 const double ratios[] = { 1, 100, 10000, 1000000 };
-const double tuned_hz[] = { 60, 240, 10000, 100000 };
+// The small block peaks at v0 * sqrt(ratio) while the big one closes the gap it bounces in to
+// a centimetre or two, so the rate has to keep the small block's step well under that gap.
+// 100 kHz used to suffice for ratio 1e6 only because a speculative body could sink several
+// centimetres into the wall and be pushed back out; the commit sweep (#121) now stops it at
+// the wall, so the step itself must be small. With the margin below held equal, 10 kHz and
+// 400 kHz count exactly in double, float and fixed32 (200 kHz does not, in any of them).
+const double tuned_hz[] = { 60, 240, 10000, 400000 };
 const double v0 = 5;
 const double small_half = 0.25, big_half = 0.5;
+// The speculative discovery margin, the same in every scalar type: 8 mm, the float/double
+// default. Each type's default is 8 epsilons, and fixed32's and fixed16's epsilon is 2^-12,
+// so left alone they would discover only 2 mm around a predicted path. The commit sweep
+// steps in more often under a smaller margin, so the scalar row would then be comparing
+// margins as much as arithmetic.
+const double margin = 0.008;
 
 int exact_count(double ratio) {
 	double v = 0, V = -1;
@@ -64,6 +76,7 @@ template <typename T> struct blocks {
 		sim.set_gravity({ T {}, T {}, T {} });
 		auto config = sim.get_config();
 		config.default_contact_mode = mode;
+		config.speculative_margin = num<T>(margin);
 		if (tuned) {
 			config.micro_collision_threshold = T {};
 			// The small block peaks at v0 * sqrt(ratio); fixed16 tops out near 32768.

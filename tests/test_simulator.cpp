@@ -2668,6 +2668,56 @@ template <typename T> static void test_full_contact_table_keeps_the_wall(const c
 	printf("OK\n");
 }
 
+// Galperin's billiard (examples/demo_pi_blocks.cpp): a 100 kg block slides into a 1 kg one
+// resting against a wall, all elastic and frictionless, and they collide 31 times. At
+// 240 Hz the small block often bounces off the big one and reaches the wall in the same
+// tick, a wall its discovery never saw because its predicted path pointed the other way.
+// #121's commit sweep stops that move at the wall, and it used to also remove the
+// velocity into the wall: a perfectly inelastic hit, which drained the energy in 14
+// collisions. The sweep only bounds the position; the solver bounces the contact next tick.
+template <typename T> static void test_commit_sweep_keeps_an_elastic_bounce(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  commit_sweep_keeps_an_elastic_bounce[%s]: ", label);
+	simulator<T> sim;
+	sim.set_gravity(vec3<T>());
+	auto config = sim.get_config();
+	config.default_contact_mode = contact_mode::speculative;
+	config.micro_collision_threshold = T {};
+	sim.set_config(config);
+	auto block = [&](int mass_kg, int x_milli, int half_milli) {
+		auto s = std::make_shared<solid<T>>();
+		if (mass_kg > 0)
+			s->set_mass(tr::from_int(mass_kg));
+		else
+			s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T {});
+		s->set_coefficient_of_restitution(tr::one());
+		s->set_coefficient_of_static_friction(T {});
+		s->set_coefficient_of_dynamic_friction(T {});
+		const T h = tr::from_milli(half_milli);
+		s->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-h, -h, -h), vec3<T>(h, h, h))));
+		s->set_position(vec3<T>(tr::from_milli(x_milli), T {}, T {}));
+		sim.add_solid(s);
+		s->set_stay_active(true);
+		return s;
+	};
+	block(0, -1000, 1000); // the wall, face at x = 0
+	auto small = block(1, 1000, 250);
+	auto big = block(100, 3000, 500);
+	big->set_velocity(vec3<T>(-tr::from_int(5), T {}, T {}));
+	int collisions = 0;
+	small->set_collision_callback([&](const collision<T> &) { ++collisions; });
+	const T dt = tr::one() / tr::from_int(240);
+	for (int tick = 0; tick < 240 * 10; ++tick)
+		sim.update(dt);
+	const float vs = tr::to_float(small->get_velocity().x), vb = tr::to_float(big->get_velocity().x);
+	const float energy = (vs * vs + 100 * vb * vb) / (100 * 25.0f);
+	printf("collisions=%d (exact 31) energy=%.3f ", collisions, energy);
+	assert(collisions == 31);
+	assert(energy > 0.99f);
+	printf("OK\n");
+}
+
 // A room of manager-owned planes (floor z = 0, walls x = ±H, y = ±H): external world
 // geometry like a BSP level, not solids. It follows the traceable contract — a body
 // already inside a plane is reported only if it is heading further in, or for a
@@ -2965,6 +3015,9 @@ int main() {
 	}
 	test_full_contact_table_keeps_the_wall<float>("float");
 	test_full_contact_table_keeps_the_wall<fixed32>("fixed32");
+	test_commit_sweep_keeps_an_elastic_bounce<float>("float");
+	test_commit_sweep_keeps_an_elastic_bounce<double>("double");
+	test_commit_sweep_keeps_an_elastic_bounce<fixed32>("fixed32");
 	test_discovery_reaches_margin_edge<float>("float");
 	test_discovery_reaches_margin_edge<fixed32>("fixed32");
 	// ...and against manager-owned walls (a BSP level's case), which on main the crowd
