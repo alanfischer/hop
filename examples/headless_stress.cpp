@@ -11,6 +11,9 @@
 // wall-clock time, asleep/total, final KE, mean height, and how many ticks had
 // a floor breach. Used to sweep the sleep (deactivation) thresholds against
 // settling cost — see the "Contact Solver, Settling & Sleep" README section.
+//
+// A scalar flag may appear anywhere (it is removed before the positional args
+// are read): --float (default), --double, --fixed16, --fixed32, --fixed (= --fixed16).
 
 #include <chrono>
 #include <cmath>
@@ -19,31 +22,34 @@
 #include <hop/bvh_manager.h>
 #include <hop/hop.h>
 #include <vector>
+#include "example_common.h"
 
-using T = float;
-using tr = hop::scalar_traits<T>;
 static float WALL_FRICTION = 0.0f;
 
-template <typename T2>
-static std::shared_ptr<hop::solid<T2>> make_wall(hop::simulator<T2> & sim,
-                                                 hop::bvh_manager<T2> & bvh,
-                                                 hop::aa_box<T2> box,
-                                                 hop::vec3<T2> pos) {
-	auto w = std::make_shared<hop::solid<T2>>();
+template <typename T> static T ff(float f) { return hop::scalar_traits<T>::from_milli((int)(f * 1000.0f)); }
+// Read a scalar back as float for the stats; exact when T is float.
+template <typename T> static float fl(T v) { return (float)ex::dbl(v); }
+
+template <typename T>
+static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
+                                                hop::bvh_manager<T> & bvh,
+                                                hop::aa_box<T> box,
+                                                hop::vec3<T> pos) {
+	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
-	w->set_coefficient_of_gravity(T2{});
-	w->set_coefficient_of_restitution(hop::scalar_traits<T2>::from_milli(500));  // COR 0.5, match demo_stress
-	w->set_coefficient_of_static_friction(WALL_FRICTION);
-	w->set_coefficient_of_dynamic_friction(WALL_FRICTION);
-	w->add_shape(std::make_shared<hop::shape<T2>>(box));
+	w->set_coefficient_of_gravity(T{});
+	w->set_coefficient_of_restitution(hop::scalar_traits<T>::from_milli(500));  // COR 0.5, match demo_stress
+	w->set_coefficient_of_static_friction(ff<T>(WALL_FRICTION));
+	w->set_coefficient_of_dynamic_friction(ff<T>(WALL_FRICTION));
+	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
 	sim.add_solid(w);
 	bvh.add_solid(w.get(), true);
 	return w;
 }
 
-int main(int argc, char ** argv) {
-	setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffer so streamed/redirected output is live
+template <typename T> static int run(int argc, char ** argv) {
+	using tr = hop::scalar_traits<T>;
 	int TICKS = argc > 1 ? atoi(argv[1]) : 600;
 	int ROOM_HALF = argc > 2 ? atoi(argv[2]) : 6;
 	int ROOM_HEIGHT = argc > 3 ? atoi(argv[3]) : 12;
@@ -66,7 +72,7 @@ int main(int argc, char ** argv) {
 	const int COUNT = COLS * COLS * Z_LAYERS;
 
 	auto fi = [](int n) { return tr::from_int(n); };
-	auto ff = [](float f) -> T { return tr::from_milli((int)(f * 1000.0f)); };
+	auto ff = [](float f) -> T { return ::ff<T>(f); };
 
 	hop::simulator<T> sim;
 	hop::bvh_manager<T> bvh;
@@ -118,8 +124,8 @@ int main(int argc, char ** argv) {
 		spheres.push_back(std::move(s));
 	}
 
-	printf("scene: COUNT=%d  COLS=%d  Z_LAYERS=%d  room=%dx%dx%d  iters=%d COR=%.2f\n",
-	       COUNT, COLS, Z_LAYERS, ROOM_HALF*2, ROOM_HALF*2, ROOM_HEIGHT, ITERS, COR);
+	printf("scene: COUNT=%d  COLS=%d  Z_LAYERS=%d  room=%dx%dx%d  iters=%d COR=%.2f  scalar=%s\n",
+	       COUNT, COLS, Z_LAYERS, ROOM_HALF*2, ROOM_HALF*2, ROOM_HEIGHT, ITERS, COR, ex::scalar_name<T>());
 	printf("%7s %7s %7s %12s %8s %8s %8s %8s %6s\n",
 	       "tick", "active", "asleep", "KE", "maxV", "minZ", "maxZ", "E", "inj/dis");
 
@@ -135,15 +141,16 @@ int main(int argc, char ** argv) {
 		double pe = 0;
 		int below = 0, asleep = 0;
 		for (auto & s : spheres) {
-			auto p = s->get_position();
-			auto v = s->get_velocity();
+			auto pT = s->get_position();
+			auto vT = s->get_velocity();
+			struct { float x, y, z; } p { fl(pT.x), fl(pT.y), fl(pT.z) }, v { fl(vT.x), fl(vT.y), fl(vT.z) };
 			float sp2 = v.x*v.x + v.y*v.y + v.z*v.z;
 			ke += 0.5f * sp2;
-			pe += 9.81 * tr::to_float(p.z);
+			pe += 9.81 * p.z;
 			maxv = std::max(maxv, std::sqrt(sp2));
 			maxz = std::max(maxz, p.z);
 			minz = std::min(minz, p.z);
-			sumz += p.z; sumx += tr::to_float(p.x); sumy += tr::to_float(p.y);
+			sumz += p.z; sumx += p.x; sumy += p.y;
 			if (p.z < SPHERE_R - 0.05f) ++below;   // a sphere center this low has breached the floor
 			if (!s->active()) ++asleep;
 		}
@@ -161,7 +168,7 @@ int main(int argc, char ** argv) {
 		}
 		prevKE = ke;
 		finalAsleep = asleep; finalKE = ke; finalMeanZ = sumz/spheres.size();
-		finalBelow = below; finalMinZ = tr::to_float(minz);
+		finalBelow = below; finalMinZ = minz;
 		finalComX = comx; finalComY = comy;
 	}
 	auto t1 = std::chrono::high_resolution_clock::now();
@@ -169,4 +176,10 @@ int main(int argc, char ** argv) {
 	printf("DONE  time=%.2fs  asleep=%d/%d  finalKE=%.2f  meanZ=%.3f  breachTicks=%d  finalBelow=%d  finalMinZ=%.3f  COM=(%+.3f,%+.3f)\n",
 	       secs, finalAsleep, COUNT, finalKE, finalMeanZ, totalBreach, finalBelow, finalMinZ, finalComX, finalComY);
 	return 0;
+}
+
+int main(int argc, char ** argv) {
+	setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffer so streamed/redirected output is live
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	return ex::with_scalar(kind, [&](auto tag) { return run<typename decltype(tag)::type>(argc, argv); });
 }

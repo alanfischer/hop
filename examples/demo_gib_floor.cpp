@@ -45,6 +45,11 @@
 // traceable converts between the host's space and GoldSrc's Z-up, and the host space it
 // was written against is Y-up metres. Running it Y-up is what makes it reproduce the
 // game rather than something adjacent to it.
+//
+// Scalars: double by default; --float, --double, --fixed16, --fixed32, or --fixed
+// (= --fixed16) pick another (see example_common.h). The BSP traceable is a verbatim copy
+// from hop-godot that converts through double, so it only exists for float and double:
+// under a fixed-point type the floor is the aa_box only, and the BSP column reads n/a.
 
 #include <hop/hop.h>
 #include <raylib.h>
@@ -60,9 +65,7 @@
 
 #include "bsp/bsp_blob.h"
 #include "bsp/hop_bsp_traceable.h"
-
-using T = double;
-using V = hop::vec3<T>;
+#include "example_common.h"
 
 // GoldSrc units to metres, as WizardWars scales its maps.
 static const double SCALE = 0.025;
@@ -77,8 +80,6 @@ static const double ANGULAR_DAMP = 3.0;
 
 static const double FLOOR_HALF = 6.0;  // metres, both floors
 
-static V vec(T x, T y, T z) { V v; v.set(x, y, z); return v; }
-
 // Real gib proportions, metres, taken from the shipped GoldSrc gib models.
 struct GibSize { const char *name; double x, y, z; };
 static const GibSize GIB_SIZES[6] = {
@@ -90,6 +91,43 @@ static const GibSize GIB_SIZES[6] = {
 	{ "cinder", 0.050, 0.030, 0.050 },
 };
 
+// Own RNG rather than raylib's, so --selftest runs with no window open.
+static unsigned g_seed = 12345;
+static float frand(float a, float b) {
+	g_seed = g_seed * 1664525u + 1013904223u;
+	return a + (b - a) * (float)((g_seed >> 8) & 0xFFFF) / 65535.0f;
+}
+
+struct Button {
+	Rectangle rect;
+	const char *label;
+	bool hot = false;
+};
+
+static bool button(Button &b) {
+	const Vector2 m = GetMousePosition();
+	b.hot = CheckCollisionPointRec(m, b.rect);
+	DrawRectangleRec(b.rect, b.hot ? (Color){ 70, 70, 78, 255 } : (Color){ 48, 48, 54, 255 });
+	DrawRectangleLinesEx(b.rect, 1, (Color){ 110, 110, 120, 255 });
+	const int tw = MeasureText(b.label, 16);
+	DrawText(b.label, (int)(b.rect.x + (b.rect.width - tw) / 2), (int)(b.rect.y + 9), 16, RAYWHITE);
+	return b.hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+// ---------------------------------------------------------------------------
+
+// Everything that touches the simulation, once per scalar type.
+template <typename T> struct demo {
+using V = hop::vec3<T>;
+
+// The BSP traceable (a verbatim hop-godot copy) casts through double, so it exists only
+// for floating-point scalars.
+static constexpr bool HAS_BSP = std::is_floating_point_v<T>;
+
+static T num(double d) { return ex::num<T>(d); }
+static double dbl(T v) { return ex::dbl(v); }
+static V vec(double x, double y, double z) { return V(num(x), num(y), num(z)); }
+
 struct Gib {
 	std::shared_ptr<hop::solid<T>> solid;
 	V half;            // half-extents of the box the collider spans
@@ -99,27 +137,18 @@ struct Gib {
 	Color color {};
 };
 
-static Vector3 rl(const V &v) { return (Vector3){ (float)v.x, (float)v.y, (float)v.z }; }
+static Vector3 rl(const V &v) { return (Vector3){ (float)dbl(v.x), (float)dbl(v.y), (float)dbl(v.z) }; }
 
 // Principal-axis inertia of a solid box.
 static V box_inertia(const V &half, double m) {
-	const double x = 2 * half.x, y = 2 * half.y, z = 2 * half.z;
-	return vec((T)(m * (y * y + z * z) / 12), (T)(m * (x * x + z * z) / 12),
-	           (T)(m * (x * x + y * y) / 12));
+	const double x = 2 * dbl(half.x), y = 2 * dbl(half.y), z = 2 * dbl(half.z);
+	return vec(m * (y * y + z * z) / 12, m * (x * x + z * z) / 12, m * (x * x + y * y) / 12);
 }
 
 // Capsule about its own axis (x) and across it, treating it as a cylinder plus caps.
 static V capsule_inertia(double half_len, double r, double m) {
 	const double L = 2 * half_len + 2 * r;
-	return vec((T)(0.5 * m * r * r), (T)(m * (3 * r * r + L * L) / 12),
-	           (T)(m * (3 * r * r + L * L) / 12));
-}
-
-// Own RNG rather than raylib's, so --selftest runs with no window open.
-static unsigned g_seed = 12345;
-static float frand(float a, float b) {
-	g_seed = g_seed * 1664525u + 1013904223u;
-	return a + (b - a) * (float)((g_seed >> 8) & 0xFFFF) / 65535.0f;
+	return vec(0.5 * m * r * r, m * (3 * r * r + L * L) / 12, m * (3 * r * r + L * L) / 12);
 }
 
 // raylib names its Matrix fields by ROW (m0,m4,m8,m12 is the first row) while storing
@@ -127,9 +156,9 @@ static float frand(float a, float b) {
 // and is addressed at(row, col).
 static Matrix to_matrix(const hop::mat3<T> &R, const V &p) {
 	Matrix m = MatrixIdentity();
-	m.m0 = (float)R.at(0, 0); m.m4 = (float)R.at(0, 1); m.m8  = (float)R.at(0, 2); m.m12 = (float)p.x;
-	m.m1 = (float)R.at(1, 0); m.m5 = (float)R.at(1, 1); m.m9  = (float)R.at(1, 2); m.m13 = (float)p.y;
-	m.m2 = (float)R.at(2, 0); m.m6 = (float)R.at(2, 1); m.m10 = (float)R.at(2, 2); m.m14 = (float)p.z;
+	m.m0 = (float)dbl(R.at(0, 0)); m.m4 = (float)dbl(R.at(0, 1)); m.m8  = (float)dbl(R.at(0, 2)); m.m12 = (float)dbl(p.x);
+	m.m1 = (float)dbl(R.at(1, 0)); m.m5 = (float)dbl(R.at(1, 1)); m.m9  = (float)dbl(R.at(1, 2)); m.m13 = (float)dbl(p.y);
+	m.m2 = (float)dbl(R.at(2, 0)); m.m6 = (float)dbl(R.at(2, 1)); m.m10 = (float)dbl(R.at(2, 2)); m.m14 = (float)dbl(p.z);
 	return m;
 }
 
@@ -139,7 +168,6 @@ struct World {
 	hop::simulator<T> sim;
 	std::shared_ptr<hop::solid<T>> floor;
 	std::vector<uint8_t> blob;                       // kept alive for the traceable
-	std::unique_ptr<HopBspTraceable<T>> traceable;   // owned by the shape once moved
 	std::vector<Gib> gibs;
 	bool bsp = true;
 
@@ -157,21 +185,27 @@ struct World {
 		floor = std::make_shared<hop::solid<T>>();
 		floor->set_infinite_mass();
 		floor->set_coefficient_of_gravity(T {});
-		floor->set_coefficient_of_static_friction(1);
-		floor->set_coefficient_of_dynamic_friction(1);
+		floor->set_coefficient_of_static_friction(num(1));
+		floor->set_coefficient_of_dynamic_friction(num(1));
 
-		if (bsp) {
-			// A slab whose top face is exactly y = 0, authored in GoldSrc units.
-			const double gs = FLOOR_HALF / SCALE;
-			const double mins[3] = { -gs, -gs, -64 }, maxs[3] = { gs, gs, 0 };
-			blob = bsp_blob::make_box_map(mins, maxs);
-			auto tr = std::make_unique<HopBspTraceable<T>>();
-			tr->build(blob.data(), blob.size(), 0, (T)SCALE, hopbsp::BLOCK_SOLID);
-			floor->add_shape(std::make_shared<hop::shape<T>>(std::move(tr)));
-		} else {
+		bool built = false;
+		if constexpr (HAS_BSP) {
+			if (bsp) {
+				// A slab whose top face is exactly y = 0, authored in GoldSrc units.
+				const double gs = FLOOR_HALF / SCALE;
+				const double mins[3] = { -gs, -gs, -64 }, maxs[3] = { gs, gs, 0 };
+				blob = bsp_blob::make_box_map(mins, maxs);
+				auto tr = std::make_unique<HopBspTraceable<T>>();
+				tr->build(blob.data(), blob.size(), 0, (T)SCALE, hopbsp::BLOCK_SOLID);
+				floor->add_shape(std::make_shared<hop::shape<T>>(std::move(tr)));
+				built = true;
+			}
+		}
+		if (!built) {
+			bsp = false;
 			hop::aa_box<T> box;
-			box.mins.set(-FLOOR_HALF, -1, -FLOOR_HALF);
-			box.maxs.set(FLOOR_HALF, 0, FLOOR_HALF);
+			box.mins = vec(-FLOOR_HALF, -1, -FLOOR_HALF);
+			box.maxs = vec(FLOOR_HALF, 0, FLOOR_HALF);
 			floor->add_shape(std::make_shared<hop::shape<T>>(box));
 		}
 		sim.add_solid(floor);
@@ -193,7 +227,7 @@ struct World {
 				gib.radius = r;
 				gib.half = vec(hl + r, r, r);
 				s->add_shape(std::make_shared<hop::shape<T>>(
-					hop::capsule<T>(vec(-hl, 0, 0), vec(2 * hl, 0, 0), (T)r)));
+					hop::capsule<T>(vec(-hl, 0, 0), vec(2 * hl, 0, 0), num(r))));
 				s->set_inertia(capsule_inertia(hl, r, GIB_MASS));
 			} else {
 				hop::aa_box<T> b;
@@ -202,10 +236,10 @@ struct World {
 				s->add_shape(std::make_shared<hop::shape<T>>(b));
 				s->set_inertia(box_inertia(gib.half, GIB_MASS));
 			}
-			s->set_mass((T)GIB_MASS);
-			s->set_coefficient_of_static_friction(1);
-			s->set_coefficient_of_dynamic_friction(1);
-			s->set_coefficient_of_restitution(0);
+			s->set_mass(num(GIB_MASS));
+			s->set_coefficient_of_static_friction(num(1));
+			s->set_coefficient_of_dynamic_friction(num(1));
+			s->set_coefficient_of_restitution(T {});
 			s->set_position(vec(frand(-0.7f, 0.7f), 1.4 + 0.12 * i, frand(-0.7f, 0.7f)));
 			s->set_velocity(vec(frand(-1.2f, 1.2f), 0, frand(-1.2f, 1.2f)));
 
@@ -213,9 +247,9 @@ struct World {
 			// thrown stick turns end over end.
 			hop::quat<T> q;
 			V axis = vec(frand(-1, 1), frand(-1, 1), frand(-1, 1));
-			if (hop::length(axis) < 1e-3) axis = vec(0, 1, 0);
-			hop::mul(axis, (T)(1.0 / hop::length(axis)));
-			hop::set_quat_from_axis_angle(q, axis, (T)frand(0, 6.28f));
+			if (dbl(hop::length(axis)) < 1e-3) axis = vec(0, 1, 0);
+			hop::mul(axis, num(1.0 / dbl(hop::length(axis))));
+			hop::set_quat_from_axis_angle(q, axis, num(frand(0, 6.28f)));
 			s->set_orientation_from_quat(q);
 			s->set_angular_velocity(vec(frand(-4, 4), frand(6, 14), frand(-4, 4)));
 
@@ -235,17 +269,17 @@ struct World {
 			if (hop::length(g.solid->get_angular_velocity()) < sim.get_config().deactivate_speed)
 				continue;
 			V w = g.solid->get_angular_velocity();
-			hop::mul(w, (T)std::fmax(0.0, 1.0 - ANGULAR_DAMP * DT));
+			hop::mul(w, num(std::fmax(0.0, 1.0 - ANGULAR_DAMP * DT)));
 			g.solid->set_angular_velocity(w);
 		}
 
-		sim.update((T)DT);
+		sim.update(num(DT));
 
 		for (size_t i = 0; i < gibs.size();) {
 			gibs[i].age += DT;
 			// Gone below the floor's edge counts as gone, so a gib that rolls off does
 			// not stay in the list falling forever.
-			if (gibs[i].age >= GIB_LIFETIME || gibs[i].solid->get_position().y < -3.0) {
+			if (gibs[i].age >= GIB_LIFETIME || dbl(gibs[i].solid->get_position().y) < -3.0) {
 				sim.remove_solid(gibs[i].solid);
 				gibs.erase(gibs.begin() + (long)i);
 			} else {
@@ -257,22 +291,6 @@ struct World {
 
 // ---------------------------------------------------------------------------
 
-struct Button {
-	Rectangle rect;
-	const char *label;
-	bool hot = false;
-};
-
-static bool button(Button &b) {
-	const Vector2 m = GetMousePosition();
-	b.hot = CheckCollisionPointRec(m, b.rect);
-	DrawRectangleRec(b.rect, b.hot ? (Color){ 70, 70, 78, 255 } : (Color){ 48, 48, 54, 255 });
-	DrawRectangleLinesEx(b.rect, 1, (Color){ 110, 110, 120, 255 });
-	const int tw = MeasureText(b.label, 16);
-	DrawText(b.label, (int)(b.rect.x + (b.rect.width - tw) / 2), (int)(b.rect.y + 9), 16, RAYWHITE);
-	return b.hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-}
-
 // Headless proof that this demo reproduces the bug, for when you want the number
 // rather than the picture. Drops one identical box from four attitudes on each floor
 // and prints where it comes to rest.
@@ -281,13 +299,13 @@ static int selftest() {
 	// witness point has to get right. The two 90-degree cases are FACE rests — a
 	// quarter turn just puts a different face down — so staying put is correct there,
 	// and the interesting rows are the last two.
-	struct Case { const char *name; V axis; double angle; };
+	struct Case { const char *name; double ax, ay, az; double angle; };
 	const Case cases[] = {
-		{ "flat face", vec(1, 0, 0), 0.0 },
-		{ "end face   (Z 90)", vec(0, 0, 1), M_PI / 2 },
-		{ "side face  (X 90)", vec(1, 0, 0), M_PI / 2 },
-		{ "long edge  (X 45)", vec(1, 0, 0), M_PI / 4 },
-		{ "corner (111 by 45)", vec(1, 1, 1), M_PI / 4 },
+		{ "flat face", 1, 0, 0, 0.0 },
+		{ "end face   (Z 90)", 0, 0, 1, M_PI / 2 },
+		{ "side face  (X 90)", 1, 0, 0, M_PI / 2 },
+		{ "long edge  (X 45)", 1, 0, 0, M_PI / 4 },
+		{ "corner (111 by 45)", 1, 1, 1, M_PI / 4 },
 	};
 	const int NCASES = (int)(sizeof cases / sizeof cases[0]);
 	// The last two are balanced on an edge and on a corner. Nothing rests like that:
@@ -296,16 +314,18 @@ static int selftest() {
 	const int FIRST_UNSTABLE = 3;
 	const V half = vec(0.060, 0.012, 0.035);  // the bone, half-extents
 
+	printf("Scalar: %s%s\n\n", ex::scalar_name<T>(),
+	       HAS_BSP ? "" : " (no BSP traceable in fixed point: BSP column is n/a)");
 	printf("A box resting on each floor, from five attitudes.\n");
 	printf("A real floor gives each face rest its own height; half-Y is %.4f, half-X %.4f.\n\n",
-	       (double)half.y, (double)half.x);
+	       dbl(half.y), dbl(half.x));
 	printf("%-20s %-22s %-22s\n", "dropped", "BSP hull", "aa_box");
 	printf("%-20s %-22s %-22s\n", "", "rest y   tilt  slept", "rest y   tilt  slept");
 
 	double rest[8][2] = {};
 	double tilt[8][2] = {};
 	bool slept[8][2] = {};
-	for (int floor_kind = 0; floor_kind < 2; ++floor_kind) {
+	for (int floor_kind = HAS_BSP ? 0 : 1; floor_kind < 2; ++floor_kind) {
 		for (int c = 0; c < NCASES; ++c) {
 			World w;
 			w.build(/*use_bsp=*/floor_kind == 0);
@@ -314,32 +334,37 @@ static int selftest() {
 			b.mins.set(-half.x, -half.y, -half.z);
 			b.maxs.set(half.x, half.y, half.z);
 			s->add_shape(std::make_shared<hop::shape<T>>(b));
-			s->set_mass((T)GIB_MASS);
+			s->set_mass(num(GIB_MASS));
 			s->set_inertia(box_inertia(half, GIB_MASS));
-			s->set_coefficient_of_static_friction(1);
-			s->set_coefficient_of_dynamic_friction(1);
-			s->set_coefficient_of_restitution(0);
+			s->set_coefficient_of_static_friction(num(1));
+			s->set_coefficient_of_dynamic_friction(num(1));
+			s->set_coefficient_of_restitution(T {});
 			s->set_position(vec(0, 0.35, 0));
 			hop::quat<T> q;
-			V ax = cases[c].axis;
-			hop::mul(ax, (T)(1.0 / hop::length(ax)));
-			hop::set_quat_from_axis_angle(q, ax, (T)cases[c].angle);
+			const Case & cs = cases[c];
+			const double inv = 1.0 / std::sqrt(cs.ax * cs.ax + cs.ay * cs.ay + cs.az * cs.az);
+			const V ax = vec(cs.ax * inv, cs.ay * inv, cs.az * inv);
+			hop::set_quat_from_axis_angle(q, ax, num(cs.angle));
 			s->set_orientation_from_quat(q);
 			w.sim.add_solid(s);
-			for (int i = 0; i < 600; ++i) w.sim.update((T)DT);
-			rest[c][floor_kind] = (double)s->get_position().y;
+			for (int i = 0; i < 600; ++i) w.sim.update(num(DT));
+			rest[c][floor_kind] = dbl(s->get_position().y);
 			slept[c][floor_kind] = !s->active();
 			// How far the body's own Y axis ended up from world up: 0 deg means it is
 			// lying flat, 90 means it is standing on a side.
 			const hop::mat3<T> &R = s->get_orientation();
-			const double uy = (double)R.at(1, 1);
+			const double uy = dbl(R.at(1, 1));
 			tilt[c][floor_kind] = std::acos(std::fmax(-1.0, std::fmin(1.0, std::fabs(uy)))) * 180.0 / M_PI;
 		}
 	}
-	for (int c = 0; c < NCASES; ++c)
-		printf("%-20s %-8.4f %-5.0f %-7s %-8.4f %-5.0f %-7s\n", cases[c].name,
-		       rest[c][0], tilt[c][0], slept[c][0] ? "yes" : "no",
-		       rest[c][1], tilt[c][1], slept[c][1] ? "yes" : "no");
+	for (int c = 0; c < NCASES; ++c) {
+		if (HAS_BSP)
+			printf("%-20s %-8.4f %-5.0f %-7s ", cases[c].name, rest[c][0], tilt[c][0],
+			       slept[c][0] ? "yes" : "no");
+		else
+			printf("%-20s %-22s ", cases[c].name, "n/a");
+		printf("%-8.4f %-5.0f %-7s\n", rest[c][1], tilt[c][1], slept[c][1] ? "yes" : "no");
+	}
 
 	// Two independent questions, so two numbers.
 	//
@@ -357,6 +382,12 @@ static int selftest() {
 	for (int c = FIRST_UNSTABLE; c < NCASES; ++c) {
 		worst_tilt_bsp = std::fmax(worst_tilt_bsp, tilt[c][0]);
 		worst_tilt_box = std::fmax(worst_tilt_box, tilt[c][1]);
+	}
+	if (!HAS_BSP) {
+		printf("\nheight spread, face rests:       box %.4f\n", spread_box);
+		printf("worst tilt left, edge + corner:  box %.0f deg\n", worst_tilt_box);
+		printf("\nThe BSP comparison this demo is about needs a floating-point scalar.\n");
+		return 0;
 	}
 	printf("\nheight spread, face rests:       BSP %.4f   box %.4f\n", spread_bsp, spread_box);
 	printf("worst tilt left, edge + corner:  BSP %.0f deg   box %.0f deg\n",
@@ -382,10 +413,7 @@ static int selftest() {
 	return 0;
 }
 
-int main(int argc, char **argv) {
-	for (int i = 1; i < argc; ++i)
-		if (strcmp(argv[i], "--selftest") == 0) return selftest();
-
+static int run_view() {
 	const int W = 1280, H = 720;
 	InitWindow(W, H, "hop — gibs on a BSP floor vs a box floor");
 	SetTargetFPS(60);
@@ -437,10 +465,10 @@ int main(int argc, char **argv) {
 
 			if (g.capsule) {
 				// Endpoints of the spine, turned with the body.
-				V ax = vec(R.at(0, 0), R.at(1, 0), R.at(2, 0));  // body +x in world
-				const double hl = g.half.x - g.radius;
+				V ax(R.at(0, 0), R.at(1, 0), R.at(2, 0));  // body +x in world
+				const double hl = dbl(g.half.x) - g.radius;
 				V a = p, bb = p;
-				V d = ax; hop::mul(d, (T)hl);
+				V d = ax; hop::mul(d, num(hl));
 				hop::sub(a, d);
 				hop::add(bb, d);
 				DrawCapsule(rl(a), rl(bb), (float)g.radius, 12, 6, c);
@@ -450,9 +478,9 @@ int main(int argc, char **argv) {
 				const Matrix m = to_matrix(R, p);
 				rlMultMatrixf(MatrixToFloat(m));
 				DrawCubeV((Vector3){ 0, 0, 0 },
-				          (Vector3){ (float)(2 * g.half.x), (float)(2 * g.half.y), (float)(2 * g.half.z) }, c);
+				          (Vector3){ (float)(2 * dbl(g.half.x)), (float)(2 * dbl(g.half.y)), (float)(2 * dbl(g.half.z)) }, c);
 				DrawCubeWiresV((Vector3){ 0, 0, 0 },
-				               (Vector3){ (float)(2 * g.half.x), (float)(2 * g.half.y), (float)(2 * g.half.z) },
+				               (Vector3){ (float)(2 * dbl(g.half.x)), (float)(2 * dbl(g.half.y)), (float)(2 * dbl(g.half.z)) },
 				               Fade(BLACK, 0.35f));
 				rlPopMatrix();
 			}
@@ -464,8 +492,8 @@ int main(int argc, char **argv) {
 				// inside it. On a capsule it is the circumscribing box, the closest a
 				// plane expansion can come to a rounded shape.
 				const hop::aa_box<T> &lb = g.solid->get_local_bound();
-				const Vector3 size = { (float)(lb.maxs.x - lb.mins.x), (float)(lb.maxs.y - lb.mins.y),
-				                       (float)(lb.maxs.z - lb.mins.z) };
+				const Vector3 size = { (float)dbl(lb.maxs.x - lb.mins.x), (float)dbl(lb.maxs.y - lb.mins.y),
+				                       (float)dbl(lb.maxs.z - lb.mins.z) };
 				rlPushMatrix();
 				rlMultMatrixf(MatrixToFloat(to_matrix(R, p)));
 				DrawCubeWiresV((Vector3){ 0, 0, 0 }, size, (Color){ 200, 200, 205, 190 });
@@ -484,7 +512,7 @@ int main(int argc, char **argv) {
 
 		// --- HUD ---
 		DrawRectangle(0, 0, 420, 232, Fade(BLACK, 0.55f));
-		DrawText("gibs on a BSP floor vs a box floor", 16, 16, 20, RAYWHITE);
+		DrawText(TextFormat("gibs on a BSP floor vs a box floor  [%s]", ex::scalar_name<T>()), 16, 16, 20, RAYWHITE);
 
 		if (button(b_floor)) world.build(!world.bsp);
 		if (button(b_boxes)) world.spawn(false);
@@ -527,16 +555,16 @@ int main(int argc, char **argv) {
 			// half-Y; on end it is half-X. It used to be half-Y whatever the attitude.
 			const hop::aa_box<T> &lb = g.solid->get_local_bound();
 			const hop::mat3<T> &Rg = g.solid->get_orientation();
-			const double lh[3] = { 0.5 * (double)(lb.maxs.x - lb.mins.x),
-			                       0.5 * (double)(lb.maxs.y - lb.mins.y),
-			                       0.5 * (double)(lb.maxs.z - lb.mins.z) };
+			const double lh[3] = { 0.5 * dbl(lb.maxs.x - lb.mins.x),
+			                       0.5 * dbl(lb.maxs.y - lb.mins.y),
+			                       0.5 * dbl(lb.maxs.z - lb.mins.z) };
 			double expect = 0;
 			for (int j = 0; j < 3; ++j) {
-				const double d = (double)Rg.at(1, j);  // world up . body axis j
+				const double d = dbl(Rg.at(1, j));  // world up . body axis j
 				expect += (d < 0 ? -d : d) * lh[j];
 			}
 			snprintf(line, sizeof line, "%-6s rest y %6.4f   reach %6.4f",
-			         GIB_SIZES[shown].name, (double)g.solid->get_position().y, expect);
+			         GIB_SIZES[shown].name, dbl(g.solid->get_position().y), expect);
 			DrawText(line, 16, H - 130 + shown * 18, 15, (Color){ 170, 200, 170, 255 });
 			++shown;
 		}
@@ -549,4 +577,16 @@ int main(int argc, char **argv) {
 
 	CloseWindow();
 	return 0;
+}
+}; // struct demo
+
+int main(int argc, char **argv) {
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv, ex::scalar_kind::double_);
+	bool selftest = false;
+	for (int i = 1; i < argc; ++i)
+		if (strcmp(argv[i], "--selftest") == 0) selftest = true;
+	return ex::with_scalar(kind, [&](auto tag) {
+		using D = demo<typename decltype(tag)::type>;
+		return selftest ? D::selftest() : D::run_view();
+	});
 }

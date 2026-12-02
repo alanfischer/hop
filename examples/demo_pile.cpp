@@ -2,11 +2,15 @@
 // Exercises the post-integration contact solver (pass B) — without it, the
 // stack jitters and doesn't transmit load through to the floor in one tick.
 // Space : pause   R : reset   I/K : solver iterations -/+   G : toggle gravity
+//
+// Pass a scalar flag to pick the arithmetic: --float (default), --double,
+// --fixed16, --fixed32, or --fixed (= --fixed16). See example_common.h.
 
 #include <chrono>
 #include <cmath>
 #include <hop/bvh_manager.h>
 #include <hop/hop.h>
+#include "example_common.h"
 #include <raylib.h>
 #include <vector>
 
@@ -196,6 +200,7 @@ template <typename T> static void run() {
 		DrawText(TextFormat("Physics:    %.1f ms", (double)phys_ms),      12, 64, 22, pc);
 		DrawText(TextFormat("Iterations: %d", sim.get_config().solver_iterations), 12, 90, 22, WHITE);
 		DrawText(TextFormat("Gravity:    %s", gravity_on ? "ON" : "OFF"),  12, 116, 22, WHITE);
+		DrawText(TextFormat("Scalar:     %s", ex::scalar_name<T>()),      12, 142, 22, WHITE);
 
 		if (paused)
 			DrawText("PAUSED", 560, 330, 48, { 255, 220, 60, 220 });
@@ -208,7 +213,8 @@ template <typename T> static void run() {
 	CloseWindow();
 }
 
-int main() {
-	run<float>();
+int main(int argc, char ** argv) {
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
 	return 0;
 }

@@ -1,16 +1,21 @@
 // demo_settling.cpp — Visual proof of settling and deactivation.
 // A dense grid of 150 spheres falls into a box.
 // Active spheres are colored; sleeping spheres turn gray.
+//
+// Pass a scalar flag to pick the arithmetic: --float (default), --double,
+// --fixed16, --fixed32, or --fixed (= --fixed16). See example_common.h.
 
 #include <hop/hop.h>
+#include "example_common.h"
 #include <raylib.h>
 #include <vector>
 #include <iostream>
 
 using namespace std;
 
-int main() {
-    using T = float;
+template <typename T> static void run() {
+    using ex::num;
+    using ex::vec;
     const int screenWidth = 1280;
     const int screenHeight = 720;
 
@@ -18,7 +23,7 @@ int main() {
     SetTargetFPS(60);
 
     hop::simulator<T> sim;
-    sim.set_gravity({ 0, 0, -10.0f });
+    sim.set_gravity(vec<T>(0, 0, -10));
     
     // Increased iterations for the dense pile
     auto config = sim.get_config();
@@ -29,16 +34,16 @@ int main() {
     auto create_wall = [&](hop::vec3<T> mins, hop::vec3<T> maxs) {
         auto wall = std::make_shared<hop::solid<T>>();
         wall->set_infinite_mass();
-        wall->set_coefficient_of_gravity(0.0f);
+        wall->set_coefficient_of_gravity(T{});
         wall->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(mins, maxs)));
         sim.add_solid(wall);
     };
 
-    create_wall({ -5, -5, -1 }, { 5, 5, 0 });    // Floor
-    create_wall({ -5, -5, 0 }, { -4.5, 5, 10 }); // Wall X-
-    create_wall({ 4.5, -5, 0 }, { 5, 5, 10 });  // Wall X+
-    create_wall({ -5, -5, 0 }, { 5, -4.5, 10 }); // Wall Y-
-    create_wall({ -5, 4.5, 0 }, { 5, 5, 10 });  // Wall Y+
+    create_wall(vec<T>(-5, -5, -1), vec<T>(5, 5, 0));    // Floor
+    create_wall(vec<T>(-5, -5, 0), vec<T>(-4.5, 5, 10)); // Wall X-
+    create_wall(vec<T>(4.5, -5, 0), vec<T>(5, 5, 10));   // Wall X+
+    create_wall(vec<T>(-5, -5, 0), vec<T>(5, -4.5, 10)); // Wall Y-
+    create_wall(vec<T>(-5, 4.5, 0), vec<T>(5, 5, 10));   // Wall Y+
 
     // 2. Create the Spheres (150 in a grid)
     std::vector<std::shared_ptr<hop::solid<T>>> spheres;
@@ -48,11 +53,11 @@ int main() {
             for (int x = 0; x < 5; ++x) {
                 if (count >= 150) break;
                 auto s = std::make_shared<hop::solid<T>>();
-                s->set_mass(1.0f);
-                s->set_coefficient_of_restitution(0.5f);
+                s->set_mass(num<T>(1));
+                s->set_coefficient_of_restitution(num<T>(0.5));
                 s->set_restitution_combine(hop::restitution_combine::minimum);
-                s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(0.4f)));
-                s->set_position({ x * 1.0f - 2.0f, y * 1.0f - 2.0f, 2.0f + z * 1.2f });
+                s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(num<T>(0.4))));
+                s->set_position(vec<T>(x * 1.0f - 2.0f, y * 1.0f - 2.0f, 2.0f + z * 1.2f));
                 sim.add_solid(s);
                 spheres.push_back(s);
                 count++;
@@ -70,7 +75,7 @@ int main() {
     int frames = 0;
     while (!WindowShouldClose()) {
         if (!IsKeyDown(KEY_SPACE)) {
-            sim.update(1.0f / 60.0f);
+            sim.update(num<T>(1.0f / 60.0f));
         }
         
         frames++;
@@ -89,9 +94,10 @@ int main() {
         // Draw Spheres
         for (auto& s : spheres) {
             auto pos = s->get_position();
+            Vector3 p = { (float)ex::dbl(pos.x), (float)ex::dbl(pos.y), (float)ex::dbl(pos.z) };
             Color color = s->active() ? MAROON : GRAY;
-            DrawSphere((Vector3){(float)pos.x, (float)pos.y, (float)pos.z}, 0.4f, color);
-            DrawSphereWires((Vector3){(float)pos.x, (float)pos.y, (float)pos.z}, 0.41f, 8, 8, DARKGRAY);
+            DrawSphere(p, 0.4f, color);
+            DrawSphereWires(p, 0.41f, 8, 8, DARKGRAY);
         }
 
         EndMode3D();
@@ -99,10 +105,16 @@ int main() {
         DrawText("MAROON = Active, GRAY = Sleeping", 10, 10, 20, DARKGRAY);
         DrawText(TextFormat("Active: %d / %d", sim.count_active_solids(), (int)spheres.size()), 10, 40, 20, BLUE);
         DrawText("Space: Pause", 10, 70, 20, DARKGRAY);
+        DrawText(TextFormat("Scalar: %s", ex::scalar_name<T>()), 10, 100, 20, DARKGRAY);
 
         EndDrawing();
     }
 
     CloseWindow();
+}
+
+int main(int argc, char ** argv) {
+    const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+    ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
     return 0;
 }

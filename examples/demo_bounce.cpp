@@ -10,11 +10,13 @@
 // A thin "pressure pad" trigger zone sits in one floor corner — bodies tint
 // yellow while overlapping it.
 //
-// Pass --fixed to use fixed16 arithmetic instead of float.
+// Pass a scalar flag to pick the arithmetic: --float (default), --double,
+// --fixed16, --fixed32, or --fixed (= --fixed16). See example_common.h.
 
 #include <cmath>
 #include <cstring>
 #include <hop/hop.h>
+#include "example_common.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <string>
@@ -460,7 +462,7 @@ template <typename T> void run() {
 	SetTargetFPS(60);
 
 	float cam_angle = 0.0f;
-	const char * mode_label = std::is_same_v<T, hop::fixed16> ? "fixed16" : "float";
+	const char * mode_label = ex::scalar_name<T>();
 	int frame_num = 0;
 
 	// Static-overlap probe: ask "is this body currently inside any solid that
@@ -601,19 +603,10 @@ template <typename T> void run() {
 }
 
 int main(int argc, char * argv[]) {
-	bool use_fixed = false;
-	for (int i = 1; i < argc; ++i) {
-		if (std::strcmp(argv[i], "--fixed") == 0) {
-			use_fixed = true;
-		} else if (std::strcmp(argv[i], "--capture") == 0 && i + 1 < argc) {
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	for (int i = 1; i < argc; ++i)
+		if (std::strcmp(argv[i], "--capture") == 0 && i + 1 < argc)
 			capture_dir = argv[++i];
-		}
-	}
-
-	if (use_fixed) {
-		run<hop::fixed16>();
-	} else {
-		run<float>();
-	}
+	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
 	return 0;
 }

@@ -6,6 +6,10 @@
 // micro-collision threshold and speed cap lifted, at a tick rate where the small block never
 // moves more than a fraction of its width per tick. A second table repeats that last run in
 // each scalar type.
+//
+// The window runs in double by default; --float, --double, --fixed16, --fixed32, or --fixed
+// (= --fixed16) pick another (see example_common.h). The tables already run every scalar
+// type, so the flag does not change them.
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +22,7 @@
 #include <raylib.h>
 #include <string>
 #include <type_traits>
+#include "example_common.h"
 
 namespace {
 
@@ -120,6 +125,17 @@ std::string run(double ratio, double hz, hop::contact_mode mode, bool tuned, dou
 	return out;
 }
 
+// The tuned tick rate and the small block's mass for ratio `i`. fixed16 cannot hold either
+// as given — 16 fraction bits: an inverse mass of 1e-4 is 6 raw units, and dt can be no
+// finer than one. Splitting the ratio as 1/sqrt(r) : sqrt(r) rounds both inverse masses
+// least, and the tick rate stops at one raw unit of dt.
+template <typename T> double tuned_rate(int i) {
+	return std::is_same_v<T, hop::fixed16> ? std::min(tuned_hz[i], 65536.0) : tuned_hz[i];
+}
+template <typename T> double tuned_small_mass(int i) {
+	return std::is_same_v<T, hop::fixed16> ? 1 / std::sqrt(ratios[i]) : 1.0;
+}
+
 template <typename T> void scalar_row(const char * name) {
 	const auto spec = hop::contact_mode::speculative;
 	printf("%8s", name);
@@ -127,10 +143,7 @@ template <typename T> void scalar_row(const char * name) {
 		const double r = ratios[i];
 		std::string cell;
 		if constexpr (std::is_same_v<T, hop::fixed16>) {
-			// 16 fraction bits: an inverse mass of 1e-4 is 6 raw units, and dt can be no
-			// finer than one. Splitting the ratio as 1/sqrt(r) : sqrt(r) rounds both inverse
-			// masses least, and the tick rate stops at one raw unit of dt.
-			const double hz = std::min(tuned_hz[i], 65536.0), small_mass = 1 / std::sqrt(r);
+			const double hz = tuned_rate<T>(i), small_mass = tuned_small_mass<T>(i);
 			cell = run<T>(r, hz, spec, true, small_mass);
 			const T one = hop::scalar_traits<T>::one();
 			const double held = dbl(one / num<T>(small_mass)) / dbl(one / num<T>(r * small_mass));
@@ -172,15 +185,16 @@ void run_tables() {
 
 // The tuned speculative run, drawn: 1-4 pick the mass ratio, Up/Down change the time scale,
 // Space pauses, R restarts.
-struct view_scene {
-	blocks<double> b;
+template <typename T> struct view_scene {
+	blocks<T> b;
 	int wall_hits = 0, block_hits = 0;
 	int separating = 0;
 	double accum = 0;
 	double wall_flash = 0, block_flash = 0;
 
-	explicit view_scene(int r) : b(ratios[r], hop::contact_mode::speculative, true) {
-		b.small->set_collision_callback([this](const hop::collision<double> & c) {
+	explicit view_scene(int r)
+	    : b(ratios[r], hop::contact_mode::speculative, true, tuned_small_mass<T>(r)) {
+		b.small->set_collision_callback([this](const hop::collision<T> & c) {
 			if (c.collider == b.wall.get()) {
 				++wall_hits;
 				wall_flash = 1;
@@ -193,7 +207,7 @@ struct view_scene {
 	int collisions() const { return wall_hits + block_hits; }
 };
 
-void run_view() {
+template <typename T> void run_view() {
 	const int width = 1280, height = 600;
 	SetConfigFlags(FLAG_MSAA_4X_HINT);
 	InitWindow(width, height, "Hop Physics - Pi Blocks");
@@ -203,7 +217,7 @@ void run_view() {
 	int exact = exact_count(ratios[r]);
 	double time_scale = 1.0 / 16;
 	bool paused = false;
-	auto s = std::make_unique<view_scene>(r);
+	auto s = std::make_unique<view_scene<T>>(r);
 
 	const float px = 160; // pixels per unit
 	const float wall_x = 120;
@@ -215,11 +229,11 @@ void run_view() {
 			if (IsKeyPressed(KEY_ONE + k)) {
 				r = k;
 				exact = exact_count(ratios[r]);
-				s = std::make_unique<view_scene>(r);
+				s = std::make_unique<view_scene<T>>(r);
 			}
 		}
 		if (IsKeyPressed(KEY_R))
-			s = std::make_unique<view_scene>(r);
+			s = std::make_unique<view_scene<T>>(r);
 		if (IsKeyPressed(KEY_SPACE))
 			paused = !paused;
 		if (IsKeyPressed(KEY_UP))
@@ -227,13 +241,15 @@ void run_view() {
 		if (IsKeyPressed(KEY_DOWN))
 			time_scale = std::fmax(time_scale / 2, 1.0 / 1024);
 
-		const double dt = 1 / tuned_hz[r];
+		const double hz = tuned_rate<T>(r);
+		const double dt = 1 / hz;
+		const T dt_t = num<T>(dt);
 		const double frame = GetFrameTime();
 		if (!paused) {
 			s->accum += std::fmin(frame, 0.1) * time_scale;
 			while (s->accum >= dt) {
 				s->accum -= dt;
-				s->b.sim.update(dt);
+				s->b.sim.update(dt_t);
 				s->separating = s->b.separating() ? s->separating + 1 : 0;
 			}
 		}
@@ -246,8 +262,8 @@ void run_view() {
 		DrawRectangle(0, 0, (int)wall_x, (int)floor_y, ColorLerp(DARKGRAY, ORANGE, (float)s->wall_flash));
 		DrawLine(0, (int)floor_y, width, (int)floor_y, DARKGRAY);
 
-		auto draw_block = [&](const std::shared_ptr<hop::solid<double>> & b, double half, Color c) {
-			double x = b->get_position().x;
+		auto draw_block = [&](const std::shared_ptr<hop::solid<T>> & b, double half, Color c) {
+			double x = dbl(b->get_position().x);
 			float w = (float)(2 * half) * px;
 			Rectangle rect = { sx(x - half), floor_y - w, w, w };
 			DrawRectangleRec(rect, ColorLerp(c, ORANGE, (float)s->block_flash));
@@ -256,11 +272,13 @@ void run_view() {
 		draw_block(s->b.small, small_half, SKYBLUE);
 		draw_block(s->b.big, big_half, DARKBLUE);
 
-		float big_x = sx(s->b.big->get_position().x);
-		const char * mass = TextFormat("%.0f kg", ratios[r]);
+		const double small_mass = tuned_small_mass<T>(r);
+		float big_x = sx(dbl(s->b.big->get_position().x));
+		const char * mass = TextFormat("%.4g kg", ratios[r] * small_mass);
 		DrawText(mass, (int)big_x - MeasureText(mass, 20) / 2, (int)(floor_y + 10), 20, DARKBLUE);
-		float small_x = sx(s->b.small->get_position().x);
-		DrawText("1 kg", (int)small_x - MeasureText("1 kg", 20) / 2, (int)(floor_y + 34), 20, SKYBLUE);
+		float small_x = sx(dbl(s->b.small->get_position().x));
+		const char * small_label = TextFormat("%.4g kg", small_mass);
+		DrawText(small_label, (int)small_x - MeasureText(small_label, 20) / 2, (int)(floor_y + 34), 20, SKYBLUE);
 
 		DrawText(TextFormat("%d", s->collisions()), 40, 470, 80, BLACK);
 		DrawText(TextFormat("collisions  (%d wall, %d block; exact %d)", s->wall_hits, s->block_hits, exact), 40, 550, 20,
@@ -271,10 +289,11 @@ void run_view() {
 			DrawText(pi, 420, 490, 50, s->collisions() == exact ? DARKGREEN : RED);
 		}
 
-		DrawText(TextFormat("mass ratio %.0f   %.0f Hz   time x%g%s", ratios[r], tuned_hz[r], time_scale,
-		                    paused ? "   PAUSED" : ""),
+		DrawText(TextFormat("mass ratio %.0f   %.0f Hz   %s   time x%g%s", ratios[r], hz, ex::scalar_name<T>(),
+		                    time_scale, paused ? "   PAUSED" : ""),
 		         20, 20, 20, DARKGRAY);
-		DrawText(TextFormat("small v %+.2f   big v %+.4f", s->b.small->get_velocity().x, s->b.big->get_velocity().x),
+		DrawText(TextFormat("small v %+.2f   big v %+.4f", dbl(s->b.small->get_velocity().x),
+		                    dbl(s->b.big->get_velocity().x)),
 		         20, 46, 20, DARKGRAY);
 		DrawText("1-4: mass ratio   Up/Down: time scale   Space: pause   R: restart   (--headless runs the tables)",
 		         20, 72, 20, GRAY);
@@ -288,6 +307,7 @@ void run_view() {
 } // namespace
 
 int main(int argc, char ** argv) {
+	const ex::scalar_kind kind = ex::parse_scalar(argc, argv, ex::scalar_kind::double_);
 	bool headless = false;
 	for (int i = 1; i < argc; ++i)
 		if (std::strcmp(argv[i], "--headless") == 0)
@@ -295,6 +315,6 @@ int main(int argc, char ** argv) {
 	if (headless)
 		run_tables();
 	else
-		run_view();
+		ex::with_scalar(kind, [](auto tag) { run_view<typename decltype(tag)::type>(); });
 	return 0;
 }
