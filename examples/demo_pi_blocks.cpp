@@ -4,8 +4,8 @@
 // It opens a raylib window and counts the collisions as they happen; --headless runs the
 // tables instead. Each ratio runs at 60 Hz in both contact modes, then with the
 // micro-collision threshold and speed cap lifted, at a tick rate where the small block never
-// moves more than a fraction of its width per tick. A second table repeats that last run in
-// each scalar type.
+// moves more than a fraction of the gap it bounces in per tick. A second table repeats that
+// last run in each scalar type.
 //
 // The window runs in double by default; --float, --double, --fixed16, --fixed32, or --fixed
 // (= --fixed16) pick another (see example_common.h). The tables already run every scalar
@@ -36,7 +36,14 @@ template <typename T> T num(double d) {
 template <typename T> double dbl(T v) { return hop::scalar_traits<T>::to_float(v); }
 
 const double ratios[] = { 1, 100, 10000, 1000000 };
-const double tuned_hz[] = { 60, 240, 10000, 100000 };
+// The small block peaks at v0 * sqrt(ratio) while the big one closes the gap it bounces in to
+// a centimetre or two, so the rate has to keep the small block's step well under that gap.
+// 10 kHz and 100 kHz used to suffice for the two big ratios only because a speculative body
+// could sink several centimetres into the wall and be pushed back out; the commit sweep
+// (#121) now stops it at the wall, so the step itself must be small. These are the lowest
+// rates that count exactly in double, float and fixed32 (fixed32's smaller epsilon, and so
+// discovery margin, needs 1 MHz where float manages 400 kHz).
+const double tuned_hz[] = { 60, 240, 40000, 1000000 };
 const double v0 = 5;
 const double small_half = 0.25, big_half = 0.5;
 
