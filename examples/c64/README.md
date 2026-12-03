@@ -7,14 +7,15 @@ llvm-mos 6502 simulator; the C64 renderer comes next.
 
 ## Where it stands
 
-Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 100 ticks of
-100 ms:
+Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 50 ticks of
+200 ms (the C64's step: hop's swept collision takes big ones, and the scene stays
+stable up to 250 ms):
 
 | | |
 |---|---|
-| code + data (whole program, with `printf`) | 38 KB at `-Oz` |
-| cycles per tick, mean / worst | 251,000 / 616,000 |
-| on a PAL C64 (~985,000 cycles a second) | ~0.26 s per tick: the physics runs at about 40% of real time |
+| code + data (whole program, with `printf`) | 39 KB at `-Oz` |
+| cycles per tick, mean / worst | 367,000 / 768,000 |
+| cycles per simulated second | 1.84 million: the physics runs at 53% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 The first version took 532,000 cycles a tick. What halved it, found with
@@ -35,7 +36,21 @@ The first version took 532,000 cycles a tick. What halved it, found with
 | broadphase in assembly | 262,000 |
 | kick and bounds refresh in assembly | 251,000 |
 
-`-O2` makes it another 6% faster for 6.6 KB more code.
+Then the step went from 100 ms to 200 ms (cycles per simulated second, 100 ms ticks
+first): 2.51M, and 1.97M at 200 ms, once a slow contact pressed by a large step's
+acceleration settles instead of bouncing (without that the scene blew up past
+100 ms). Then, at 200 ms:
+
+| change | cycles per simulated second |
+|---|---|
+| 200 ms ticks | 1,970,000 |
+| divide and square root a byte of radicand or dividend at a time | 1,849,000 |
+| the narrowphase sweeps arrays directly, without copying vectors or returning a hit | 1,835,000 |
+
+`-O2` makes it 59% of real time for 6.6 KB more code; 250 ms ticks, 57% (63% at
+`-O2`). A narrowphase in assembly was tried and dropped: the inlined C is cheaper
+than it looked in a profile with every step forced out of line, and the assembly
+version came out slower.
 
 For comparison, the full `hop::simulator` needs ~230 KB of 6502 code for the code this
 scene executes alone, and an estimated 3–6 s per tick.
@@ -64,8 +79,11 @@ multiply against its C twin, the divide and square root against hop's own code.
   - multiply: nine 8×8 quarter-square lookups with self-modifying operands, ~660
     cycles (llvm-mos's general 64-bit multiply: ~5,700). Its C twin (~2,400) is the
     reference, checked against `fixed12` in the main test suite.
-  - divide: restoring division skipping leading zero bytes, ~3,100 (llvm-mos: ~5,300).
-  - square root: digit by digit, ~2,600 (hop's C version on the 6502: ~5,300).
+  - multiply also returns at once for an operand of 0 or exactly ±1.
+  - divide: restoring division a dividend byte at a time, ~2,000 (llvm-mos: ~5,300).
+  - square root: digit by digit a radicand byte at a time, keeping 2·root so each
+    step's trial is a subtract with the carry clear, ~1,800 (hop's C version on the
+    6502: ~5,300).
 - `fast_lite.h`, `fast_lite_6502.s` — `hop::lite`'s broadphase, kick and bounds refresh
   in 6502 assembly, plugged in through lite's `HOP_LITE_*` hooks, giving the same
   results as its C++. They address the world's arrays with absolute indexed loads

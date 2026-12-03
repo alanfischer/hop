@@ -591,10 +591,9 @@ fm_shl4:
 ;     a: A, X, __rc2, __rc3   b: __rc4 .. __rc7   result: A, X, __rc2, __rc3
 ;   Clobbers __rc4 .. __rc19 and Y.
 ;
-; Restoring division of |a|*2^12 (40 bits, in __rc10..__rc14) by |b|: each step
-; shifts the next dividend bit into the remainder (__rc15,16,18,19) and the quotient
-; bit in at the bottom of the dividend register, which holds the quotient at the end.
-; Leading zero bytes of the dividend are skipped a byte at a time.
+; Restoring division of |a|*2^12 by |b|, a dividend byte at a time (.Ldiv_byte):
+; each byte shifts out into the remainder as the quotient bits shift in behind it,
+; and the remainder's top byte usually decides each step's compare.
 	.section .text.fast_div12_6502,"ax",@progbits
 	.globl fast_div12_6502
 .Ldiv_by_zero:			; saturate by a's sign: 0x007FFFFF or 0xFF800000
@@ -654,84 +653,87 @@ fast_div12_6502:
 	sbc mos8(__rc6)
 	sta mos8(__rc6)
 .Ldiv_b_pos:
-; dividend D = |a| << 12: |a| << 8 by bytes, then four more shifts
+; The dividend |a|*2^12, a byte at a time from the top (u = |a|; nibbles by
+; fm_shr4 / fm_shl4): n4 = u2>>4, n3 = u1>>4 | u2<<4, n2 = u0>>4 | u1<<4, n1 =
+; u0<<4, n0 = 0. Each byte's quotient byte comes from .Ldiv_byte; those of n4 and
+; n3 are past 24 bits, but their remainder carries on.
 	lda #0
-	sta mos8(__rc10)
+	sta mos8(__rc13)	; remainder R, 3 bytes (it stays below |b| <= 2^23)
 	sta mos8(__rc14)
 	sta mos8(__rc15)
-	sta mos8(__rc16)
-	sta mos8(__rc18)
-	sta mos8(__rc19)
-	lda mos8(__rc8)
-	sta mos8(__rc11)
-	lda mos8(__rc9)
+	ldx mos8(__rc2)
+	lda fm_shr4,x
+	jsr .Ldiv_byte		; n4
+	ldx mos8(__rc9)
+	lda fm_shr4,x
+	ldx mos8(__rc2)
+	ora fm_shl4,x
+	jsr .Ldiv_byte		; n3
+	ldx mos8(__rc8)
+	lda fm_shr4,x
+	ldx mos8(__rc9)
+	ora fm_shl4,x
+	jsr .Ldiv_byte		; n2
 	sta mos8(__rc12)
-	lda mos8(__rc2)
-	sta mos8(__rc13)
-	ldx #4
-.Ldiv_shift4:
-	asl mos8(__rc10)
-	rol mos8(__rc11)
-	rol mos8(__rc12)
-	rol mos8(__rc13)
-	rol mos8(__rc14)
-	dex
-	bne .Ldiv_shift4
-; skip leading zero bytes: they shift zeros into the remainder and out as zeros
-	ldx #40
-.Ldiv_skip:
-	lda mos8(__rc14)
-	bne .Ldiv_loop
-	cpx #9
-	bcc .Ldiv_loop
-	lda mos8(__rc13)
-	sta mos8(__rc14)
-	lda mos8(__rc12)
-	sta mos8(__rc13)
-	lda mos8(__rc11)
-	sta mos8(__rc12)
-	lda mos8(__rc10)
+	ldx mos8(__rc8)
+	lda fm_shl4,x
+	jsr .Ldiv_byte		; n1
 	sta mos8(__rc11)
 	lda #0
+	jsr .Ldiv_byte		; n0
 	sta mos8(__rc10)
-	txa
-	sec
-	sbc #8
-	tax
-	bne .Ldiv_skip
-.Ldiv_loop:
-	asl mos8(__rc10)
-	rol mos8(__rc11)
-	rol mos8(__rc12)
+	jmp .Ldiv_quotient
+
+; Eight steps of restoring division on dividend byte A: each shifts its top bit into
+; R (R = 2R + bit) and, if R >= |b|, subtracts |b| and sets the quotient bit, which
+; enters at the bottom of the same byte as it shifts out. Returns the quotient byte.
+; (R < 2|b| <= 2^24 after the shift: a carry out of its top byte means R > |b|.)
+; A zero byte with a zero remainder is a zero quotient byte at once.
+.Ldiv_byte:
+	sta mos8(__rc16)
+	ora mos8(__rc13)
+	ora mos8(__rc14)
+	ora mos8(__rc15)
+	bne .Ldiv_steps
+	rts			; A = 0
+.Ldiv_steps:
+	ldx #8
+.Ldiv_step:
+	asl mos8(__rc16)
 	rol mos8(__rc13)
 	rol mos8(__rc14)
 	rol mos8(__rc15)
-	rol mos8(__rc16)
-	rol mos8(__rc18)
-	rol mos8(__rc19)
-	sec			; trial: remainder - |b|
-	lda mos8(__rc15)
+	bcs .Ldiv_sub
+	lda mos8(__rc15)	; R >= |b|? (top byte first: it usually decides)
+	cmp mos8(__rc6)
+	bcc .Ldiv_next
+	bne .Ldiv_sub
+	lda mos8(__rc14)
+	cmp mos8(__rc5)
+	bcc .Ldiv_next
+	bne .Ldiv_sub
+	lda mos8(__rc13)
+	cmp mos8(__rc4)
+	bcc .Ldiv_next
+.Ldiv_sub:
+	sec
+	lda mos8(__rc13)
 	sbc mos8(__rc4)
-	tay
-	lda mos8(__rc16)
+	sta mos8(__rc13)
+	lda mos8(__rc14)
 	sbc mos8(__rc5)
-	sta mos8(__rc8)
-	lda mos8(__rc18)
+	sta mos8(__rc14)
+	lda mos8(__rc15)
 	sbc mos8(__rc6)
-	sta mos8(__rc9)
-	lda mos8(__rc19)
-	sbc #0
-	bcc .Ldiv_no_sub
-	sta mos8(__rc19)
-	lda mos8(__rc9)
-	sta mos8(__rc18)
-	lda mos8(__rc8)
-	sta mos8(__rc16)
-	sty mos8(__rc15)
-	inc mos8(__rc10)	; quotient bit (bit 0 is clear after the shift)
-.Ldiv_no_sub:
+	sta mos8(__rc15)
+	inc mos8(__rc16)	; the quotient bit (bit 0 is clear after the shift)
+.Ldiv_next:
 	dex
-	bne .Ldiv_loop
+	bne .Ldiv_step
+	lda mos8(__rc16)
+	rts
+
+.Ldiv_quotient:
 ; quotient's low 24 bits in __rc10..__rc12; restore the sign, sign-extend, return
 	bit mos8(__rc17)
 	bpl .Ldiv_positive
@@ -762,93 +764,103 @@ fast_div12_6502:
 ; hop::scalar_traits<fixed12>::sqrt's raw result. (The C wrapper handles raw <= 0.)
 ;
 ;   int32_t fast_sqrt12_6502(int32_t raw)    raw: A, X, __rc2, __rc3   result: same
-;   Clobbers __rc4 .. __rc18 and Y.
+;   Clobbers __rc4 .. __rc17 and Y.
 ;
-; Digit by digit: n = raw << 8 (__rc8..__rc11) gives up two bits at a time, from the
-; top, into the remainder (__rc12..__rc14); the root (__rc15..__rc17) gains a bit per
-; step. 18 steps cover raw's 12 bit pairs and six pairs of zeros; leading zero bytes
-; of n are skipped four steps at a time.
+; Digit by digit, two radicand bits a step, the radicand raw*2^12 fed a byte at a
+; time from the top (u = raw; nibbles by fm_shr4 / fm_shl4): r4 = u2>>4 (two bit
+; pairs), r3 = u1>>4 | u2<<4, r2 = u0>>4 | u1<<4, r1 = u0<<4, r0 = 0 (four each):
+; 18 steps. The root is kept doubled, D = 2*root, so each step's trial 2*root + 1 is
+; D + 1, which a subtract entered with the carry clear takes off for free.
 	.section .text.fast_sqrt12_6502,"ax",@progbits
 	.globl fast_sqrt12_6502
 fast_sqrt12_6502:
-	sta mos8(__rc9)
-	stx mos8(__rc10)
+	sta mos8(__rc4)
+	stx mos8(__rc5)
 	lda mos8(__rc2)
-	sta mos8(__rc11)
+	sta mos8(__rc6)
 	lda #0
-	sta mos8(__rc8)
-	sta mos8(__rc12)
+	sta mos8(__rc12)	; remainder, 3 bytes
 	sta mos8(__rc13)
 	sta mos8(__rc14)
-	sta mos8(__rc15)
+	sta mos8(__rc15)	; D = 2*root, 3 bytes
 	sta mos8(__rc16)
 	sta mos8(__rc17)
-	ldx #18
-.Lsq_skip:
-	lda mos8(__rc11)
-	bne .Lsq_loop
-	cpx #5
-	bcc .Lsq_loop
-	lda mos8(__rc10)
-	sta mos8(__rc11)
-	lda mos8(__rc9)
-	sta mos8(__rc10)
-	lda mos8(__rc8)
-	sta mos8(__rc9)
-	lda #0
-	sta mos8(__rc8)
-	txa
-	sec
-	sbc #4
-	tax
-	bne .Lsq_skip
-.Lsq_loop:
-	ldy #2			; two bits of n into the remainder
-.Lsq_bits:
-	asl mos8(__rc8)
-	rol mos8(__rc9)
-	rol mos8(__rc10)
-	rol mos8(__rc11)
-	rol mos8(__rc12)
-	rol mos8(__rc13)
-	rol mos8(__rc14)
-	dey
-	bne .Lsq_bits
-	asl mos8(__rc15)	; root <<= 1
-	rol mos8(__rc16)
-	rol mos8(__rc17)
-	lda mos8(__rc15)	; trial = root*2 + 1, in __rc4..__rc6
-	asl
-	ora #1
-	sta mos8(__rc4)
-	lda mos8(__rc16)
-	rol
-	sta mos8(__rc5)
-	lda mos8(__rc17)
-	rol
-	sta mos8(__rc6)
-	sec			; remainder - trial
-	lda mos8(__rc12)
-	sbc mos8(__rc4)
-	tay
-	lda mos8(__rc13)
-	sbc mos8(__rc5)
-	sta mos8(__rc7)
-	lda mos8(__rc14)
-	sbc mos8(__rc6)
-	bcc .Lsq_no_sub
-	sta mos8(__rc14)
-	lda mos8(__rc7)
-	sta mos8(__rc13)
-	sty mos8(__rc12)
-	inc mos8(__rc15)	; root's new bit (clear after the shift)
-.Lsq_no_sub:
-	dex
-	bne .Lsq_loop
+	lda mos8(__rc6)		; r4, its two pairs moved to the top
+	and #$f0
+	ldy #2
+	jsr .Lsq_byte
+	ldx mos8(__rc5)		; r3
+	lda fm_shr4,x
+	ldx mos8(__rc6)
+	ora fm_shl4,x
+	ldy #4
+	jsr .Lsq_byte
+	ldx mos8(__rc4)		; r2
+	lda fm_shr4,x
+	ldx mos8(__rc5)
+	ora fm_shl4,x
+	ldy #4
+	jsr .Lsq_byte
+	ldx mos8(__rc4)		; r1
+	lda fm_shl4,x
+	ldy #4
+	jsr .Lsq_byte
+	lda #0			; r0
+	ldy #4
+	jsr .Lsq_byte
+	lsr mos8(__rc17)	; root = D / 2
+	ror mos8(__rc16)
+	ror mos8(__rc15)
 	lda #0
 	sta mos8(__rc3)
 	lda mos8(__rc17)
 	sta mos8(__rc2)
 	ldx mos8(__rc16)
 	lda mos8(__rc15)
+	rts
+
+; Y steps on radicand byte A (its pairs from the top). Nothing to do while the
+; byte, the remainder and the root are all still zero.
+.Lsq_byte:
+	sta mos8(__rc8)
+	ora mos8(__rc12)
+	ora mos8(__rc13)
+	ora mos8(__rc14)
+	ora mos8(__rc15)
+	ora mos8(__rc16)
+	ora mos8(__rc17)
+	bne .Lsq_step
+	rts
+.Lsq_step:
+	asl mos8(__rc8)		; two bits into the remainder
+	rol mos8(__rc12)
+	rol mos8(__rc13)
+	rol mos8(__rc14)
+	asl mos8(__rc8)
+	rol mos8(__rc12)
+	rol mos8(__rc13)
+	rol mos8(__rc14)
+	asl mos8(__rc15)	; root <<= 1, i.e. D <<= 1
+	rol mos8(__rc16)
+	rol mos8(__rc17)
+	clc			; remainder - (D + 1)
+	lda mos8(__rc12)
+	sbc mos8(__rc15)
+	tax
+	lda mos8(__rc13)
+	sbc mos8(__rc16)
+	sta mos8(__rc9)
+	lda mos8(__rc14)
+	sbc mos8(__rc17)
+	bcc .Lsq_no
+	sta mos8(__rc14)
+	lda mos8(__rc9)
+	sta mos8(__rc13)
+	stx mos8(__rc12)
+	lda mos8(__rc15)	; the root's new bit: bit 1 of D (clear after the shift)
+	ora #2
+	sta mos8(__rc15)
+.Lsq_no:
+	dey
+	bne .Lsq_step
 	rts

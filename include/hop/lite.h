@@ -306,16 +306,25 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 // half extents h and radius r centered at the origin. Exact: the box faces are a slab
 // test against the box grown by r; edges and corners are cylinder and sphere solves.
 // A point already inside reports time 0, the way out (normal) and how deep it is.
+namespace detail {
+// sweep_point_rounded_box on arrays, into `out` (which must start as a miss): what
+// the world calls, without copying vectors or a returned hit (copies are dear on an
+// 8-bit CPU).
+template <typename T> void sweep_rb(sweep_hit<T> & out, const T * P, const T * D, const T * H, T r) {
+	if (rb_inside(out, P, H, r))
+		return;
+	T Q[3];
+	if (rb_faces(out, Q, P, D, H, r) == 2)
+		rb_edges(out, Q, P, D, H, r);
+}
+} // namespace detail
+
 template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, const vec3<T> & d, const vec3<T> & h, T r) {
 	sweep_hit<T> out;
 	const T P[3] = { p.x, p.y, p.z };
 	const T D[3] = { d.x, d.y, d.z };
 	const T H[3] = { h.x, h.y, h.z };
-	if (detail::rb_inside(out, P, H, r))
-		return out;
-	T Q[3];
-	if (detail::rb_faces(out, Q, P, D, H, r) == 2)
-		detail::rb_edges(out, Q, P, D, H, r);
+	detail::sweep_rb(out, P, D, H, r);
 	return out;
 }
 
@@ -753,9 +762,12 @@ private:
 	HOP_LITE_STEP bool narrowphase(uint8_t i, uint8_t j, const vec3<T> & d, sweep_hit<T> & hit) {
 		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
 		// Relative to j's center; the Minkowski sum of the two colliders.
-		const vec3<T> p(px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j]);
-		const vec3<T> h(hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j]);
-		hit = sweep_point_rounded_box(p, d, h, r_[i] + r_[j]);
+		const T P[3] = { px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j] };
+		const T D[3] = { d.x, d.y, d.z };
+		const T H[3] = { hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j] };
+		hit.hit = false;
+		hit.depth = T {};
+		detail::sweep_rb(hit, P, D, H, r_[i] + r_[j]);
 		if (!hit.hit)
 			return false;
 		const bool j_moves_later = flip_ ? j < i : j > i;
