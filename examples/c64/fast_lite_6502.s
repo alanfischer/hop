@@ -90,17 +90,18 @@ fl_bound_px:			; px as last bound (0 at start: never a real address)
 ; fast_broadphase_6502: lite's broadphase for a fixed12 world.
 ;
 ;   uint8_t fast_broadphase_6502(const hop::lite::broadphase_job * job)
-;     job: __rc2, __rc3   result: A, how many candidates
+;     job: __rc2, __rc3   result: A, how many candidates, plus $80 (near_trigger)
+;     if a trigger's bounds meet the box
 ;   Clobbers __rc4, __rc5, A, X, Y.
 ;
 ; broadphase_job: 0..11 d[3] (int32), 12 out, 14 count, 15 self, 16 trigger_flag.
 ;
 ; First the box the body sweeps through, grown by its extent: per axis, lo = p +
 ; min(d, 0) - e and hi = p + max(d, 0) + e, in 3-byte arithmetic (the values are 24
-; bits). Then, for each other non-trigger body j, the bound tests in the order z, x,
+; bits). Then, for each other body j, the bound tests in the order z, x,
 ; y (the walls are thin along their normal, so the floor and ceiling are decided by
 ; the first pair), stopping at the first that fails; each is a 3-byte signed
-; subtract. X holds j, Y holds 4*j.
+; subtract; a trigger that passes them only sets $80. X holds j, Y holds 4*j.
 	.section .text.fast_broadphase_6502,"ax",@progbits
 	.globl fast_broadphase_6502
 fast_broadphase_6502:
@@ -407,6 +408,7 @@ fl_site_17:
 .Lbp_y_done:
 	lda #0
 	sta bp_found
+	sta bp_near
 	ldx #0
 .Lbp_loop:
 	cpx bp_self
@@ -416,9 +418,7 @@ fl_site_17:
 fl_site_18:
 	lda $ffff,x
 	and bp_trig
-	beq .Lbp_solid
-	jmp .Lbp_next
-.Lbp_solid:
+	sta bp_is_trig
 	txa
 	asl
 	asl
@@ -519,6 +519,12 @@ fl_site_36:
 	bpl .Lbp_yb_ok
 	jmp .Lbp_next
 .Lbp_yb_ok:
+	lda bp_is_trig
+	beq .Lbp_candidate
+	lda #$80		; a trigger: only near_trigger
+	sta bp_near
+	jmp .Lbp_next
+.Lbp_candidate:
 	ldy bp_found		; a candidate
 	txa
 	sta (__rc4),y
@@ -530,6 +536,7 @@ fl_site_36:
 	jmp .Lbp_loop
 .Lbp_done:
 	lda bp_found
+	ora bp_near
 	rts
 
 	.section .bss.fast_broadphase_6502,"aw",@nobits
@@ -548,6 +555,10 @@ bp_self:
 bp_trig:
 	.zero 1
 bp_found:
+	.zero 1
+bp_near:
+	.zero 1
+bp_is_trig:
 	.zero 1
 
 ; ---------------------------------------------------------------------------------

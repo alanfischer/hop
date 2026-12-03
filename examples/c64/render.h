@@ -13,8 +13,6 @@
 // room underneath intact. Each line leaves out its first pixel, so outlines whose
 // corners end an odd number of edges don't cancel themselves there.
 
-#include <type_traits>
-
 #include "bounce_scene.h"
 #include "render_tables.h"
 
@@ -78,76 +76,10 @@ inline void add_outline(line_list & out, const outline & o, view at) { add_outli
 // The moving bodies, in the order the views below keep them.
 enum : uint8_t { box, pendulum, leash, octa, partner, bola_a, bola_b, n_bodies };
 
-// Whether a moving body touches the trigger pad: world::overlaps's test (does the
-// body's rounded box reach the pad's?), with the same result, on the raw numbers and
-// against each body's reach worked out at compile time. Each axis's gap first, which
-// rules out a body away from the pad with no multiply, then the sum of the gaps'
-// squares, each rounded as T's multiply rounds it, against the radii's. On the 6502,
-// overlaps itself in fixed8 is 1 KB of code (every add saturates) and calling it more,
-// past the room the C64 program has left; this is ~400 bytes.
-template <typename T> struct pad_reach {
-	using raw = decltype(T {}.raw);
-	// The squares, of gaps no bigger than far below: in fixed8, 16 bits hold them
-	// (squares_fit), and a 16-bit multiply is far less code on the 6502 than a 32-bit one.
-	using square = std::conditional_t<sizeof(raw) == 2, uint16_t, uint32_t>;
-	static constexpr square one = square(hop::scalar_traits<T>::one().raw);
-	static constexpr square squared(square v) { return square((v * v + one / 2) / one); } // T's multiply: to nearest, ties up
-
-	raw at[3];                // the pad's center
-	raw reach[n_bodies][3];   // the pad's and each body's half extents, added
-	square r2[n_bodies];      // the pad's and each body's radii, added, squared
-	raw far[n_bodies];        // the largest gap whose square isn't past r2: farther is apart
-	static constexpr raw mm(int v) { return hop::scalar_traits<T>::from_milli(v).raw; }
-	constexpr pad_reach() : at { mm(bounce::pad_x), mm(bounce::pad_y), mm(bounce::pad_z) }, reach {}, r2 {}, far {} {
-		using bounce::size_mm;
-		const size_mm size[n_bodies] = { bounce::box_size, bounce::pendulum_size, bounce::leash_size, bounce::octa_size,
-			bounce::partner_size, bounce::bola_size, bounce::bola_size };
-		const size_mm & pad = bounce::pad_size;
-		for (uint8_t i = 0; i < n_bodies; ++i) { // added as lite adds them: in T
-			reach[i][0] = raw(mm(pad.hx) + mm(size[i].hx));
-			reach[i][1] = raw(mm(pad.hy) + mm(size[i].hy));
-			reach[i][2] = raw(mm(pad.hz) + mm(size[i].hz));
-			const raw r = raw(mm(pad.r) + mm(size[i].r));
-			r2[i] = squared(square(r));
-			// Rounding lets a gap a little past r square to no more than r does (with r 0,
-			// up to 11 raw in fixed8).
-			far[i] = r;
-			while (squared(square(far[i] + 1)) <= r2[i]) ++far[i];
-		}
-	}
-	// Squaring a gap up to far, plus a half for rounding, fits a square: 255 raw at most
-	// in 16 bits.
-	constexpr bool squares_fit() const {
-		for (uint8_t i = 0; i < n_bodies; ++i)
-			if (far[i] > (sizeof(raw) == 2 ? 255 : 46340)) return false;
-		return true;
-	}
-};
-template <typename T> inline constexpr pad_reach<T> pad_reach_of {};
-
-template <typename T> bool touches_pad(const hop::vec3<T> & p, uint8_t body) {
-	using reach_t = pad_reach<T>;
-	static_assert(pad_reach_of<T>.squares_fit(), "the squared gaps fit their type");
-	using raw = typename reach_t::raw;
-	using square = typename reach_t::square;
-	const reach_t & c = pad_reach_of<T>;
-	square gaps = 0;
-#ifdef __clang__
-#pragma clang loop unroll(disable)
-#endif
-	for (uint8_t k = 0; k < 3; ++k) {
-		raw d = raw(p[k].raw - c.at[k]);
-		if (d < 0) d = raw(-d);
-		const raw gap = raw(d - c.reach[body][k]);
-		if (gap > c.far[body]) return false; // too far on this axis alone
-		if (gap > 0) gaps = square(gaps + reach_t::squared(square(gap)));
-	}
-	return gaps <= c.r2[body];
-}
-
-// Where each moving body is on screen, worked out once a physics tick, and which touch
-// the trigger pad, a bit per body (on_pad), as the full demo asks each tick: their
-// sprites turn yellow, as the full demo tints its bodies.
+// Where each moving body is on screen, worked out once a physics tick, and which touched
+// the trigger pad during it, a bit per body (on_pad): lite's world::touched, which
+// catches a body that bounces on the floor through the pad and is out of it again by
+// the tick's end. Their sprites turn yellow, as the full demo tints its bodies.
 struct scene_view {
 	view body[n_bodies];
 	uint8_t on_pad;
@@ -165,9 +97,8 @@ template <typename Scene> scene_view project_scene(const Scene & s) {
 	scene_view v;
 	v.on_pad = 0;
 	for (uint8_t i = 0; i < n_bodies; ++i) {
-		const auto p = s.world.get_position(index.of[i]);
-		v.body[i] = project(p);
-		if (touches_pad(p, i)) v.on_pad |= uint8_t(1 << i);
+		v.body[i] = project(s.world.get_position(index.of[i]));
+		if (s.world.touched(s.pad, index.of[i])) v.on_pad |= uint8_t(1 << i);
 	}
 	return v;
 }

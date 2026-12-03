@@ -207,6 +207,33 @@ template <typename T> static void test_trigger(const char * name) {
 	printf("    %-7s trigger: OK\n", name);
 }
 
+// A body that touches a trigger only mid-tick still touched it: an elastic ball
+// bouncing on the floor through a thin pad at long ticks is often above the pad at both
+// ends of the tick it bounced in. Every tick with a bounce on the floor must report the
+// pad touched, and some of them must be ticks whose end alone doesn't overlap it.
+template <typename T> static void test_trigger_mid_tick(const char * name) {
+	using tr = scalar_traits<T>;
+	world<T> w = floor_world<T>();
+	const uint8_t pad = w.add_body(collider<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
+	const uint8_t b = w.add_body(collider<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1500), tr::one());
+	static bool hit_floor;
+	w.set_hit_callback([](void *, uint8_t, uint8_t, T, const vec3<T> &) { hit_floor = true; }, nullptr);
+	int bounces = 0, mid_tick_only = 0;
+	for (int t = 0; t < 400; ++t) {
+		hit_floor = false;
+		w.update(tr::from_milli(150));
+		const bool touched = w.touched(pad, b), at_end = w.overlaps(pad, b);
+		assert(touched || !at_end); // the tick's end is one of the moments tested
+		if (hit_floor) {
+			++bounces;
+			assert(touched);
+			mid_tick_only += !at_end;
+		}
+	}
+	assert(bounces > 50 && mid_tick_only > 0);
+	printf("    %-7s trigger touched mid-tick: OK (%d bounces, %d seen only mid-tick)\n", name, bounces, mid_tick_only);
+}
+
 // The C64 scene: nothing leaves the room, nothing sticks, energy never grows.
 template <typename T> static void test_bounce_scene(const char * name, int dt_milli, int seconds) {
 	using tr = scalar_traits<T>;
@@ -293,6 +320,9 @@ int main() {
 	test_trigger<double>("double");
 	test_trigger<fixed12>("fixed12");
 	test_trigger<fixed8>("fixed8");
+	test_trigger_mid_tick<double>("double");
+	test_trigger_mid_tick<fixed12>("fixed12");
+	test_trigger_mid_tick<fixed8>("fixed8");
 	printf("  bounce scene:\n");
 	test_bounce_scene<double>("double", 16, 60);
 	test_bounce_scene<double>("double", 100, 60);

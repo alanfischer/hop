@@ -2,7 +2,8 @@
 // writes each frame shown: its 8000-byte C64 bitmap, then its sprites (the 26 register
 // bytes of c64r::sprite_regs, then each sprite's 63 bytes). preview.py turns them into
 // a GIF. Also checks that erasing a frame (drawing its lines again) leaves exactly the
-// room behind, and that the renderer's trigger pad test agrees with world::overlaps.
+// room behind, and that every body on the trigger pad at a tick's end (world::overlaps)
+// is among those lite says touched it during the tick (world::touched).
 //
 //   c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 //   ./render_preview frames.bin [ticks] && python3 preview.py frames.bin preview.gif
@@ -35,17 +36,20 @@ int main(int argc, char ** argv) {
 	c64r::make_sprite_circles(circles);
 	c64r::scene_view before = c64r::project_scene(s);
 	uint8_t back = 0;
-	long max_lines = 0, pad_frames = 0;
+	long max_lines = 0, pad_frames = 0, mid_tick_only = 0;
 	int first_pad_tick = -1;
 	for (int t = 0; t < ticks; ++t) {
 		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
 		const c64r::body_indices index(s);
+		uint8_t at_end = 0; // the bodies on the pad at the tick's end
 		for (uint8_t i = 0; i < c64r::n_bodies; ++i)
-			if (bool(now.on_pad & (1 << i)) != s.world.overlaps(s.pad, index.of[i])) {
-				fprintf(stderr, "tick %d: body %d's pad test disagrees with world::overlaps\n", t, i);
-				return 1;
-			}
+			if (s.world.overlaps(s.pad, index.of[i])) at_end |= uint8_t(1 << i);
+		if (at_end & ~now.on_pad) { // the tick's end is one of the moments touched tests
+			fprintf(stderr, "tick %d: a body on the pad at the tick's end didn't touch it\n", t);
+			return 1;
+		}
+		mid_tick_only += now.on_pad != at_end;
 		if (now.on_pad && first_pad_tick < 0) first_pad_tick = t;
 		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {
@@ -71,7 +75,8 @@ int main(int argc, char ** argv) {
 		before = now;
 	}
 	fclose(f);
-	printf("%d ticks of %d ms, %d frames, at most %ld lines a frame, %ld with a sprite on the pad (from tick %d)\n", ticks,
-	       c64r::tick_milli, ticks * c64r::frames_per_tick, max_lines, pad_frames, first_pad_tick);
+	printf("%d ticks of %d ms, %d frames, at most %ld lines a frame, %ld with a sprite on the pad (from tick %d; %ld ticks "
+	       "with a body on it only mid-tick)\n",
+	       ticks, c64r::tick_milli, ticks * c64r::frames_per_tick, max_lines, pad_frames, first_pad_tick, mid_tick_only);
 	return 0;
 }

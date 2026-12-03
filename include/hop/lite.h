@@ -50,6 +50,14 @@
 #define HOP_LITE_STEP
 #endif
 
+// Kept out of line whatever the build: work that is rare, or called from several
+// places, and would only make a hot step's code bigger (on the 6502, by a lot).
+#if defined(__GNUC__) || defined(__clang__)
+#define HOP_LITE_COLD __attribute__((noinline))
+#else
+#define HOP_LITE_COLD
+#endif
+
 namespace hop {
 namespace lite {
 
@@ -72,7 +80,7 @@ template <typename T> struct collider {
 
 enum body_flags : uint8_t {
 	body_static = 1,     // never moves; infinite mass
-	body_trigger = 2,    // never collides; use world::overlaps() to ask what it touches
+	body_trigger = 2,    // never collides; world::touched() and overlaps() say what it touches
 	body_no_gravity = 4, // gravity doesn't act on it
 };
 
@@ -411,6 +419,8 @@ template <typename T, int MaxBodies = 16, int MaxLinks = 8> class world {
 public:
 	using tr = scalar_traits<T>;
 	static constexpr uint8_t none = 0xFF;
+	// Beside broadphase's count: a trigger's bounds meet the box it was asked about.
+	static constexpr uint8_t near_trigger = 0x80;
 	static_assert(MaxBodies < 255 && MaxLinks < 255, "bodies and links are indexed by uint8_t");
 
 	// Settings, all public: set them before the first update.
@@ -446,6 +456,9 @@ public:
 		inv_mass_[i] = (flags & body_static) ? T {} : tr::one() / mass;
 		restitution_[i] = tr::one();
 		flags_[i] = flags;
+		touched_[i] = 0;
+		if (flags & body_trigger)
+			++trigger_count_;
 		return i;
 	}
 	// An immovable box spanning [mins, maxs].
@@ -528,6 +541,8 @@ public:
 		}
 		if (!accel_valid_)
 			compute_accelerations();
+		for (uint8_t i = 0; i < count_; ++i)
+			touched_[i] = 0;
 		const T half_dt = dt * tr::half();
 		kick(half_dt);
 		// Alternate the order each tick, as hop does, so no body always moves first.
@@ -544,16 +559,46 @@ public:
 		in_update_ = false;
 	}
 
-	// Do bodies a and b overlap (or touch)? For triggers; ignores their flags.
+	// Did moving body b touch trigger t during the last update? Tested wherever b's
+	// motion stopped: at each impact, where a rope pulled it, and where it ended the
+	// tick. So a body that bounces on something inside a trigger and is out of it again
+	// by the end of the tick still touched it, as in hop, whose step ends at an impact.
+	// One that crosses a trigger without stopping in it, within one tick, did not.
+	bool touched(uint8_t t, uint8_t b) const { return (touched_[b] >> t) & 1u; }
+
+	// Do bodies a and b overlap (or touch) now? For triggers; ignores their flags.
 	bool overlaps(uint8_t a, uint8_t b) const {
 		const T R = r_[a] + r_[b];
 		const T e0 = excess(px_[a] - px_[b], hx_[a] + hx_[b]);
 		const T e1 = excess(py_[a] - py_[b], hy_[a] + hy_[b]);
 		const T e2 = excess(pz_[a] - pz_[b], hz_[a] + hz_[b]);
+		// Apart along one axis alone, with no multiply: exactly when their bounds don't
+		// meet, which lets the broadphase rule triggers out for touch_triggers. Also
+		// keeps a narrow T from rounding a gap a little past R down to touching, or from
+		// wrapping far-apart bodies' squares.
+		if (e0 > R || e1 > R || e2 > R)
+			return false;
 		return e0 * e0 + e1 * e1 + e2 * e2 <= R * R;
 	}
 
 private:
+	// A set of bodies, a bit each.
+	static_assert(MaxBodies <= 64, "touched() keeps a bit per body");
+	using body_set = std::conditional_t<(MaxBodies <= 8), uint8_t,
+	                                    std::conditional_t<(MaxBodies <= 16), uint16_t, std::conditional_t<(MaxBodies <= 32), uint32_t, uint64_t>>>;
+
+	// The triggers body i overlaps where it is now, into touched_. Called wherever its
+	// motion stops in a tick (see touched) and might meet a trigger.
+	HOP_LITE_COLD void touch_triggers(uint8_t i) {
+		if (!trigger_count_)
+			return;
+		for (uint8_t t = 0; t < count_; ++t) {
+			HOP_LITE_ASSUME(t < MaxBodies);
+			if ((flags_[t] & body_trigger) && overlaps(t, i))
+				touched_[i] |= static_cast<body_set>(body_set(1) << t);
+		}
+	}
+
 	bool falls(uint8_t i) const { return !(flags_[i] & (body_static | body_trigger | body_no_gravity)); }
 
 	static T excess(T d, T h) {
@@ -663,11 +708,13 @@ private:
 			py_[a] += ny * sa;
 			pz_[a] += nz * sa;
 			refresh_bounds(a);
+			touch_triggers(a);
 			if (body_end) {
 				px_[b] -= nx * sb;
 				py_[b] -= ny * sb;
 				pz_[b] -= nz * sb;
 				refresh_bounds(b);
+				touch_triggers(b);
 			}
 			const T vbx = body_end ? vx_[b] : T {}, vby = body_end ? vy_[b] : T {}, vbz = body_end ? vz_[b] : T {};
 			const T separating = (vbx - vx_[a]) * nx + (vby - vy_[a]) * ny + (vbz - vz_[a]) * nz;
@@ -741,7 +788,11 @@ private:
 			const vec3<T> d(vx_[i] * scale, vy_[i] * scale, vz_[i] * scale);
 			uint8_t best_j = none;
 			uint8_t candidates[MaxBodies];
-			const uint8_t n = broadphase(i, d, candidates);
+			const uint8_t found = broadphase(i, d, candidates);
+			const uint8_t n = found & uint8_t(~near_trigger);
+			// No trigger's bounds meet the box this pass sweeps through: nowhere it stops
+			// in this pass overlaps one (unless a push out of a wall moves it).
+			const bool near = found & near_trigger;
 			HOP_LITE_ASSUME(n <= MaxBodies);
 			for (uint8_t k = 0; k < n; ++k) {
 				const uint8_t j = candidates[k];
@@ -754,13 +805,18 @@ private:
 				px_[i] += d.x;
 				py_[i] += d.y;
 				pz_[i] += d.z;
+				if (near)
+					touch_triggers(i);
 				break;
 			}
-			if (best.depth > T {})
+			const bool pushed = best.depth > T {};
+			if (pushed)
 				push_out(i, best_j, best);
 			px_[i] += d.x * best.time;
 			py_[i] += d.y * best.time;
 			pz_[i] += d.z * best.time;
+			if (near || pushed)
+				touch_triggers(i); // at the impact
 			left = left * (tr::one() - best.time);
 			// Blocked by a body that is already moving away: nothing to bounce off and
 			// no way past it this tick.
@@ -771,7 +827,8 @@ private:
 	}
 
 	// The bodies whose bounds meet the box i sweeps through along d (grown by its own
-	// extent), into `out`; returns how many. Triggers and i itself are left out.
+	// extent), into `out`; returns how many, plus near_trigger if a trigger's bounds
+	// meet it too. Triggers and i itself are left out of `out`.
 	HOP_LITE_STEP uint8_t broadphase(uint8_t i, const vec3<T> & d, uint8_t * out) const {
 		HOP_LITE_ASSUME(i < MaxBodies);
 		if constexpr (platform_steps<T>::enabled) {
@@ -783,15 +840,18 @@ private:
 		const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];
 		const uint8_t n = count_;
 		HOP_LITE_ASSUME(n <= MaxBodies); // so j·sizeof(T) fits an 8-bit index register
-		uint8_t found = 0;
+		uint8_t found = 0, near = 0;
 		for (uint8_t j = 0; j < n; ++j) {
-			if (j == i || (flags_[j] & body_trigger))
+			if (j == i)
 				continue;
 			if (hix < lox_[j] || lox > hix_[j] || hiy < loy_[j] || loy > hiy_[j] || hiz < loz_[j] || loz > hiz_[j])
 				continue;
-			out[found++] = j;
+			if (flags_[j] & body_trigger)
+				near = near_trigger;
+			else
+				out[found++] = j;
 		}
-		return found;
+		return uint8_t(found | near);
 	}
 
 	// The exact sweep of i along d against j, into `hit`. False if it misses, or if i
@@ -905,7 +965,9 @@ private:
 	T lox_[MaxBodies], hix_[MaxBodies], loy_[MaxBodies], hiy_[MaxBodies], loz_[MaxBodies], hiz_[MaxBodies]; // the bounds
 	T inv_mass_[MaxBodies], restitution_[MaxBodies];
 	uint8_t flags_[MaxBodies];
+	body_set touched_[MaxBodies]; // the triggers each touched during the last update
 	uint8_t count_ = 0;
+	uint8_t trigger_count_ = 0;
 
 	// Links, likewise.
 	link_type ltype_[MaxLinks];

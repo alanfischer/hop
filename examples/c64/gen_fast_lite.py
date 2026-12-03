@@ -134,17 +134,18 @@ BROADPHASE = '''\
 ; fast_broadphase{sfx}_6502: lite's broadphase for a {T} world.
 ;
 ;   uint8_t fast_broadphase{sfx}_6502(const hop::lite::broadphase_job{sfx} * job)
-;     job: __rc2, __rc3   result: A, how many candidates
+;     job: __rc2, __rc3   result: A, how many candidates, plus $80 (near_trigger)
+;     if a trigger's bounds meet the box
 ;   Clobbers __rc4, __rc5, A, X, Y.
 ;
 ; broadphase_job{sfx}: 0..{bp_d_end} d[3] ({R}), {bp_out} out, {bp_count} count, {bp_self} self, {bp_trig} trigger_flag.
 ;
 ; First the box the body sweeps through, grown by its extent: per axis, lo = p +
 ; min(d, 0) - e and hi = p + max(d, 0) + e, in {w}-byte arithmetic (the values are {bits}
-; bits). Then, for each other non-trigger body j, the bound tests in the order z, x,
+; bits). Then, for each other body j, the bound tests in the order z, x,
 ; y (the walls are thin along their normal, so the floor and ceiling are decided by
 ; the first pair), stopping at the first that fails; each is a {w}-byte signed
-; subtract. X holds j, Y holds {stride}*j.
+; subtract; a trigger that passes them only sets $80. X holds j, Y holds {stride}*j.
 	.section .text.fast_broadphase{sfx}_6502,"ax",@progbits
 	.globl fast_broadphase{sfx}_6502
 fast_broadphase{sfx}_6502:
@@ -169,6 +170,7 @@ fast_broadphase{sfx}_6502:
 {box_code}
 	lda #0
 	sta bp_found
+	sta bp_near
 	ldx #0
 .Lbp_loop:
 	cpx bp_self
@@ -177,13 +179,17 @@ fast_broadphase{sfx}_6502:
 .Lbp_other:
 	lda {{flags}},x
 	and bp_trig
-	beq .Lbp_solid
-	jmp .Lbp_next
-.Lbp_solid:
+	sta bp_is_trig
 	txa
 {index_shift}
 	tay
 {test_code}
+	lda bp_is_trig
+	beq .Lbp_candidate
+	lda #$80		; a trigger: only near_trigger
+	sta bp_near
+	jmp .Lbp_next
+.Lbp_candidate:
 	ldy bp_found		; a candidate
 	txa
 	sta (__rc4),y
@@ -195,6 +201,7 @@ fast_broadphase{sfx}_6502:
 	jmp .Lbp_loop
 .Lbp_done:
 	lda bp_found
+	ora bp_near
 	rts
 
 	.section .bss.fast_broadphase{sfx}_6502,"aw",@nobits
@@ -213,6 +220,10 @@ bp_self:
 bp_trig:
 	.zero 1
 bp_found:
+	.zero 1
+bp_near:
+	.zero 1
+bp_is_trig:
 	.zero 1
 '''
 
