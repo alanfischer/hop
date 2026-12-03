@@ -210,6 +210,20 @@ template <typename T> HOP_LITE_STEP int rb_faces(sweep_hit<T> & out, T * Q, cons
 
 }
 
+// How far rb_edges may scale a short move up, as 2^shift: 2^10, or less for a
+// fixed-point T whose range (max_raw) won't hold 2^(shift+1), as fixed8's ±128 won't.
+template <typename T, typename = void> struct rescale_limit {
+	static constexpr int shift = 10;
+};
+template <typename T> struct rescale_limit<T, std::void_t<decltype(T::max_raw)>> {
+	static constexpr int shift = [] {
+		int s = 10;
+		while ((int64_t(T::one_raw) << (s + 1)) > int64_t(T::max_raw) + 1)
+			--s;
+		return s;
+	}();
+};
+
 // The edges and corners reachable from Q: cylinder and sphere solves.
 template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * Q, const T * P, const T * D, const T * H, T r) {
 	using tr = scalar_traits<T>;
@@ -230,8 +244,7 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 	// 2^shift times sooner: the whole move ends at t' = 1/2^shift, and t = t'·2^shift.
 	T s[3] = { D[0], D[1], D[2] };
 	int shift = 0;
-	// 2^shift must stay in range, and 2^-shift above zero: fixed8 reaches ±128.
-	constexpr int max_shift = std::is_same_v<T, fixed8> ? 6 : 10;
+	constexpr int max_shift = rescale_limit<T>::shift;
 	{
 		T m = tr::max_val(tr::abs(s[0]), tr::max_val(tr::abs(s[1]), tr::abs(s[2])));
 		while (m < tr::half() && shift < max_shift && m > zero) {
@@ -330,9 +343,9 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	return out;
 }
 
-// Platform steps. A fixed12 world can hand some of its steps to platform routines
-// (on the 6502, assembly: see examples/c64), which must give exactly the results of
-// the C++ they replace. Define the hook macros to their names:
+// Platform steps. A fixed12 or fixed8 world can hand some of its steps to platform
+// routines (on the 6502, assembly: see examples/c64), which must give exactly the
+// results of the C++ they replace. Define the hook macros to their names, all four:
 //
 //   HOP_LITE_BIND(const world_arrays *)        called at the start of every update,
 //                                              with where the world's arrays are
@@ -341,42 +354,54 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 //   HOP_LITE_REFRESH_BOUNDS(uint8_t i)         as world::refresh_bounds
 //
 // and HOP_LITE_BIND8, _BROADPHASE8, _KICK8, _REFRESH_BOUNDS8 likewise for a fixed8
-// world (the *8 structs below).
+// world (world_arrays8, broadphase_job8, kick_job8).
 //
-// A world's arrays, as raw fixed12 values (each an int32_t holding 24 bits).
-struct world_arrays {
-	int32_t *px, *py, *pz, *vx, *vy, *vz, *ax, *ay, *az, *ex, *ey, *ez;
-	int32_t *lox, *hix, *loy, *hiy, *loz, *hiz;
+// A world's arrays, as raw values R: int32_t for fixed12 (24 bits), int16_t for fixed8.
+template <typename R> struct basic_world_arrays {
+	R *px, *py, *pz, *vx, *vy, *vz, *ax, *ay, *az, *ex, *ey, *ez;
+	R *lox, *hix, *loy, *hiy, *loz, *hiz;
 	uint8_t * flags;
 };
 // One broadphase: body `self` sweeps along d; candidates into `out`, how many returned.
-struct broadphase_job {
-	int32_t d[3];
+template <typename R> struct basic_broadphase_job {
+	R d[3];
 	uint8_t * out;
 	uint8_t count, self, trigger_flag;
 };
 // One kick: v += a·h for every body but those flagged `skip`, adding the precomputed
 // g·h when a component is exactly gravity's, and nothing when it is zero.
-struct kick_job {
-	int32_t h, gh[3], g[3];
+template <typename R> struct basic_kick_job {
+	R h, gh[3], g[3];
 	uint8_t count, skip;
 };
-// The same for a fixed8 world, its values int16_t: HOP_LITE_BIND8,
-// HOP_LITE_BROADPHASE8, HOP_LITE_KICK8 and HOP_LITE_REFRESH_BOUNDS8 hook its steps.
-struct world_arrays8 {
-	int16_t *px, *py, *pz, *vx, *vy, *vz, *ax, *ay, *az, *ex, *ey, *ez;
-	int16_t *lox, *hix, *loy, *hiy, *loz, *hiz;
-	uint8_t * flags;
+using world_arrays = basic_world_arrays<int32_t>;
+using broadphase_job = basic_broadphase_job<int32_t>;
+using kick_job = basic_kick_job<int32_t>;
+using world_arrays8 = basic_world_arrays<int16_t>;
+using broadphase_job8 = basic_broadphase_job<int16_t>;
+using kick_job8 = basic_kick_job<int16_t>;
+
+// The hooks a world of T calls, if any were defined for it.
+template <typename T> struct platform_steps {
+	static constexpr bool enabled = false;
 };
-struct broadphase_job8 {
-	int16_t d[3];
-	uint8_t * out;
-	uint8_t count, self, trigger_flag;
-};
-struct kick_job8 {
-	int16_t h, gh[3], g[3];
-	uint8_t count, skip;
-};
+#define HOP_LITE_PLATFORM_STEPS(T, R, BIND, BROADPHASE, KICK, REFRESH_BOUNDS)                \
+	template <> struct platform_steps<T> {                                                    \
+		static constexpr bool enabled = true;                                                 \
+		using raw = R;                                                                        \
+		static_assert(sizeof(T) == sizeof(R), #T " is its raw " #R);                          \
+		static void bind(const basic_world_arrays<R> * a) { BIND(a); }                        \
+		static uint8_t broadphase(const basic_broadphase_job<R> * j) { return BROADPHASE(j); } \
+		static void kick(const basic_kick_job<R> * j) { KICK(j); }                            \
+		static void refresh_bounds(uint8_t i) { REFRESH_BOUNDS(i); }                          \
+	};
+#if defined(HOP_LITE_BIND)
+HOP_LITE_PLATFORM_STEPS(fixed12, int32_t, HOP_LITE_BIND, HOP_LITE_BROADPHASE, HOP_LITE_KICK, HOP_LITE_REFRESH_BOUNDS)
+#endif
+#if defined(HOP_LITE_BIND8)
+HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, HOP_LITE_KICK8, HOP_LITE_REFRESH_BOUNDS8)
+#endif
+#undef HOP_LITE_PLATFORM_STEPS
 
 // Called for each bounce during a tick: the body that was moving (a), what it hit
 // (b), their closing speed along the normal, and the normal (out of b, toward a).
@@ -491,30 +516,16 @@ public:
 	// first half. Kicking the whole dt before the sweep instead would reflect a full
 	// tick of gravity at every bounce: an elastic ball gained ~1% of its height a bounce.
 	void update(T dt) {
-#if defined(HOP_LITE_BIND)
-		if constexpr (std::is_same_v<T, fixed12>) {
-			static_assert(sizeof(fixed12) == sizeof(int32_t), "fixed12 is its raw int32_t");
-			static_assert(MaxBodies * sizeof(int32_t) <= 256, "arrays are indexed by a byte");
-			auto raw = [](T * a) { return reinterpret_cast<int32_t *>(a); };
-			const world_arrays arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
-				                        raw(ex_), raw(ey_), raw(ez_), raw(lox_), raw(hix_), raw(loy_), raw(hiy_), raw(loz_), raw(hiz_),
-				                        flags_ };
-			HOP_LITE_BIND(&arrays);
+		if constexpr (platform_steps<T>::enabled) {
+			using R = typename platform_steps<T>::raw;
+			static_assert(MaxBodies * sizeof(R) <= 256, "arrays are indexed by a byte");
+			auto raw = [](T * a) { return reinterpret_cast<R *>(a); };
+			const basic_world_arrays<R> arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
+				                                 raw(ex_), raw(ey_), raw(ez_), raw(lox_), raw(hix_), raw(loy_), raw(hiy_), raw(loz_), raw(hiz_),
+				                                 flags_ };
+			platform_steps<T>::bind(&arrays);
 			in_update_ = true;
 		}
-#endif
-#if defined(HOP_LITE_BIND8)
-		if constexpr (std::is_same_v<T, fixed8>) {
-			static_assert(sizeof(fixed8) == sizeof(int16_t), "fixed8 is its raw int16_t");
-			static_assert(MaxBodies * sizeof(int16_t) <= 256, "arrays are indexed by a byte");
-			auto raw = [](T * a) { return reinterpret_cast<int16_t *>(a); };
-			const world_arrays8 arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
-				                         raw(ex_), raw(ey_), raw(ez_), raw(lox_), raw(hix_), raw(loy_), raw(hiy_), raw(loz_), raw(hiz_),
-				                         flags_ };
-			HOP_LITE_BIND8(&arrays);
-			in_update_ = true;
-		}
-#endif
 		if (!accel_valid_)
 			compute_accelerations();
 		const T half_dt = dt * tr::half();
@@ -677,22 +688,12 @@ private:
 	}
 
 	HOP_LITE_STEP void kick(T h) {
-#if defined(HOP_LITE_KICK)
-		if constexpr (std::is_same_v<T, fixed12>) {
-			const kick_job job { h.raw, { (gravity.x * h).raw, (gravity.y * h).raw, (gravity.z * h).raw },
-				                 { gravity.x.raw, gravity.y.raw, gravity.z.raw }, count_, body_static | body_trigger };
-			HOP_LITE_KICK(&job);
+		if constexpr (platform_steps<T>::enabled) {
+			const basic_kick_job<typename platform_steps<T>::raw> job { h.raw, { (gravity.x * h).raw, (gravity.y * h).raw, (gravity.z * h).raw },
+				                                                        { gravity.x.raw, gravity.y.raw, gravity.z.raw }, count_, body_static | body_trigger };
+			platform_steps<T>::kick(&job);
 			return;
 		}
-#endif
-#if defined(HOP_LITE_KICK8)
-		if constexpr (std::is_same_v<T, fixed8>) {
-			const kick_job8 job { h.raw, { (gravity.x * h).raw, (gravity.y * h).raw, (gravity.z * h).raw },
-				                  { gravity.x.raw, gravity.y.raw, gravity.z.raw }, count_, body_static | body_trigger };
-			HOP_LITE_KICK8(&job);
-			return;
-		}
-#endif
 		const T gxh = gravity.x * h, gyh = gravity.y * h, gzh = gravity.z * h;
 		for (uint8_t i = 0; i < count_; ++i) {
 			HOP_LITE_ASSUME(i < MaxBodies);
@@ -713,22 +714,12 @@ private:
 	// The box each body occupies, kept up to date as it moves, for the broadphase.
 	HOP_LITE_STEP void refresh_bounds(uint8_t i) {
 		HOP_LITE_ASSUME(i < MaxBodies);
-#if defined(HOP_LITE_REFRESH_BOUNDS)
-		if constexpr (std::is_same_v<T, fixed12>) {
+		if constexpr (platform_steps<T>::enabled) {
 			if (in_update_) { // only while update has the platform steps bound to this world
-				HOP_LITE_REFRESH_BOUNDS(i);
+				platform_steps<T>::refresh_bounds(i);
 				return;
 			}
 		}
-#endif
-#if defined(HOP_LITE_REFRESH_BOUNDS8)
-		if constexpr (std::is_same_v<T, fixed8>) {
-			if (in_update_) {
-				HOP_LITE_REFRESH_BOUNDS8(i);
-				return;
-			}
-		}
-#endif
 		lox_[i] = px_[i] - ex_[i];
 		hix_[i] = px_[i] + ex_[i];
 		loy_[i] = py_[i] - ey_[i];
@@ -783,18 +774,10 @@ private:
 	// extent), into `out`; returns how many. Triggers and i itself are left out.
 	HOP_LITE_STEP uint8_t broadphase(uint8_t i, const vec3<T> & d, uint8_t * out) const {
 		HOP_LITE_ASSUME(i < MaxBodies);
-#if defined(HOP_LITE_BROADPHASE)
-		if constexpr (std::is_same_v<T, fixed12>) {
-			const broadphase_job job { { d.x.raw, d.y.raw, d.z.raw }, out, count_, i, body_trigger };
-			return HOP_LITE_BROADPHASE(&job);
+		if constexpr (platform_steps<T>::enabled) {
+			const basic_broadphase_job<typename platform_steps<T>::raw> job { { d.x.raw, d.y.raw, d.z.raw }, out, count_, i, body_trigger };
+			return platform_steps<T>::broadphase(&job);
 		}
-#endif
-#if defined(HOP_LITE_BROADPHASE8)
-		if constexpr (std::is_same_v<T, fixed8>) {
-			const broadphase_job8 job { { d.x.raw, d.y.raw, d.z.raw }, out, count_, i, body_trigger };
-			return HOP_LITE_BROADPHASE8(&job);
-		}
-#endif
 		const T lox = (d.x < T {} ? px_[i] + d.x : px_[i]) - ex_[i], hix = (d.x < T {} ? px_[i] : px_[i] + d.x) + ex_[i];
 		const T loy = (d.y < T {} ? py_[i] + d.y : py_[i]) - ey_[i], hiy = (d.y < T {} ? py_[i] : py_[i] + d.y) + ey_[i];
 		const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];

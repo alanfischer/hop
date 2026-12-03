@@ -126,14 +126,25 @@ def capsule_shape(axis, half, r, n=6):
 			pts.append((end * ax + r * math.cos(ang), end * ay + r * math.sin(ang)))
 	return polygon(pts)
 
-SHAPES = [   # name, shape (mirrors bounce_scene.h)
-	("box", box_shape(0.5, 0.5, 0.5)),
-	("pendulum", capsule_shape(2, 0.75, 0.4)),
-	("leash", capsule_shape(0, 0.9, 0.3)),
-	("octa", octa_shape(0.5)),
-	("partner", circle_shape(0.4)),
-	("bola", circle_shape(0.35)),
-]
+BODIES = {   # the moving bodies' half extents and radii (mirrors bounce_scene.h's sizes)
+	"box": ((0.5, 0.5, 0.5), 0),
+	"pendulum": ((0, 0, 0.75), 0.4),
+	"leash": ((0.9, 0, 0), 0.3),
+	"octa": ((0, 0, 0), 0.5),  # a sphere, drawn as an octahedron
+	"partner": ((0, 0, 0), 0.4),
+	"bola": ((0, 0, 0), 0.35),
+}
+
+def body_shape(name):
+	h, r = BODIES[name]
+	if name == "octa": return octa_shape(r)
+	if not r: return box_shape(*h)
+	if any(h):
+		axis = max(range(3), key=lambda k: h[k])
+		return capsule_shape(axis, h[axis], r)
+	return circle_shape(r)
+
+SHAPES = [(name, body_shape(name)) for name in BODIES]
 
 # -- static lines --------------------------------------------------------------------
 
@@ -198,21 +209,17 @@ SPRITE_SHAPES = [("octa", [(-22, -20)]), ("pendulum", [(-22, -42), (-22, 0)]), (
 # can be: in the room with its collider clear of the walls, and the leash within its
 # rope of the anchor (a hard limit in lite); mirrors bounce_scene.h. Its largest scale
 # there, from the nearest depth step, less one step for a body pressed into a wall.
-BODY_REACH = {  # half extents, radius, (rope anchor, length) or None
-	"octa": ((0, 0, 0), 0.5, None),
-	"pendulum": ((0, 0, 0.75), 0.4, None),
-	"leash": ((0.9, 0, 0), 0.3, ((-1.5, -1, 6), 3.0)),
-	"box": ((0.5, 0.5, 0.5), 0, None),
-}
+ROPES = {"leash": (dict(ANCHORS)["leash_anchor"], 3.0)}  # anchor, length
 
 def scale_at(p):
 	i = int(math.floor((cam(p)[2] - Z_LO) * 16))
 	return SCALE[max(0, min(NZ - 1, i - 1))]
 
 def largest_scale(name):
-	h, r, rope = BODY_REACH[name]
-	lo = [-3 + h[k] + r for k in range(2)] + [h[2] + r]
-	hi = [3 - h[k] - r for k in range(2)] + [6 - h[2] - r]
+	h, r = BODIES[name]
+	rope = ROPES.get(name)
+	lo = [min(c[k] for c in ROOM) + h[k] + r for k in range(3)]
+	hi = [max(c[k] for c in ROOM) - h[k] - r for k in range(3)]
 	n = 60
 	best = 0
 	for i, j, k in itertools.product(range(n + 1), repeat=3):
@@ -240,7 +247,8 @@ def hull_edges(pts):
 	ring = half(order)[:-1] + half(order[::-1])[:-1]
 	return [(ring[k], ring[(k + 1) % len(ring)]) for k in range(len(ring))]
 
-def sprite_images(name, offsets, scale, check=True):
+def sprite_images(name, offsets, scale):
+	"""The images at this scale, or None if the shape doesn't fit its sprites."""
 	verts, edges = dict(SHAPES)[name]
 	if name == "octa":  # its inner edges would only clutter it
 		edges = hull_edges(verts)
@@ -255,7 +263,6 @@ def sprite_images(name, offsets, scale, check=True):
 					img[r * 3 + c // 8] |= 0x80 >> (c & 7)
 					placed = True
 			if not placed:
-				assert not check, (name, scale, x, y)
 				return None
 	return images
 
@@ -267,16 +274,16 @@ def bucket_images(name, offsets):
 	for b in range(SPRITE_BUCKETS):
 		want = min(128 + 16 * b + 8, max(top, 128 + 16 * b))
 		s = want
-		while not sprite_images(name, offsets, s, check=False): s -= 1
+		while not (images := sprite_images(name, offsets, s)): s -= 1
 		if s < want and want <= top:
 			print(f"{name}: bucket {b} drawn at scale {s}, not {want}: {100 * s / want:.0f}% of its size", file=sys.stderr)
-		out.append(sprite_images(name, offsets, s))
+		out.append(images)
 	print(f"{name}: scale {top} at most", file=sys.stderr)
 	return out
 
 p("// The spheres drawn as sprites: their radii, in the same half pixels at scale 256")
-for name, r in (("partner", 0.4), ("bola", 0.35)):
-	p(f"constexpr uint8_t {name}_radius_hp = {round(2 * BASE * r)};")
+for name in ("partner", "bola"):
+	p(f"constexpr uint8_t {name}_radius_hp = {round(2 * BASE * BODIES[name][1])};")
 p("")
 p("// The other moving bodies' sprites, doubled: octa; pendulum top, bottom; leash; box;")
 p("// each at the middle of each scale bucket, (scale - 128) >> 4.")

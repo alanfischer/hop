@@ -6,7 +6,8 @@
 ;
 ; The steps address the world's arrays directly (lda px+1,y): every fl_site_N below
 ; is an instruction whose operand fast_lite_bind8 fills in with an array's address.
-; Arrays hold fixed8 values, 2 bytes each, so body j's value is at 2*j.
+; Arrays hold fixed8 values, 2 bytes each, so
+; body j's value is at 2*j.
 
 ; ---------------------------------------------------------------------------------
 ; fast_lite_bind8: patch every site with its array's address.
@@ -456,8 +457,8 @@ bp_found:
 ;   void fast_kick8_6502(const hop::lite::kick_job8 * job)   job: __rc2, __rc3
 ;   Clobbers __rc2 .. __rc17, A, X, Y (the multiply's).
 ;
-; kick_job8: 0 h, 2 gh[3], 8 g[3] (int16), 14 count, 15 skip. The loop's state is
-; in memory, not zero page: the multiply clobbers __rc4 .. __rc17.
+; kick_job8: 0 h, 2 gh[3], 8 g[3] (int16), 14 count, 15 skip.
+; The loop's state is in memory, not zero page: the multiply clobbers __rc4 .. __rc17.
 	.section .text.fast_kick8_6502,"ax",@progbits
 	.globl fast_kick8_6502
 fast_kick8_6502:
@@ -647,8 +648,9 @@ kk_dv:
 	.zero 2
 
 ; ---------------------------------------------------------------------------------
-; fast_refresh_bounds8_6502: lite's refresh_bounds: body i's bounds from its position
-; and extent, lo = p - e and hi = p + e per axis, each a 2-byte fixed8.
+; fast_refresh_bounds8_6502: lite's refresh_bounds: body i's bounds from its
+; position and extent, lo = p - e and hi = p + e per axis, each written as a full
+; 2-byte fixed8.
 ;
 ;   void fast_refresh_bounds8_6502(uint8_t i)   i: A
 ;   Clobbers A, X.

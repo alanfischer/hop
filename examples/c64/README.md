@@ -17,17 +17,17 @@ Measured with `./build.sh render` on the simulator:
 
 | per 150 ms tick | cycles |
 |---|---|
-| physics | 135,000 |
+| physics | 132,000 |
 | projecting the 7 moving bodies, the trigger pad test, and the steps between ticks | 53,000 |
 | per frame: the line list (4 lines) | 1,600 |
 | per frame: erasing the last frame in this buffer | 7,000 |
 | per frame: drawing (~145 pixels) | 7,000 |
 | per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 2,500 |
-| **total, four frames** | **261,000**: 15.1 frames a second, the scene moving at 57% of real time |
+| **total, four frames** | **258,000**: 15.3 frames a second, the scene moving at 57% of real time |
 
 The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
 `TICK_MILLI` in `render.h`; `fixed8` is stable for minutes at 150 ms and less, not
-at 200). A frame costs ~19,000 cycles, a tick ~186,000 before its frames:
+at 200). A frame costs ~19,000 cycles, a tick ~185,000 before its frames:
 
 | frames a tick | 150 ms ticks | 100 ms ticks |
 |---|---|---|
@@ -142,8 +142,8 @@ Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 50 ticks
 | | |
 |---|---|
 | code + data (whole program, with `printf`) | 34 KB at `-O2` |
-| cycles per tick, mean / worst | 138,000 / 324,000 |
-| cycles per simulated second | 830,000: the physics runs at 118% of real time on a PAL C64 (~985,000 cycles a second) |
+| cycles per tick, mean / worst | 135,000 / 312,000 |
+| cycles per simulated second | 809,000: the physics runs at 121% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 `fixed8` ([`hop::fixed8`](../../include/hop/fixed8.h)) is Q8.8 in 16 bits: ±128 m at
@@ -275,7 +275,8 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
     6502: ~5,300).
 - `fast_fixed8.h`, `fast_fixed8_6502.s` — `fixed8` arithmetic in 6502 assembly, through
   its `HOP_FIXED8_*` hooks, the same bits as hop's own: multiply (at most four 8×8
-  products, ~400 cycles), divide (~1,400) and square root (~1,500).
+  products, ~400 cycles), divide (~1,100: a quotient that fits 16 bits skips the first
+  8 of 24 steps) and square root (~1,500).
   `test_fast_fixed8_6502.cpp` checks them on the simulator against hop's C++.
 - `fast_lite.h`, `fast_lite_6502.s`, `fast_lite8_6502.s` — `hop::lite`'s broadphase,
   kick and bounds refresh in 6502 assembly, for `fixed12` and `fixed8` worlds, plugged

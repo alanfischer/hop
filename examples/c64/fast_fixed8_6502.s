@@ -187,7 +187,9 @@ fast_mul8_6502:
 ; Restoring division of |a|*2^8 (24 bits, in __rc12 .. __rc14) by |b|: each step
 ; shifts the dividend's top bit into the remainder (__rc6, __rc7, and the carry for
 ; its 17th bit) and the quotient bit in behind it, so after 24 steps __rc12 .. __rc14
-; hold the quotient, whose low 16 bits are the result before its sign.
+; hold the quotient, whose low 16 bits are the result before its sign. When |b| is
+; past |a|'s high byte (every quotient that fits 16 bits), the first 8 steps
+; subtract nothing and only move that byte into the remainder: start after them.
 	.section .text.fast_div8_6502,"ax",@progbits
 	.globl fast_div8_6502
 fast_div8_6502:
@@ -231,13 +233,28 @@ fast_div8_6502:
 .Ld_b_pos:
 	lda #0
 	sta mos8(__rc12)	; |a| * 2^8
-	sta mos8(__rc6)		; the remainder
-	sta mos8(__rc7)
+	sta mos8(__rc7)		; the remainder
+	lda mos8(__rc3)
+	bne .Ld_short		; |b| > |a|'s high byte?
+	lda mos8(__rc5)
+	cmp mos8(__rc2)
+	bcc .Ld_short
+	lda #0
+	sta mos8(__rc6)
 	lda mos8(__rc4)
 	sta mos8(__rc13)
 	lda mos8(__rc5)
 	sta mos8(__rc14)
 	ldx #24
+	bne .Ld_step		; always
+.Ld_short:			; as after 8 steps: the high byte in the remainder
+	lda mos8(__rc5)
+	sta mos8(__rc6)
+	lda #0
+	sta mos8(__rc13)
+	lda mos8(__rc4)
+	sta mos8(__rc14)
+	ldx #16
 .Ld_step:
 	asl mos8(__rc12)
 	rol mos8(__rc13)

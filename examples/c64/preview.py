@@ -11,7 +11,7 @@ import sys
 from PIL import Image
 
 BLUE, LIGHT_BLUE = (0x35, 0x28, 0x79), (0x6C, 0x5E, 0xB5)   # VICE's palette
-COLOURS = {6: BLUE, 7: (0xB8, 0xC7, 0x6F), 14: LIGHT_BLUE}  # the sprites': yellow on the pad
+COLOURS = {7: (0xB8, 0xC7, 0x6F), 14: LIGHT_BLUE}  # the sprites': yellow on the pad
 BORDER = 32
 
 BITMAP, SPRITES = 8000, 8

@@ -91,7 +91,6 @@ int main() {
 		}
 	}
 	io_in();
-	for (uint8_t i = 0; i < c64r::n_sprites; ++i) reg(0xD027 + i) = 14; // light blue
 	reg(0xD01C) = 0;                                                   // hi-res, not multicolour
 	reg(0xD01B) = 0;                                                   // in front of the bitmap
 	reg(0xD015) = (1 << c64r::n_sprites) - 1;                          // on (off-screen until placed)

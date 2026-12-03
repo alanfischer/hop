@@ -29,12 +29,6 @@ constexpr uint8_t width = 255, height = 199; // largest coordinates
 inline uint8_t clamp_to(int16_t v, uint8_t hi) { return v < 0 ? 0 : v > hi ? hi : uint8_t(v); }
 inline uint8_t clamp_to(int32_t v, uint8_t hi) { return v < 0 ? 0 : v > hi ? hi : uint8_t(v); }
 
-inline view project(const hop::vec3<fixed12> & p);
-// A fixed8 position as fixed12, exactly: 4 more fraction bits.
-inline view project(const hop::vec3<hop::fixed8> & p) {
-	auto widen = [](hop::fixed8 v) { return fixed12::from_raw(int32_t(uint32_t(int32_t(v.raw)) << 4)); };
-	return project(hop::vec3<fixed12>(widen(p.x), widen(p.y), widen(p.z)));
-}
 inline view project(const hop::vec3<fixed12> & p) {
 	const fixed12 dx = fixed12::from_raw(p.x.raw - target_x), dy = fixed12::from_raw(p.y.raw - target_y), dz = fixed12::from_raw(p.z.raw - target_z);
 	const fixed12 X = dx * fixed12::from_raw(right_x) + dy * fixed12::from_raw(right_y);
@@ -45,6 +39,11 @@ inline view project(const hop::vec3<fixed12> & p) {
 	const fixed12 ppm = fixed12::from_raw(int32_t(pixels_per_metre_16[i]));
 	const int32_t sx = (center_x + (X * ppm).raw * 16 + 2048) >> 12, sy = (center_y - (Y * ppm).raw * 16 + 2048) >> 12;
 	return { clamp_to(sx, width), clamp_to(sy, height), outline_scale[i] };
+}
+// A fixed8 position as fixed12, exactly: 4 more fraction bits.
+inline view project(const hop::vec3<hop::fixed8> & p) {
+	auto widen = [](hop::fixed8 v) { return fixed12::from_raw(int32_t(uint32_t(int32_t(v.raw)) << 4)); };
+	return project(hop::vec3<fixed12>(widen(p.x), widen(p.y), widen(p.z)));
 }
 
 struct line_list {
@@ -76,10 +75,8 @@ inline void add_outline(line_list & out, const outline & o, view at) { out.n += 
 inline void add_outline(line_list & out, const outline & o, view at) { add_outline_c(out, o, at); }
 #endif
 
-// The moving bodies, in the order the views below keep them, with their outlines.
+// The moving bodies, in the order the views below keep them.
 enum : uint8_t { box, pendulum, leash, octa, partner, bola_a, bola_b, n_bodies };
-inline const outline * const body_outline[n_bodies] = { &box_outline, &pendulum_outline, &leash_outline, &octa_outline,
-	&partner_outline, &bola_outline, &bola_outline };
 
 // Whether a moving body touches the trigger pad: world::overlaps's test (does the
 // body's rounded box reach the pad's?), with the same result, on the raw numbers and
@@ -156,12 +153,19 @@ struct scene_view {
 	uint8_t on_pad;
 };
 
+// The scene's world index of each moving body, in the order above.
+struct body_indices {
+	uint8_t of[n_bodies];
+	template <typename Scene>
+	explicit body_indices(const Scene & s) : of { s.box, s.pendulum, s.leash, s.octa, s.partner, s.bola_a, s.bola_b } {}
+};
+
 template <typename Scene> scene_view project_scene(const Scene & s) {
-	const uint8_t index[n_bodies] = { s.box, s.pendulum, s.leash, s.octa, s.partner, s.bola_a, s.bola_b };
+	const body_indices index(s);
 	scene_view v;
 	v.on_pad = 0;
 	for (uint8_t i = 0; i < n_bodies; ++i) {
-		const auto p = s.world.get_position(index[i]);
+		const auto p = s.world.get_position(index.of[i]);
 		v.body[i] = project(p);
 		if (touches_pad(p, i)) v.on_pad |= uint8_t(1 << i);
 	}

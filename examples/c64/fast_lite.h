@@ -15,12 +15,15 @@
 // Declared before lite.h, which names them in templates.
 namespace hop {
 namespace lite {
-struct world_arrays;
-struct broadphase_job;
-struct kick_job;
-struct world_arrays8;
-struct broadphase_job8;
-struct kick_job8;
+template <typename R> struct basic_world_arrays;
+template <typename R> struct basic_broadphase_job;
+template <typename R> struct basic_kick_job;
+using world_arrays = basic_world_arrays<int32_t>;
+using broadphase_job = basic_broadphase_job<int32_t>;
+using kick_job = basic_kick_job<int32_t>;
+using world_arrays8 = basic_world_arrays<int16_t>;
+using broadphase_job8 = basic_broadphase_job<int16_t>;
+using kick_job8 = basic_kick_job<int16_t>;
 } // namespace lite
 } // namespace hop
 extern "C" void fast_lite_bind(const hop::lite::world_arrays * arrays);

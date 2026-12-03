@@ -669,29 +669,15 @@ template <> struct scalar_traits<fixed8> {
 
 	static constexpr fixed8 abs(fixed8 v) { return v.raw < 0 ? -v : v; }
 
-	// Exact floor(sqrt(raw · 2^8)), digit by digit, as fixed12's: the radicand raw·2^8
-	// is 23 bits, fed in two bits at a time from the top of n; the root stays under
-	// 2^12 and the remainder under 2^13. A platform can supply its own through
-	// HOP_FIXED8_SQRT_RAW (raw in, raw root out, 0 for raw ≤ 0).
+	// Exact floor(sqrt(raw · 2^8)): fixed12's floor(sqrt(raw · 2^12)) of the same raw,
+	// which is 4 times as much, over 4 (floor(floor(4y) / 4) = floor(y)). A platform
+	// can supply its own through HOP_FIXED8_SQRT_RAW (raw in, raw root out, 0 for
+	// raw ≤ 0).
 	static fixed8 sqrt(fixed8 v) {
 #if defined(HOP_FIXED8_SQRT_RAW)
 		return fixed8::from_raw(HOP_FIXED8_SQRT_RAW(v.raw));
 #endif
-		if (v.raw <= 0)
-			return zero();
-		uint32_t n = static_cast<uint32_t>(v.raw) << 16; // the radicand's bit 23 at bit 31
-		uint32_t root = 0, rem = 0;
-		for (int pair = 0; pair < 12; ++pair) {
-			rem = (rem << 2) | (n >> 30);
-			n <<= 2;
-			root <<= 1;
-			const uint32_t trial = (root << 1) | 1u;
-			if (rem >= trial) {
-				rem -= trial;
-				root |= 1u;
-			}
-		}
-		return fixed8::from_raw(static_cast<int32_t>(root));
+		return fixed8::from_raw(scalar_traits<fixed12>::sqrt(fixed12::from_raw(v.raw)).raw >> 2);
 	}
 
 	// Trig through fixed16's polynomials: Q8.8 → Q16.16 is an 8-bit shift each way.
