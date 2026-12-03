@@ -42,6 +42,7 @@ SECTIONS {
     .basic_header : { *(.basic_header) } >ram
     .text : {
         *(.text.main) /* 20 KB: first, so the rest packs around it */
+        *(.text.draw_lines_x .text.draw_lines_y) /* named, or lld spills them past the room left here */
         INCLUDE text-sections.ld
     } >ram
     .text.more : { *(.text .text.*) } >ram2

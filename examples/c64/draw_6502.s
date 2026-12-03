@@ -14,9 +14,18 @@
 ; writes its edges to out as lines; it returns how many.
 ;
 ; Zero page: llvm-mos's caller-saved registers. In draw_lines: __rc2/3 the list,
-; __rc4/5 the byte at the current pixel's row 0 of its cell, Y the row within the
-; cell, __rc8 the pixel's bit; in its loops, X is the error, __rc9 the long side,
-; __rc10 the short side, __rc11 pixels left.
+; __rc6 lines left, __rc7 the bitmap's page, __rc12-15 the line's x0, y0, x1, y1,
+; __rc16 scratch. In the pixel loops: __rc4/5 the byte at the current pixel's row 0
+; of its cell, Y the row within the cell, X the pixels left, __rc9 the long side,
+; __rc10 the short side, __rc11 the error, __rc8 the pixel's bit (along y only: along
+; x the loops are unrolled by bit), __rc17/18 the loop's entry.
+;
+; Each line is drawn in one of four loops: along x going down or up the screen,
+; along y going right or left. Along x the loop is unrolled eight times, one copy for
+; each bit of a byte; along y, one for each row of a cell, so neither tests where it
+; is but at a cell's edge. The carry is kept set through the loops, so the error's
+; subtraction needs no sec: after the error's step back (adding the long side) it is
+; set again, since the error stays in 0..long side.
 
 	.section .text.draw_lines,"ax",@progbits
 	.globl draw_lines
@@ -24,8 +33,7 @@ draw_lines:
 	sta mos8(__rc6)		; lines left
 	stx mos8(__rc7)		; bitmap page
 	cmp #0
-	bne .Lnext
-	rts
+	beq .Lend
 .Lnext:
 	ldy #0
 	lda (__rc2),y
@@ -49,275 +57,17 @@ draw_lines:
 .Lsame_page:
 	dec mos8(__rc6)
 	bne .Lnext
+.Lend:
 	rts
 
-; One line. __rc9 = |x1 - x0|, __rc10 = |y1 - y0|.
-.Lline:
-	lda mos8(__rc14)
-	sec
-	sbc mos8(__rc12)
-	bcs .Ldx
-	eor #$ff
-	adc #1			; carry clear: the negation
-.Ldx:
-	sta mos8(__rc9)
-	lda mos8(__rc15)
-	sec
-	sbc mos8(__rc13)
-	bcs .Ldy
-	eor #$ff
-	adc #1
-.Ldy:
-	sta mos8(__rc10)
-	cmp mos8(__rc9)
-	bcc .Lx_major		; dy < dx
-	beq .Lx_major		; dy = dx: along x too
-	jmp .Ly_major
-
-; Along x: left to right. Starting from (x1, y1) instead when x1 < x0, it plots the
-; first n of its n + 1 pixels, else the last n.
-.Lx_major:
-	lda mos8(__rc9)
-	bne .Lx_some
-	rts			; a single point: no pixels
-.Lx_some:
-	ldx #0			; advance first
-	lda mos8(__rc14)
-	cmp mos8(__rc12)
-	bcs .Lx_ordered
-	jsr .Lswap
-	ldx #$80		; plot first
-.Lx_ordered:
-	stx mos8(__rc17)
-	jsr .Lstart
-	lda mos8(__rc9)
-	lsr
-	tax			; error: half the long side
-	lda mos8(__rc9)
-	bit mos8(__rc17)
-	bmi .Lx_count
-	clc
-	adc #1			; 256 for a 255-pixel line: 0, which counts as 256
-.Lx_count:
-	sta mos8(__rc11)
-	lda mos8(__rc15)
-	cmp mos8(__rc13)
-	bcc .Lx_up
-	bit mos8(__rc17)
-	bmi .Lxd_plot
-	jmp .Lxd_adv
-.Lx_up:
-	bit mos8(__rc17)
-	bpl .Lx_up_adv
-	jmp .Lxu_plot
-.Lx_up_adv:
-	jmp .Lxu_adv
-
-; Along x, y going down the screen.
-.Lxd_plot:
-	lda (__rc4),y
-	eor mos8(__rc8)
-	sta (__rc4),y
-.Lxd_adv:
-	lsr mos8(__rc8)		; next pixel right
-	bcc .Lxd_err
-	ror mos8(__rc8)		; into the next cell: $80, carry clear
-	lda mos8(__rc4)
-	adc #8
-	sta mos8(__rc4)
-	bcc .Lxd_err
-	inc mos8(__rc5)
-.Lxd_err:
-	txa
-	sec
-	sbc mos8(__rc10)
-	tax
-	bcs .Lxd_next
-	adc mos8(__rc9)		; carry clear
-	tax
-	iny			; next row down
-	cpy #8
-	bne .Lxd_next
-	ldy #0
-	clc
-	lda mos8(__rc4)
-	adc #$40		; + 320: the next row of cells
-	sta mos8(__rc4)
-	lda mos8(__rc5)
-	adc #$01
-	sta mos8(__rc5)
-.Lxd_next:
-	dec mos8(__rc11)
-	bne .Lxd_plot
-	rts
-
-; Along x, y going up.
-.Lxu_plot:
-	lda (__rc4),y
-	eor mos8(__rc8)
-	sta (__rc4),y
-.Lxu_adv:
-	lsr mos8(__rc8)
-	bcc .Lxu_err
-	ror mos8(__rc8)
-	lda mos8(__rc4)
-	adc #8
-	sta mos8(__rc4)
-	bcc .Lxu_err
-	inc mos8(__rc5)
-.Lxu_err:
-	txa
-	sec
-	sbc mos8(__rc10)
-	tax
-	bcs .Lxu_next
-	adc mos8(__rc9)
-	tax
-	dey			; next row up
-	bpl .Lxu_next
-	ldy #7
-	sec
-	lda mos8(__rc4)
-	sbc #$40
-	sta mos8(__rc4)
-	lda mos8(__rc5)
-	sbc #$01
-	sta mos8(__rc5)
-.Lxu_next:
-	dec mos8(__rc11)
-	bne .Lxu_plot
-	rts
-
-; Along y: top to bottom, likewise. The long side becomes __rc9, the short __rc10.
-.Ly_major:
-	ldx mos8(__rc9)
-	sta mos8(__rc9)
-	stx mos8(__rc10)
-	ldx #0
-	lda mos8(__rc15)
-	cmp mos8(__rc13)
-	bcs .Ly_ordered
-	jsr .Lswap
-	ldx #$80
-.Ly_ordered:
-	stx mos8(__rc17)
-	jsr .Lstart
-	lda mos8(__rc9)
-	lsr
-	tax
-	lda mos8(__rc9)
-	bit mos8(__rc17)
-	bmi .Ly_count
-	clc
-	adc #1
-.Ly_count:
-	sta mos8(__rc11)
-	lda mos8(__rc14)
-	cmp mos8(__rc12)
-	bcc .Ly_left
-	bit mos8(__rc17)
-	bmi .Lyr_plot
-	jmp .Lyr_adv
-.Ly_left:
-	bit mos8(__rc17)
-	bpl .Ly_left_adv
-	jmp .Lyl_plot
-.Ly_left_adv:
-	jmp .Lyl_adv
-
-; Along y, x going right.
-.Lyr_plot:
-	lda (__rc4),y
-	eor mos8(__rc8)
-	sta (__rc4),y
-.Lyr_adv:
-	iny
-	cpy #8
-	bne .Lyr_err
-	ldy #0
-	clc
-	lda mos8(__rc4)
-	adc #$40
-	sta mos8(__rc4)
-	lda mos8(__rc5)
-	adc #$01
-	sta mos8(__rc5)
-.Lyr_err:
-	txa
-	sec
-	sbc mos8(__rc10)
-	tax
-	bcs .Lyr_next
-	adc mos8(__rc9)
-	tax
-	lsr mos8(__rc8)
-	bcc .Lyr_next
-	ror mos8(__rc8)
-	lda mos8(__rc4)
-	adc #8
-	sta mos8(__rc4)
-	bcc .Lyr_next
-	inc mos8(__rc5)
-.Lyr_next:
-	dec mos8(__rc11)
-	bne .Lyr_plot
-	rts
-
-; Along y, x going left.
-.Lyl_plot:
-	lda (__rc4),y
-	eor mos8(__rc8)
-	sta (__rc4),y
-.Lyl_adv:
-	iny
-	cpy #8
-	bne .Lyl_err
-	ldy #0
-	clc
-	lda mos8(__rc4)
-	adc #$40
-	sta mos8(__rc4)
-	lda mos8(__rc5)
-	adc #$01
-	sta mos8(__rc5)
-.Lyl_err:
-	txa
-	sec
-	sbc mos8(__rc10)
-	tax
-	bcs .Lyl_next
-	adc mos8(__rc9)
-	tax
-	asl mos8(__rc8)		; next pixel left
-	bcc .Lyl_next
-	rol mos8(__rc8)		; into the previous cell: $01, carry clear
-	sec
-	lda mos8(__rc4)
-	sbc #8
-	sta mos8(__rc4)
-	bcs .Lyl_next
-	dec mos8(__rc5)
-.Lyl_next:
-	dec mos8(__rc11)
-	bne .Lyl_plot
-	rts
-
-; Exchange the ends: (x0, y0) is where drawing starts.
-.Lswap:
-	lda mos8(__rc12)
-	ldy mos8(__rc14)
-	sta mos8(__rc14)
-	sty mos8(__rc12)
-	lda mos8(__rc13)
-	ldy mos8(__rc15)
-	sta mos8(__rc15)
-	sty mos8(__rc13)
-	rts
-
-; The pixel at (x0, y0): __rc4/5 its cell's row 0, Y its row in the cell, __rc8 its bit.
-.Lstart:
-	ldy mos8(__rc13)
-	lda mos8(__rc12)
+; Starts a loop at the pixel (sx, sy): __rc4/5 its cell's row 0, Y its row, and the
+; loop's entry from a table indexed by its bit (along x) or its row (along y). The
+; long side is in __rc9 and the short in __rc10. adv: 1 to enter at the step past the
+; first pixel (which isn't drawn), with a count one more than the long side; 0 to
+; start by drawing it, and stop before the last.
+.macro START_X sx, sy, table, adv
+	ldy mos8(\sy)
+	lda mos8(\sx)
 	and #$f8		; (x / 8) * 8: the cell's offset in its row of cells
 	clc
 	adc line_row_lo,y
@@ -325,19 +75,415 @@ draw_lines:
 	lda line_row_hi,y
 	adc mos8(__rc7)
 	sta mos8(__rc5)
-	lda mos8(__rc12)
+	tya
+	and #7
+	tay
+	lda mos8(\sx)
+	and #7
+	asl
+	tax
+	lda \table,x
+	sta mos8(__rc17)
+	lda \table+1,x
+	sta mos8(__rc18)
+	lda mos8(__rc9)
+	lsr
+	sta mos8(__rc11)	; error: half the long side
+	ldx mos8(__rc9)
+	.if \adv
+	inx			; 256 for a 255-pixel line: 0, which counts as 256
+	.endif
+	sec
+	jmp (__rc17)
+.endm
+
+.macro START_Y sx, sy, table, adv
+	ldy mos8(\sy)
+	lda mos8(\sx)
+	and #$f8
+	clc
+	adc line_row_lo,y
+	sta mos8(__rc4)
+	lda line_row_hi,y
+	adc mos8(__rc7)
+	sta mos8(__rc5)
+	lda mos8(\sx)
 	and #7
 	tax
 	lda .Lbits,x
 	sta mos8(__rc8)
-	lda mos8(__rc13)
+	tya
 	and #7
 	tay
+	asl
+	tax
+	lda \table,x
+	sta mos8(__rc17)
+	lda \table+1,x
+	sta mos8(__rc18)
+	lda mos8(__rc9)
+	lsr
+	sta mos8(__rc11)
+	ldx mos8(__rc9)
+	.if \adv
+	inx
+	.endif
+	sec
+	jmp (__rc17)
+.endm
+
+; One line. Which end it's drawn from, and which loop, by the signs of x1 - x0 and
+; y1 - y0: along x when |dx| >= |dy|, from the leftmost end (the topmost along y);
+; from (x0, y0) it skips that first pixel, from (x1, y1) it stops short of (x0, y0).
+.Lline:
+	lda mos8(__rc14)
+	sec
+	sbc mos8(__rc12)
+	bcs .Lx_pos
+	jmp .Lx_neg
+.Lx_pos:
+	sta mos8(__rc16)	; dx = x1 - x0 >= 0
+	lda mos8(__rc15)
+	sec
+	sbc mos8(__rc13)
+	bcs .Lpp
+	jmp .Lxp_yn
+.Lpp:				; dx >= 0, dy >= 0
+	cmp mos8(__rc16)
+	beq .Lpp_x
+	bcs .Lpp_y
+.Lpp_x:				; along x, from (x0, y0), down
+	sta mos8(__rc10)
+	lda mos8(__rc16)
+	bne .Lpp_some
+	rts			; a single point: no pixels
+.Lpp_some:
+	sta mos8(__rc9)
+	START_X __rc12, __rc13, .Lxd_adv, 1
+.Lpp_y:				; along y, from (x0, y0), right
+	sta mos8(__rc9)
+	lda mos8(__rc16)
+	sta mos8(__rc10)
+	START_Y __rc12, __rc13, .Lyr_adv, 1
+
+.Lxp_yn:			; dx >= 0, dy < 0
+	eor #$ff
+	adc #1			; carry clear: the negation
+	cmp mos8(__rc16)
+	beq .Lpn_x
+	bcs .Lpn_y
+.Lpn_x:				; along x, from (x0, y0), up
+	sta mos8(__rc10)
+	lda mos8(__rc16)
+	sta mos8(__rc9)
+	START_X __rc12, __rc13, .Lxu_adv, 1
+.Lpn_y:				; along y, from (x1, y1), left
+	sta mos8(__rc9)
+	lda mos8(__rc16)
+	sta mos8(__rc10)
+	START_Y __rc14, __rc15, .Lyl_plot, 0
+
+.Lx_neg:
+	eor #$ff
+	adc #1
+	sta mos8(__rc16)	; dx = x0 - x1 > 0
+	lda mos8(__rc15)
+	sec
+	sbc mos8(__rc13)
+	bcs .Lnp
+	jmp .Lxn_yn
+.Lnp:				; dx < 0, dy >= 0
+	cmp mos8(__rc16)
+	beq .Lnp_x
+	bcs .Lnp_y
+.Lnp_x:				; along x, from (x1, y1), up
+	sta mos8(__rc10)
+	lda mos8(__rc16)
+	sta mos8(__rc9)
+	START_X __rc14, __rc15, .Lxu_plot, 0
+.Lnp_y:				; along y, from (x0, y0), left
+	sta mos8(__rc9)
+	lda mos8(__rc16)
+	sta mos8(__rc10)
+	START_Y __rc12, __rc13, .Lyl_adv, 1
+
+.Lxn_yn:			; dx < 0, dy < 0
+	eor #$ff
+	adc #1
+	cmp mos8(__rc16)
+	beq .Lnn_x
+	bcs .Lnn_y
+.Lnn_x:				; along x, from (x1, y1), down
+	sta mos8(__rc10)
+	lda mos8(__rc16)
+	sta mos8(__rc9)
+	START_X __rc14, __rc15, .Lxd_plot, 0
+.Lnn_y:				; along y, from (x1, y1), right
+	sta mos8(__rc9)
+	lda mos8(__rc16)
+	sta mos8(__rc10)
+	START_Y __rc14, __rc15, .Lyr_plot, 0
+
+; The error's step: carry set on entry, and again after; carry clear (the short side's
+; step is due) falls through, with the error stepped back.
+.macro ERROR_STEP
+	lda mos8(__rc11)
+	sbc mos8(__rc10)
+	sta mos8(__rc11)
+.endm
+.macro ERROR_BACK
+	adc mos8(__rc9)		; carry clear
+	sta mos8(__rc11)	; carry set again
+.endm
+
+	.section .text.draw_lines_x,"ax",@progbits
+; (The loops are in sections of their own, which the C64's linker script can place
+; apart, in what room is left.)
+
+; Along x, y going down the screen: copy b draws bit b of the byte, the next copy the
+; pixel to its right.
+.macro XD b, next, done
+.Lxd_p\b:
+	lda (__rc4),y
+	eor #($80 >> \b)
+	sta (__rc4),y
+.Lxd_a\b:
+	dex
+	beq \done
+	ERROR_STEP
+	bcs \next
+	ERROR_BACK
+	iny			; next row down
+	cpy #8
+	bne 1f
+	jsr .Lcell_down
+1:	sec
+.endm
+
+.Lxd_done0:
 	rts
+	XD 0, .Lxd_p1, .Lxd_done0
+	XD 1, .Lxd_p2, .Lxd_done0
+	XD 2, .Lxd_p3, .Lxd_done0
+	XD 3, .Lxd_p4, .Lxd_done0
+	XD 4, .Lxd_p5, .Lxd_done1
+	XD 5, .Lxd_p6, .Lxd_done1
+	XD 6, .Lxd_p7, .Lxd_done1
+	XD 7, .Lxd_right, .Lxd_done1
+	bcs .Lxd_right		; (always: the branches out of copies 4-7 reach no further)
+.Lxd_done1:
+	rts
+.Lxd_right:			; into the next cell: carry set, so this adds 8
+	lda mos8(__rc4)
+	adc #7
+	sta mos8(__rc4)
+	bcs 1f
+	sec
+	jmp .Lxd_p0
+1:	inc mos8(__rc5)
+	jmp .Lxd_p0
+
+; Along x, y going up.
+.macro XU b, next, done
+.Lxu_p\b:
+	lda (__rc4),y
+	eor #($80 >> \b)
+	sta (__rc4),y
+.Lxu_a\b:
+	dex
+	beq \done
+	ERROR_STEP
+	bcs \next
+	ERROR_BACK
+	dey			; next row up
+	bpl \next
+	jsr .Lcell_up		; leaves the carry set
+.endm
+
+.Lxu_done0:
+	rts
+	XU 0, .Lxu_p1, .Lxu_done0
+	XU 1, .Lxu_p2, .Lxu_done0
+	XU 2, .Lxu_p3, .Lxu_done0
+	XU 3, .Lxu_p4, .Lxu_done0
+	XU 4, .Lxu_p5, .Lxu_done1
+	XU 5, .Lxu_p6, .Lxu_done1
+	XU 6, .Lxu_p7, .Lxu_done1
+	XU 7, .Lxu_right, .Lxu_done1
+	bcs .Lxu_right		; (always: the branches out of copies 4-7 reach no further)
+.Lxu_done1:
+	rts
+.Lxu_right:
+	lda mos8(__rc4)
+	adc #7
+	sta mos8(__rc4)
+	bcs 1f
+	sec
+	jmp .Lxu_p0
+1:	inc mos8(__rc5)
+	jmp .Lxu_p0
+
+	.section .text.draw_lines_y,"ax",@progbits
+; Along y, x going right: copy r draws row r of the cell, the next copy the row below.
+.macro YR r, next, done
+.Lyr_p\r:
+	lda (__rc4),y
+	eor mos8(__rc8)
+	sta (__rc4),y
+.Lyr_a\r:
+	dex
+	beq \done
+	iny
+	ERROR_STEP
+	bcs \next
+	ERROR_BACK
+	lsr mos8(__rc8)		; next pixel right
+	bcc 1f
+	jsr .Lcell_right
+1:	sec
+.endm
+
+.Lyr_done0:
+	rts
+	YR 0, .Lyr_p1, .Lyr_done0
+	YR 1, .Lyr_p2, .Lyr_done0
+	YR 2, .Lyr_p3, .Lyr_done0
+	YR 3, .Lyr_p4, .Lyr_done0
+	YR 4, .Lyr_p5, .Lyr_done1
+	YR 5, .Lyr_p6, .Lyr_done1
+	YR 6, .Lyr_p7, .Lyr_done1
+	bcs .Lyr_p7		; (always: the branches out of copies 4-6 reach no further)
+.Lyr_done1:
+	rts
+.Lyr_p7:
+	lda (__rc4),y
+	eor mos8(__rc8)
+	sta (__rc4),y
+.Lyr_a7:
+	dex
+	beq .Lyr_done1
+	jsr .Lcell_down		; next row down: row 0 of the next cell
+	sec
+	ERROR_STEP
+	bcc 1f
+	jmp .Lyr_p0
+1:	ERROR_BACK
+	lsr mos8(__rc8)
+	bcc 2f
+	jsr .Lcell_right
+2:	sec
+	jmp .Lyr_p0
+
+; Along y, x going left.
+.macro YL r, next, done
+.Lyl_p\r:
+	lda (__rc4),y
+	eor mos8(__rc8)
+	sta (__rc4),y
+.Lyl_a\r:
+	dex
+	beq \done
+	iny
+	ERROR_STEP
+	bcs \next
+	ERROR_BACK
+	asl mos8(__rc8)		; next pixel left
+	bcc 1f
+	jsr .Lcell_left
+1:	sec
+.endm
+
+.Lyl_done0:
+	rts
+	YL 0, .Lyl_p1, .Lyl_done0
+	YL 1, .Lyl_p2, .Lyl_done0
+	YL 2, .Lyl_p3, .Lyl_done0
+	YL 3, .Lyl_p4, .Lyl_done0
+	YL 4, .Lyl_p5, .Lyl_done1
+	YL 5, .Lyl_p6, .Lyl_done1
+	YL 6, .Lyl_p7, .Lyl_done1
+	bcs .Lyl_p7		; (always: the branches out of copies 4-6 reach no further)
+.Lyl_done1:
+	rts
+.Lyl_p7:
+	lda (__rc4),y
+	eor mos8(__rc8)
+	sta (__rc4),y
+.Lyl_a7:
+	dex
+	beq .Lyl_done1
+	jsr .Lcell_down
+	sec
+	ERROR_STEP
+	bcc 1f
+	jmp .Lyl_p0
+1:	ERROR_BACK
+	asl mos8(__rc8)
+	bcc 2f
+	jsr .Lcell_left
+2:	sec
+	jmp .Lyl_p0
+
+	.section .text.draw_lines,"ax",@progbits
+; Moves between cells: down and up a row of cells (Y to its first or last row), and
+; right and left a cell (the bit to its first or last).
+.Lcell_down:
+	ldy #0
+	clc
+	lda mos8(__rc4)
+	adc #$40		; + 320
+	sta mos8(__rc4)
+	lda mos8(__rc5)
+	adc #$01
+	sta mos8(__rc5)
+	rts
+.Lcell_up:
+	ldy #7
+	sec
+	lda mos8(__rc4)
+	sbc #$40		; - 320
+	sta mos8(__rc4)
+	lda mos8(__rc5)
+	sbc #$01
+	sta mos8(__rc5)
+	sec
+	rts
+.Lcell_right:
+	ror mos8(__rc8)		; $80, carry clear
+	lda mos8(__rc4)
+	adc #8
+	sta mos8(__rc4)
+	bcc 1f
+	inc mos8(__rc5)
+1:	rts
+.Lcell_left:
+	rol mos8(__rc8)		; $01, carry clear
+	lda mos8(__rc4)
+	sbc #7			; carry clear: - 8
+	sta mos8(__rc4)
+	bcs 1f
+	dec mos8(__rc5)
+1:	rts
 
 	.section .rodata.draw_lines,"a",@progbits
 .Lbits:
 	.byte $80, $40, $20, $10, $08, $04, $02, $01
+; The loops' entries, by the first pixel's bit (along x) or row (along y). plot: drawing
+; the first pixel; adv: stepping past it.
+.macro ENTRIES name, entry
+.L\name:
+	.irp k, 0, 1, 2, 3, 4, 5, 6, 7
+	.short .L\entry\k
+	.endr
+.endm
+	ENTRIES xd_plot, xd_p
+	ENTRIES xd_adv, xd_a
+	ENTRIES xu_plot, xu_p
+	ENTRIES xu_adv, xu_a
+	ENTRIES yr_plot, yr_p
+	ENTRIES yr_adv, yr_a
+	ENTRIES yl_plot, yl_p
+	ENTRIES yl_adv, yl_a
 
 ; The offset of row y's first viewport cell: (y / 8) * 320 + 32.
 	.section .text.draw_lines_init,"ax",@progbits
