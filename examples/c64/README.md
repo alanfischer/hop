@@ -251,10 +251,11 @@ between the frames shown, waiting for the screen included. To watch it without a
 
 ```bash
 c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
-./render_preview frames.bin 75 && python3 preview.py frames.bin bounce.gif 350
+./render_preview frames.bin 80 && python3 preview.py frames.bin bounce_c64.gif 70
 ```
 
-(350 ms a frame is the C64's pace; `preview.py` needs Pillow.)
+(70 ms a frame is the C64's pace, ~68,700 cycles a frame as `./build.sh c64` measures
+it; `preview.py` needs Pillow.)
 
 ## Files
 
