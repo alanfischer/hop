@@ -2597,7 +2597,9 @@ template <typename T> static void test_discovery_reaches_margin_edge(const char 
 			collision<T> c;
 			segment<T> seg;
 			seg.set_start_end(vec3<T>(), vec3<T>());
-			sim.test_solid(c, b.get(), seg, wall.get(), m, intra_merge::average, /*discovery=*/true);
+			const auto & cfg = sim.get_config();
+			hop::test_solid(c, b.get(), seg, wall.get(), cfg.epsilon, m, cfg.accurate_narrowphase, intra_merge::average,
+			                /*discovery=*/true);
 			const float want = tr::to_float(m - gap), got = tr::to_float(c.depth);
 			// The depth is the margin left over (fixed16 rounds it by ~20 um).
 			const bool hit = c.time == T {} && got > 0;

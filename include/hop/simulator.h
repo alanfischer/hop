@@ -515,15 +515,12 @@ public:
 	                  const trace_query & query = default_trace_query) {
 		hop::test_segment(result, seg, s, config_.epsilon, query);
 	}
-	// `mode` selects how equal-time hits on several of s2's shapes fold into the one
-	// reported contact (see hop::intra_merge). The solver's default is `average`;
-	// overlap/rest queries want `deepest` so their single contact is a real surface.
-	// `discovery` marks speculative margin-shell discovery; see hop::test_solid.
-	void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T margin = T {},
-	                intra_merge mode = intra_merge::average, bool discovery = false,
-	                const trace_query & query = default_trace_query, contact_list<T> * extras = nullptr) {
-		hop::test_solid(result, s1, seg, s2, config_.epsilon, margin, config_.accurate_narrowphase, mode, discovery,
-		                query, extras);
+	// Sweep s1 along seg against s2 alone: the narrowphase for one pair, with the
+	// simulator's epsilon and narrowphase accuracy. The full set of knobs (margin,
+	// intra_merge, speculative discovery, extra contacts) stays on hop::test_solid.
+	void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2,
+	                const trace_query & query = default_trace_query) {
+		narrow_test(result, s1, seg, s2, T {}, intra_merge::average, false, query);
 	}
 
 	int count_active_solids() const {
@@ -535,6 +532,15 @@ public:
 	}
 
 private:
+	// The simulator's own narrowphase entry: hop::test_solid with config_ applied.
+	// `mode` folds equal-time hits on several of s2's shapes (the solver averages);
+	// `discovery` marks speculative margin-shell discovery (see hop::test_solid).
+	void narrow_test(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T margin,
+	                 intra_merge mode, bool discovery, const trace_query & query, contact_list<T> * extras = nullptr) {
+		hop::test_solid(result, s1, seg, s2, config_.epsilon, margin, config_.accurate_narrowphase, mode, discovery,
+		                query, extras);
+	}
+
 	void cap_vec3(vec3<T> & v, T value) const {
 		v.x = tr::cap(v.x, value);
 		v.y = tr::cap(v.y, value);
@@ -789,7 +795,7 @@ private:
 					continue;
 				col.reset();
 				col.time = one;
-				test_solid(col, solid_ptr, path, s2, zero, intra_merge::average, false, query);
+				test_solid(col, solid_ptr, path, s2, query);
 				consider(col);
 			}
 			if (manager_ && !blocked) {
@@ -2018,8 +2024,8 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		col.reset();
 		col.time = one;
 		extras.count = 0;
-		test_solid(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true, query,
-		           traceable ? &extras : nullptr);
+		narrow_test(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true, query,
+		            traceable ? &extras : nullptr);
 		if (!traceable && col.time >= one && col.depth <= zero && (s2->inv_mass_ <= zero || !s2->active_)) {
 			// The narrowphase does not report an overlap the mover is heading out of,
 			// and between two awake bodies that loses nothing: the one heading in
@@ -2033,7 +2039,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 			here.set_start_end(old_pos, old_pos);
 			col.reset();
 			col.time = one;
-			test_solid(col, solid_ptr, here, s2, config_.speculative_margin, intra_merge::average, true, query);
+			narrow_test(col, solid_ptr, here, s2, config_.speculative_margin, intra_merge::average, true, query);
 		}
 		if (col.time >= one && col.depth <= zero)
 			continue; // not within the inflated shell and not swept into this tick
@@ -2605,7 +2611,7 @@ void simulator<T>::trace_solid_with_current_spacials(collision<T> & result,
 		if (s != s2 && s2 != ignore && query.meets(s2->collision_scope_) && s->should_collide(s2) &&
 		    s2->should_collide(s)) {
 			col.time = tr::one();
-			test_solid(col, s, seg, s2, T {}, intra_merge::average, false, query);
+			test_solid(col, s, seg, s2, query);
 			hop::merge_collision(result, col, config_.epsilon, average_normals, &solid_trace_pair_normal_);
 		}
 	}
