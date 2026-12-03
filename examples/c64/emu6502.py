@@ -294,8 +294,8 @@ class SimMem:
 		else:
 			self.ram[a] = v
 
-SPRITES = 3
-FRAME = 8000 + 8 + 63 * SPRITES  # a frame in render_preview's file: bitmap, then sprites
+SPRITES = 8
+FRAME = 8000 + 2 * SPRITES + 2 + 63 * SPRITES  # a frame in render_preview's file: bitmap, then sprites
 
 class C64Mem:
 	"""RAM, the CPU port's banking, and the few registers the bounce program touches."""
@@ -355,14 +355,16 @@ class C64Mem:
 		bitmap = base + (0x2000 if d018 & 8 else 0)
 		screen = base + (d018 >> 4) * 0x400
 		# The sprites as the VIC will show them with this frame, in render_preview's form:
-		# $D000-$D005, $D010, $D017 (which $D01D must match), then each one's 63 bytes,
+		# $D000-$D00F, $D010, $D017 (which $D01D must match), then each one's 63 bytes,
 		# read where its pointer (the screen's last bytes) points in this bank.
 		io = self.io.get
-		if io(0xD017, 0) != io(0xD01D, 0) or io(0xD015, 0) & 7 != 7:
+		if io(0xD017, 0) != io(0xD01D, 0) or io(0xD015, 0) != (1 << SPRITES) - 1:
 			raise RuntimeError("sprites: $D017 %02x, $D01D %02x, $D015 %02x" % (io(0xD017, 0), io(0xD01D, 0), io(0xD015, 0)))
-		sprites = bytes([io(0xD000 + k, 0) for k in range(6)] + [io(0xD010, 0), io(0xD017, 0)])
+		sprites = bytes([io(0xD000 + k, 0) for k in range(2 * SPRITES)] + [io(0xD010, 0), io(0xD017, 0)])
 		for i in range(SPRITES):
 			at = base + self.ram[screen + 0x3F8 + i] * 64
+			if bank in (0, 2) and 0x1000 <= at - base < 0x2000:
+				raise RuntimeError("sprite %d at $%04x: the VIC sees the character ROM there" % (i, at))
 			sprites += bytes(self.ram[at:at + 63])
 		self.frames.append((self.cpu.cycles, bitmap, screen, bytes(self.ram[bitmap:bitmap + 8000]), bytes(self.ram[screen:screen + 1000]), sprites))
 

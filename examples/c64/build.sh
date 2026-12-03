@@ -40,13 +40,17 @@ if [ "$1" = check ]; then
 	exit
 fi
 
-if [ "$1" = c64 ]; then
-	# The multiply's tables are filled at startup, into RAM under the KERNAL; c64.ld
-	# lays out memory around the two bitmaps.
-	# The scene, built on the simulator, for the program to copy in (gen_scene_image.cpp).
+# The scene, built on the simulator, for the 6502 programs to copy in (gen_scene_image.cpp).
+scene_image() {
 	mos-sim-clang++ $MOS_FLAGS gen_scene_image.cpp $MOS_SRC -o "$OUT/gen_scene_image.sim"
 	mos-sim "$OUT/gen_scene_image.sim" > "$OUT/scene_image.h"
 	tail -n 1 "$OUT/scene_image.h"
+}
+
+if [ "$1" = c64 ]; then
+	# The multiply's tables are filled at startup, into RAM under the KERNAL; c64.ld
+	# lays out memory around the two bitmaps.
+	scene_image
 	mos-c64-clang++ $MOS_FLAGS -I"$OUT" -DC64R_ASM -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 bounce_c64.cpp $MOS_SRC draw_6502.s c64_start.s \
 		-Tc64.ld -Wl,--enable-non-contiguous-regions -Wl,-Map,"$OUT/bounce.map" -o "$OUT/bounce.prg"
 	echo "$OUT/bounce.prg: $(wc -c < "$OUT/bounce.prg") bytes"
@@ -58,7 +62,8 @@ if [ "$1" = c64 ]; then
 fi
 
 if [ "$1" = render ]; then
-	mos-sim-clang++ $MOS_FLAGS -DC64R_ASM render_6502.cpp $MOS_SRC draw_6502.s -o "$OUT/render_6502.sim"
+	scene_image
+	mos-sim-clang++ $MOS_FLAGS -I"$OUT" -DC64R_ASM render_6502.cpp $MOS_SRC draw_6502.s -o "$OUT/render_6502.sim"
 	$CXX -std=c++17 -O2 -I../../include render_6502.cpp -o "$OUT/render_host"
 	mos-sim "$OUT/render_6502.sim" > "$OUT/render_6502.txt" || { cat "$OUT/render_6502.txt"; exit 1; }
 	"$OUT/render_host" > "$OUT/render_host.txt"

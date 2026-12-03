@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Turns C64 frames, as render_preview writes them (an 8000-byte hi-res bitmap, then the
-three sprites: 8 register bytes and 63 bytes each), into an animated GIF or a PNG, in
+eight sprites: 18 register bytes and 63 bytes each), into an animated GIF or a PNG, in
 the C64's colours: light blue on blue, inside a light blue border, the sprites light
 blue too.
 
@@ -13,8 +13,9 @@ from PIL import Image
 BLUE, LIGHT_BLUE = (0x35, 0x28, 0x79), (0x6C, 0x5E, 0xB5)   # VICE's palette
 BORDER = 32
 
-BITMAP, SPRITES = 8000, 3
-FRAME = BITMAP + 8 + 63 * SPRITES
+BITMAP, SPRITES = 8000, 8
+REGS = 2 * SPRITES + 2  # x, y each; x's ninth bits; doubled
+FRAME = BITMAP + REGS + 63 * SPRITES
 
 def frame_image(data):
 	img = Image.new("RGB", (320 + 2 * BORDER, 200 + 2 * BORDER), LIGHT_BLUE)
@@ -25,12 +26,12 @@ def frame_image(data):
 			for bit in range(8):
 				px[BORDER + cx * 8 + bit, BORDER + y] = LIGHT_BLUE if b & (0x80 >> bit) else BLUE
 	# The sprites, in front: the VIC's x 24, y 50 is the bitmap's top left.
-	regs = data[BITMAP:BITMAP + 8]
+	regs = data[BITMAP:BITMAP + REGS]
 	for i in range(SPRITES):
-		x = regs[2 * i] | (256 if regs[6] >> i & 1 else 0)
+		x = regs[2 * i] | (256 if regs[2 * SPRITES] >> i & 1 else 0)
 		y = regs[2 * i + 1]
-		k = 2 if regs[7] >> i & 1 else 1
-		sp = data[BITMAP + 8 + 63 * i:BITMAP + 8 + 63 * (i + 1)]
+		k = 2 if regs[2 * SPRITES + 1] >> i & 1 else 1
+		sp = data[BITMAP + REGS + 63 * i:BITMAP + REGS + 63 * (i + 1)]
 		for r in range(21):
 			for c in range(24):
 				if sp[r * 3 + (c >> 3)] & (0x80 >> (c & 7)):

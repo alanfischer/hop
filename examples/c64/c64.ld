@@ -5,7 +5,8 @@
  *   $0200-$07FF  noinit: llvm-mos's static stack (free once the KERNAL is out)
  *   $0801-$7FFF  program (main first, then code until it spills to $8400)
  *   $8000-$83E7  screen B: colours for bitmap B (VIC bank 2)
- *   $8400-$9FFF  program: more code, read-only data, data
+ *   $8400-$853F  bank 2's sprites 3-7 (the VIC can read them here, not at $9000-$9FFF)
+ *   $8540-$9FFF  program: more code, read-only data, data
  *   $A000-$BF3F  bitmap B (bank 2; RAM under BASIC)
  *   $C000-$DF3F  bitmap A (bank 3; RAM under the I/O registers)
  *   $E000-$E3E7  screen A (bank 3; under the KERNAL)
@@ -45,6 +46,7 @@ SECTIONS {
         *(.text.draw_lines_x .text.draw_lines_y) /* named, or lld spills them past the room left here */
         INCLUDE text-sections.ld
     } >ram
+    .sprites_b (NOLOAD) : { *(.sprites_b) } >ram2 /* bank 2's sprites: first, so 64-byte aligned */
     .text.more : { *(.text .text.*) } >ram2
     INCLUDE zp.ld
     .rodata : { INCLUDE rodata-sections.ld } >ram2

@@ -40,7 +40,7 @@ inline view project(const hop::vec3<fixed12> & p) {
 }
 
 struct line_list {
-	static constexpr uint8_t capacity = 96; // a frame's lines, and room for the checks' 64
+	static constexpr uint8_t capacity = 32; // a frame's lines, and an outline's for the checks
 	uint8_t n = 0;
 	uint8_t v[4 * capacity];
 	void add(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1) {
@@ -85,19 +85,39 @@ template <typename Scene> scene_view project_scene(const Scene & s) {
 	return v;
 }
 
-// Halfway between two ticks' views, for a frame in between.
-inline scene_view midway(const scene_view & a, const scene_view & b) {
+// How the demo runs: a physics tick of tick_milli, shown as frames_per_tick frames,
+// the last the tick itself and the others evenly between it and the one before.
+#ifndef FRAMES_PER_TICK
+#define FRAMES_PER_TICK 2
+#endif
+#ifndef TICK_MILLI
+#define TICK_MILLI 200
+#endif
+constexpr uint8_t frames_per_tick = FRAMES_PER_TICK;
+constexpr int tick_milli = TICK_MILLI;
+static_assert(frames_per_tick >= 1 && frames_per_tick <= 16, "1 to 16 frames a tick");
+
+// Frame k of a tick (1 to frames_per_tick) between the last tick's views a and this
+// one's b: each byte moved k/frames_per_tick of the way, by a weight out of 256 and a
+// multiply (no divide on the 6502), rounded; the last frame is b exactly.
+inline scene_view between(const scene_view & a, const scene_view & b, uint8_t k) {
+	if (k >= frames_per_tick) return b;
 	scene_view m;
-	static_assert(sizeof(view) == 3, "views are averaged byte by byte");
+	static_assert(sizeof(view) == 3, "views are interpolated byte by byte");
+	const uint16_t w = uint16_t((256u * k + frames_per_tick / 2) / frames_per_tick);
 	const uint8_t * p = reinterpret_cast<const uint8_t *>(a.body), * q = reinterpret_cast<const uint8_t *>(b.body);
 	uint8_t * r = reinterpret_cast<uint8_t *>(m.body);
-	for (uint8_t i = 0; i < sizeof m.body; ++i) r[i] = uint8_t((p[i] + q[i] + 1) >> 1);
+	for (uint8_t i = 0; i < sizeof m.body; ++i) {
+		const int16_t d = int16_t(q[i] - p[i]); // -255 .. 255, times w (< 256): fits int16 only as unsigned math
+		const uint16_t step = uint16_t((uint16_t(d < 0 ? -d : d) * w + 128) >> 8);
+		r[i] = uint8_t(d < 0 ? p[i] - step : p[i] + step);
+	}
 	return m;
 }
 
-// The bodies drawn as lines: all but the spheres, which are sprites (below).
-constexpr uint8_t n_line_bodies = 4;
-static_assert(box == 0 && pendulum == 1 && leash == 2 && octa == 3, "the line bodies come first");
+// The bodies drawn as lines: the box alone; the rest are sprites (below).
+constexpr uint8_t n_line_bodies = 1;
+static_assert(box == 0, "the line bodies come first");
 
 inline void build_lines(line_list & out, const scene_view & v) {
 	out.n = 0;
@@ -111,45 +131,70 @@ inline void build_lines(line_list & out, const scene_view & v) {
 
 // The lines build_lines makes: the line bodies' edges (a zero-length one is skipped
 // only when drawn), and the four springs and ropes.
-constexpr uint8_t frame_lines = box_outline.n_edges + pendulum_outline.n_edges + leash_outline.n_edges +
-	octa_outline.n_edges + 4;
+constexpr uint8_t frame_lines = box_outline.n_edges + 4;
 static_assert(frame_lines <= line_list::capacity, "a frame's lines fit a line_list");
 
-// The three spheres are the VIC's sprites 0-2, a circle each: drawing them costs
-// nothing a frame, and redrawing a circle only when its size changes. A sprite is
-// 24×21 pixels, so a circle of radius up to 10 is drawn at full resolution; a nearer
-// one, up to 13, is drawn at half its radius in a sprite doubled both ways.
-constexpr uint8_t n_sprites = 3, sprite_bytes = 63;
-inline constexpr uint8_t sprite_body[n_sprites] = { partner, bola_a, bola_b };
-inline constexpr uint8_t sprite_radius_hp[n_sprites] = { partner_radius_hp, bola_radius_hp, bola_radius_hp };
+// Every moving body but the box is drawn with the VIC's sprites, all eight of them:
+// they cost nothing a frame, and a sprite's pixels change only when its body's size
+// does. The lines to them (springs, ropes) are still lines.
+//
+// The spheres (sprites 0-2) are circles. A sprite is 24×21 pixels, so a circle of
+// radius up to 10 is drawn at full resolution; a nearer one, up to 13, is drawn at
+// half its radius in a sprite doubled both ways. The octahedron (3) and the capsules
+// (4-5 the pendulum, 6-7 the leash, too big for one sprite each) are their outlines,
+// drawn by gen_render_tables.py into doubled sprites at 8 sizes, a size bucket per 16
+// steps of the outline scale.
+constexpr uint8_t n_sprites = 8, sprite_bytes = 63;
+constexpr uint8_t sprite_doubled = 0x80;
+struct sprite_def {
+	uint8_t body;
+	uint8_t radius_hp; // a circle's radius (half pixels at scale 256), or 0: a drawn shape
+	uint8_t shape;     // a drawn shape's row of sprite_shapes, and of sprite_shape_offset
+};
+inline constexpr sprite_def sprite_defs[n_sprites] = {
+	{ partner, partner_radius_hp, 0 }, { bola_a, bola_radius_hp, 0 }, { bola_b, bola_radius_hp, 0 },
+	{ octa, 0, 0 },                    { pendulum, 0, 1 },              { pendulum, 0, 2 },
+	{ leash, 0, 3 },                   { leash, 0, 4 },
+};
 
-// Where a sprite is, in the VIC's coordinates (the bitmap's top left is x 24, y 50),
-// and its shape: the circle's radius in sprite pixels, bit 7 set when doubled. The
-// circle's center is the sprite's pixel (11, 10).
+// Where a sprite is, in the VIC's coordinates (the bitmap's top left is x 24, y 50;
+// the viewport starts at its column 32), and what it holds: a circle's radius in
+// sprite pixels, or a drawn shape's size bucket; bit 7 set when doubled.
 struct sprite_view {
 	uint16_t x;
 	uint8_t y, shape;
 };
-constexpr uint8_t sprite_doubled = 0x80;
 
-inline sprite_view place_sprite(view v, uint8_t radius_hp) {
-	const uint8_t r = uint8_t((radius_hp * v.s + 256) >> 9); // in screen pixels, rounded as the outlines are
-	// The viewport starts at bitmap column 32.
-	if (r <= 10)
-		return { uint16_t(24 + 32 - 11 + v.x), uint8_t(50 - 10 + v.y), r };
-	return { uint16_t(24 + 32 - 22 + v.x), uint8_t(50 - 20 + v.y), uint8_t(sprite_doubled | ((r + 1) >> 1)) };
+inline sprite_view place_sprite(uint8_t i, view v) {
+	const sprite_def & d = sprite_defs[i];
+	int8_t ox, oy;
+	uint8_t shape;
+	if (d.radius_hp) { // a circle, centered on its sprite pixel (11, 10)
+		const uint8_t r = uint8_t((d.radius_hp * v.s + 256) >> 9); // in screen pixels, rounded as the outlines are
+		if (r <= 10)
+			ox = -11, oy = -10, shape = r;
+		else
+			ox = -22, oy = -20, shape = uint8_t(sprite_doubled | ((r + 1) >> 1));
+	} else {
+		ox = sprite_shape_offset[d.shape][0], oy = sprite_shape_offset[d.shape][1];
+		shape = uint8_t(sprite_doubled | ((v.s - 128) >> 4));
+	}
+	return { uint16_t(24 + 32 + v.x + ox), uint8_t(50 + v.y + oy), shape };
+}
+
+inline void place_sprites(const scene_view & v, sprite_view (&out)[n_sprites]) {
+	for (uint8_t i = 0; i < n_sprites; ++i) out[i] = place_sprite(i, v.body[sprite_defs[i].body]);
 }
 
 // A circle's outline into a sprite's 63 bytes (3 a row, high bit leftmost): midpoint
 // circle, centered on pixel (11, 10).
-inline void draw_sprite_circle(uint8_t * d, uint8_t shape) {
+inline void draw_sprite_circle(uint8_t * d, uint8_t r) {
 	for (uint8_t i = 0; i < sprite_bytes; ++i) d[i] = 0;
 	auto plot = [d](int8_t x, int8_t y) {
-		const uint8_t c = uint8_t(11 + x), r = uint8_t(10 + y);
-		d[r * 3 + (c >> 3)] |= uint8_t(0x80 >> (c & 7));
+		const uint8_t c = uint8_t(11 + x), row = uint8_t(10 + y);
+		d[row * 3 + (c >> 3)] |= uint8_t(0x80 >> (c & 7));
 	};
-	const int8_t r = int8_t(shape & ~sprite_doubled);
-	int8_t x = r, y = 0, err = int8_t(1 - r);
+	int8_t x = int8_t(r), y = 0, err = int8_t(1 - r);
 	while (x >= y) {
 		plot(x, y), plot(-x, y), plot(x, -y), plot(-x, -y);
 		plot(y, x), plot(-y, x), plot(y, -x), plot(-y, -x);
@@ -164,21 +209,28 @@ inline void draw_sprite_circle(uint8_t * d, uint8_t shape) {
 }
 
 // Every circle a sprite can hold, radius 0 to 10 (a doubled sprite's too: it only
-// halves the radius), drawn once: a sprite's shape is then a 63-byte copy.
+// halves the radius), drawn once at startup.
 constexpr uint8_t max_sprite_radius = 10;
-inline void make_sprite_circles(uint8_t (*circles)[sprite_bytes]) {
+using sprite_circles = uint8_t[max_sprite_radius + 1][sprite_bytes];
+inline void make_sprite_circles(sprite_circles & circles) {
 	for (uint8_t r = 0; r <= max_sprite_radius; ++r) draw_sprite_circle(circles[r], r);
 }
 
+// The 63 bytes sprite i shows for a shape.
+inline const uint8_t * sprite_pixels(uint8_t i, uint8_t shape, const sprite_circles & circles) {
+	const uint8_t s = uint8_t(shape & ~sprite_doubled);
+	return sprite_defs[i].radius_hp ? circles[s] : sprite_shapes[sprite_defs[i].shape][s];
+}
+
 // A frame's sprites, as the VIC's registers take them: x low bytes and y at $D000-
-// $D005, x's ninth bits ($D010), and the doubled ones ($D017 and $D01D alike).
+// $D00F, x's ninth bits ($D010), and the doubled ones ($D017 and $D01D alike).
 struct sprite_regs {
 	uint8_t xy[2 * n_sprites], x_high, doubled;
 };
-static_assert(sizeof(sprite_regs) == 8, "written to frame files as 8 bytes");
+static_assert(sizeof(sprite_regs) == 18, "written to frame files as 18 bytes");
 
 inline sprite_regs sprite_registers(const sprite_view (&s)[n_sprites]) {
-	sprite_regs r { {}, 0, 0 };
+	sprite_regs r {};
 	for (uint8_t i = 0; i < n_sprites; ++i) {
 		r.xy[2 * i] = uint8_t(s[i].x);
 		r.xy[2 * i + 1] = s[i].y;

@@ -1,5 +1,5 @@
 // Runs the C64 program's frame loop on the host, with the reference line drawer, and
-// writes each frame shown: its 8000-byte C64 bitmap, then its sprites (the 8 register
+// writes each frame shown: its 8000-byte C64 bitmap, then its sprites (the 18 register
 // bytes of c64r::sprite_regs, then each sprite's 63 bytes). preview.py turns them into
 // a GIF. Also checks that erasing a frame (drawing its lines again) leaves exactly the
 // room behind.
@@ -12,9 +12,6 @@
 
 #include "render.h"
 
-#ifndef FRAMES_PER_TICK
-#define FRAMES_PER_TICK 2 // 1, or 2 with a frame halfway between ticks
-#endif
 
 int main(int argc, char ** argv) {
 	if (argc < 2) {
@@ -34,14 +31,16 @@ int main(int argc, char ** argv) {
 	memcpy(buf[1], room, sizeof room);
 	static c64r::line_list shown[2];
 
+	static c64r::sprite_circles circles;
+	c64r::make_sprite_circles(circles);
 	c64r::scene_view before = c64r::project_scene(s);
 	uint8_t back = 0;
 	long max_lines = 0;
 	for (int t = 0; t < ticks; ++t) {
-		s.world.update(hop::fixed12::from_milli(200));
+		s.world.update(hop::fixed12::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
-		for (int k = FRAMES_PER_TICK - 1; k >= 0; --k) {
-			const c64r::scene_view v = k ? c64r::midway(before, now) : now;
+		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {
+			const c64r::scene_view v = c64r::between(before, now, k);
 			c64r::line_list & l = shown[back];
 			c64r::draw_lines_ref(buf[back], l.v, l.n); // erase what this buffer showed
 			if (memcmp(buf[back], room, sizeof room)) {
@@ -53,20 +52,15 @@ int main(int argc, char ** argv) {
 			c64r::draw_lines_ref(buf[back], l.v, l.n);
 			fwrite(buf[back], 1, sizeof buf[back], f);
 			c64r::sprite_view sv[c64r::n_sprites];
-			for (uint8_t i = 0; i < c64r::n_sprites; ++i)
-				sv[i] = c64r::place_sprite(v.body[c64r::sprite_body[i]], c64r::sprite_radius_hp[i]);
+			c64r::place_sprites(v, sv);
 			const c64r::sprite_regs regs = c64r::sprite_registers(sv);
 			fwrite(&regs, 1, sizeof regs, f);
-			for (uint8_t i = 0; i < c64r::n_sprites; ++i) {
-				uint8_t data[c64r::sprite_bytes];
-				c64r::draw_sprite_circle(data, sv[i].shape);
-				fwrite(data, 1, sizeof data, f);
-			}
+			for (uint8_t i = 0; i < c64r::n_sprites; ++i) fwrite(c64r::sprite_pixels(i, sv[i].shape, circles), 1, c64r::sprite_bytes, f);
 			back ^= 1;
 		}
 		before = now;
 	}
 	fclose(f);
-	printf("%d ticks, %d frames, at most %ld lines a frame\n", ticks, ticks * FRAMES_PER_TICK, max_lines);
+	printf("%d ticks of %d ms, %d frames, at most %ld lines a frame\n", ticks, c64r::tick_milli, ticks * c64r::frames_per_tick, max_lines);
 	return 0;
 }

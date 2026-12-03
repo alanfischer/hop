@@ -184,9 +184,66 @@ for name, (verts, edges) in SHAPES:
 	p(f"constexpr int8_t {name}_xy[] = {{ {' '.join(f'{x}, {y},' for x, y in hp)} }};")
 	p(f"constexpr uint8_t {name}_edges[] = {{ {' '.join(f'{a}, {b},' for a, b in edges)} }};")
 	p(f"constexpr outline {name}_outline = {{ {name}_xy, {name}_edges, {len(verts)}, {len(edges)} }};")
+# The other moving bodies as sprites (render.h): each outline drawn, at the middle of
+# each of 8 scale buckets (bucket = (scale - 128) >> 4), into doubled sprites, a data
+# pixel 2x2 screen pixels; a body too big for one is split over two. offsets: each
+# sprite's top left, in screen pixels from the body's center.
+SPRITE_BUCKETS = 8
+SPRITE_SHAPES = [("octa", [(-22, -20)]), ("pendulum", [(-22, -42), (-22, 0)]), ("leash", [(-48, -20), (0, -20)])]
+
+def line_pixels(x0, y0, x1, y1):
+	dx, dy = abs(x1 - x0), abs(y1 - y0)
+	n = max(dx, dy)
+	return [(x0 + round((x1 - x0) * k / n), y0 + round((y1 - y0) * k / n)) for k in range(n + 1)] if n else [(x0, y0)]
+
+def hull_edges(pts):
+	"""The convex hull's edges: what's left of a shape at doubled pixels' resolution."""
+	order = sorted(range(len(pts)), key=lambda i: pts[i])
+	def half(seq):
+		h = []
+		for i in seq:
+			while len(h) >= 2 and ((pts[h[-1]][0] - pts[h[-2]][0]) * (pts[i][1] - pts[h[-2]][1]) -
+			                        (pts[h[-1]][1] - pts[h[-2]][1]) * (pts[i][0] - pts[h[-2]][0])) <= 0:
+				h.pop()
+			h.append(i)
+		return h
+	ring = half(order)[:-1] + half(order[::-1])[:-1]
+	return [(ring[k], ring[(k + 1) % len(ring)]) for k in range(len(ring))]
+
+def sprite_images(name, offsets, scale):
+	verts, edges = dict(SHAPES)[name]
+	if name == "octa":  # its inner edges would only clutter it
+		edges = hull_edges(verts)
+	pts = [(round(2 * BASE * x * scale / 512), round(-2 * BASE * y * scale / 512)) for x, y in verts]
+	images = [bytearray(63) for _ in offsets]
+	for a, b in edges:
+		for x, y in line_pixels(*pts[a], *pts[b]):
+			placed = False
+			for img, (ox, oy) in zip(images, offsets):
+				c, r = (x - ox) // 2, (y - oy) // 2
+				if 0 <= c < 24 and 0 <= r < 21:
+					img[r * 3 + c // 8] |= 0x80 >> (c & 7)
+					placed = True
+			assert placed, (name, scale, x, y)
+	return images
+
 p("// The spheres drawn as sprites: their radii, in the same half pixels at scale 256")
 for name, r in (("partner", 0.4), ("bola", 0.35)):
 	p(f"constexpr uint8_t {name}_radius_hp = {round(2 * BASE * r)};")
+p("")
+p("// The other moving bodies' sprites, doubled: octa; pendulum top, bottom; leash left,")
+p("// right; each at the middle of each scale bucket, (scale - 128) >> 4.")
+p(f"constexpr uint8_t sprite_buckets = {SPRITE_BUCKETS};")
+images = [img for name, offsets in SPRITE_SHAPES for img in zip(*[sprite_images(name, offsets, 128 + 16 * b + 8) for b in range(SPRITE_BUCKETS)])]
+p(f"constexpr uint8_t sprite_shapes[{len(images)}][sprite_buckets][63] = {{")
+for per_bucket in images:
+	p("\t{")
+	for img in per_bucket:
+		p("\t\t{ " + " ".join(f"{v}," for v in img) + " },")
+	p("\t},")
+p("};")
+p("// Their sprites' top lefts, in screen pixels from the body's center")
+p("constexpr int8_t sprite_shape_offset[][2] = { " + " ".join(f"{{ {ox}, {oy} }}," for name, offsets in SPRITE_SHAPES for ox, oy in offsets) + " };")
 p("")
 p("// The room and the trigger pad, drawn once: x0, y0, x1, y1")
 p(f"constexpr uint8_t n_static_lines = {len(STATIC)};")
