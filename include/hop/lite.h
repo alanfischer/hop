@@ -29,6 +29,7 @@
 // in double, float, fixed16 or fixed12, and fixed12 gives the same bits everywhere.
 
 #include <cstdint>
+#include <type_traits>
 #include <hop/math/vec3.h>
 #include <hop/scalar_traits.h>
 
@@ -39,6 +40,14 @@
 #define HOP_LITE_ASSUME(c) __builtin_assume(c)
 #else
 #define HOP_LITE_ASSUME(c) ((void)0)
+#endif
+
+// lite's steps are separate functions, which the compiler may inline into one another.
+// Define HOP_LITE_PROFILE to keep each out of line, so a profiler can tell them apart.
+#if defined(HOP_LITE_PROFILE)
+#define HOP_LITE_STEP __attribute__((noinline))
+#else
+#define HOP_LITE_STEP
 #endif
 
 namespace hop {
@@ -81,18 +90,14 @@ template <typename T> struct sweep_hit {
 	bool hit = false;
 };
 
-// Sweep the point p along d (the whole move is t ∈ [0, 1]) against the rounded box of
-// half extents h and radius r centered at the origin. Exact: the box faces are a slab
-// test against the box grown by r; edges and corners are cylinder and sphere solves.
-// A point already inside reports time 0, the way out (normal) and how deep it is.
-template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, const vec3<T> & d, const vec3<T> & h, T r) {
+namespace detail {
+
+// The three parts of sweep_point_rounded_box (below), each its own step.
+
+// Is P inside the rounded box? If so, fill `out` with the way out and how deep it is.
+template <typename T> HOP_LITE_STEP bool rb_inside(sweep_hit<T> & out, const T * P, const T * H, T r) {
 	using tr = scalar_traits<T>;
 	const T zero {};
-	sweep_hit<T> out;
-	const T P[3] = { p.x, p.y, p.z };
-	const T D[3] = { d.x, d.y, d.z };
-	const T H[3] = { h.x, h.y, h.z };
-
 	// Where does p start? The excess over the core along each axis tells us.
 	T ex[3];
 	T ex2 = zero;
@@ -110,7 +115,9 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 			if (tr::abs(P[i]) >= H[i])
 				inside = false;
 	}
-	if (inside) {
+	if (!inside)
+		return false;
+	{
 		// Out through the nearest face, or away from the core if p is in a rounded
 		// edge or corner zone.
 		out.hit = true;
@@ -138,9 +145,16 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 			out.normal = vec3<T>(n[0], n[1], n[2]);
 			out.depth = r - len;
 		}
-		return out;
+		return true;
 	}
 
+}
+
+// The faces: a slab test against the box grown by r. 0: no hit; 1: a face hit, in
+// `out`; 2: the move reaches the grown box in an edge or corner zone, at Q.
+template <typename T> HOP_LITE_STEP int rb_faces(sweep_hit<T> & out, T * Q, const T * P, const T * D, const T * H, T r) {
+	using tr = scalar_traits<T>;
+	const T zero {};
 	// Outside. Faces first: the slab test against the box grown by r. A point exactly
 	// on a face counts as outside it, so a resting body that presses in is caught.
 	T t_enter = zero;
@@ -149,7 +163,7 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		const T lim = H[i] + r;
 		if (P[i] >= lim) {
 			if (D[i] >= zero)
-				return out; // outside this slab and not closing
+				return 0; // outside this slab and not closing
 			const T t = (P[i] - lim) / -D[i];
 			if (t > t_enter || enter_axis < 0) {
 				t_enter = t;
@@ -157,7 +171,7 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 			}
 		} else if (P[i] <= -lim) {
 			if (D[i] <= zero)
-				return out;
+				return 0;
 			const T t = (-lim - P[i]) / D[i];
 			if (t > t_enter || enter_axis < 0) {
 				t_enter = t;
@@ -166,10 +180,9 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		}
 	}
 	if (t_enter > tr::one())
-		return out;
+		return 0;
 	// The point where the move meets the grown box (p itself if it is already inside
 	// that box but outside the rounding).
-	T Q[3];
 	bool in_core_shadow = true; // within the core on every axis but the entry one
 	for (int i = 0; i < 3; ++i) {
 		// On the entry axis only Q's sign is used below, and it is P's.
@@ -177,7 +190,7 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		if (i != enter_axis && tr::abs(Q[i]) > H[i])
 			in_core_shadow = false;
 		if (i != enter_axis && tr::abs(Q[i]) > H[i] + r)
-			return out; // misses the grown box altogether
+			return 0; // misses the grown box altogether
 	}
 	if (enter_axis >= 0 && in_core_shadow) {
 		T n[3] = { zero, zero, zero };
@@ -185,12 +198,19 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		out.hit = true;
 		out.time = t_enter;
 		out.normal = vec3<T>(n[0], n[1], n[2]);
-		return out;
+		return 1;
 	}
+	return 2;
 
+}
+
+// The edges and corners reachable from Q: cylinder and sphere solves.
+template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * Q, const T * P, const T * D, const T * H, T r) {
+	using tr = scalar_traits<T>;
+	const T zero {};
 	// Edges and corners. With no rounding there are none: a box meets a box face first.
 	if (r == zero)
-		return out;
+		return;
 	// Every rounded feature the move can reach from here belongs to one corner of the
 	// core: on each axis, the side p is already past, or else the side it is heading
 	// for. Try that corner's sphere and its three edges' cylinders.
@@ -263,7 +283,7 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		best_feature = f;
 	}
 	if (best_feature == -2 || best_t > end)
-		return out;
+		return;
 	out.hit = true;
 	out.time = best_t * scale;
 	// The normal is (point − nearest feature point) / r: no sqrt needed.
@@ -272,8 +292,55 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	for (int i = 0; i < 3; ++i)
 		n[i] = i == best_feature ? zero : (P[i] + s[i] * best_t - C[i]) * inv_r;
 	out.normal = vec3<T>(n[0], n[1], n[2]);
+}
+
+} // namespace detail
+
+// Sweep the point p along d (the whole move is t ∈ [0, 1]) against the rounded box of
+// half extents h and radius r centered at the origin. Exact: the box faces are a slab
+// test against the box grown by r; edges and corners are cylinder and sphere solves.
+// A point already inside reports time 0, the way out (normal) and how deep it is.
+template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, const vec3<T> & d, const vec3<T> & h, T r) {
+	sweep_hit<T> out;
+	const T P[3] = { p.x, p.y, p.z };
+	const T D[3] = { d.x, d.y, d.z };
+	const T H[3] = { h.x, h.y, h.z };
+	if (detail::rb_inside(out, P, H, r))
+		return out;
+	T Q[3];
+	if (detail::rb_faces(out, Q, P, D, H, r) == 2)
+		detail::rb_edges(out, Q, P, D, H, r);
 	return out;
 }
+
+// Platform steps. A fixed12 world can hand some of its steps to platform routines
+// (on the 6502, assembly: see examples/c64), which must give exactly the results of
+// the C++ they replace. Define the hook macros to their names:
+//
+//   HOP_LITE_BIND(const world_arrays *)        called at the start of every update,
+//                                              with where the world's arrays are
+//   HOP_LITE_BROADPHASE(const broadphase_job *) → uint8_t, as world::broadphase
+//   HOP_LITE_KICK(const kick_job *)            as world::kick
+//   HOP_LITE_REFRESH_BOUNDS(uint8_t i)         as world::refresh_bounds
+//
+// A world's arrays, as raw fixed12 values (each an int32_t holding 24 bits).
+struct world_arrays {
+	int32_t *px, *py, *pz, *vx, *vy, *vz, *ax, *ay, *az, *ex, *ey, *ez;
+	int32_t *lox, *hix, *loy, *hiy, *loz, *hiz;
+	uint8_t * flags;
+};
+// One broadphase: body `self` sweeps along d; candidates into `out`, how many returned.
+struct broadphase_job {
+	int32_t d[3];
+	uint8_t * out;
+	uint8_t count, self, trigger_flag;
+};
+// One kick: v += a·h for every body but those flagged `skip`, adding the precomputed
+// g·h when a component is exactly gravity's, and nothing when it is zero.
+struct kick_job {
+	int32_t h, gh[3], g[3];
+	uint8_t count, skip;
+};
 
 // Called for each bounce during a tick: the body that was moving (a), what it hit
 // (b), their closing speed along the normal, and the normal (out of b, toward a).
@@ -388,6 +455,18 @@ public:
 	// first half. Kicking the whole dt before the sweep instead would reflect a full
 	// tick of gravity at every bounce: an elastic ball gained ~1% of its height a bounce.
 	void update(T dt) {
+#if defined(HOP_LITE_BIND)
+		if constexpr (std::is_same_v<T, fixed12>) {
+			static_assert(sizeof(fixed12) == sizeof(int32_t), "fixed12 is its raw int32_t");
+			static_assert(MaxBodies * sizeof(int32_t) <= 256, "arrays are indexed by a byte");
+			auto raw = [](T * a) { return reinterpret_cast<int32_t *>(a); };
+			const world_arrays arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
+				                        raw(ex_), raw(ey_), raw(ez_), raw(lox_), raw(hix_), raw(loy_), raw(hiy_), raw(loz_), raw(hiz_),
+				                        flags_ };
+			HOP_LITE_BIND(&arrays);
+			in_update_ = true;
+		}
+#endif
 		if (!accel_valid_)
 			compute_accelerations();
 		const T half_dt = dt * tr::half();
@@ -403,6 +482,7 @@ public:
 		enforce_ropes(); // after every body has moved: a rope may tie two of them
 		compute_accelerations();
 		kick(half_dt);
+		in_update_ = false;
 	}
 
 	// Do bodies a and b overlap (or touch)? For triggers; ignores their flags.
@@ -443,7 +523,7 @@ private:
 	}
 
 	// Gravity plus the links' forces over mass, for every body, at their positions now.
-	void compute_accelerations() {
+	HOP_LITE_STEP void compute_accelerations() {
 		accel_valid_ = true;
 		for (uint8_t i = 0; i < count_; ++i) {
 			HOP_LITE_ASSUME(i < MaxBodies);
@@ -493,7 +573,7 @@ private:
 	// Pull every overstretched rope back to its length (moving its ends apart by
 	// inverse mass) and stop the ends separating along it: elastically if they were
 	// separating faster than the micro collision threshold, as a contact would.
-	void enforce_ropes() {
+	HOP_LITE_STEP void enforce_ropes() {
 		for (uint8_t l = 0; l < link_count_; ++l) {
 			HOP_LITE_ASSUME(l < MaxLinks);
 			if (ltype_[l] != link_type::rope)
@@ -548,7 +628,15 @@ private:
 		}
 	}
 
-	void kick(T h) {
+	HOP_LITE_STEP void kick(T h) {
+#if defined(HOP_LITE_KICK)
+		if constexpr (std::is_same_v<T, fixed12>) {
+			const kick_job job { h.raw, { (gravity.x * h).raw, (gravity.y * h).raw, (gravity.z * h).raw },
+				                 { gravity.x.raw, gravity.y.raw, gravity.z.raw }, count_, body_static | body_trigger };
+			HOP_LITE_KICK(&job);
+			return;
+		}
+#endif
 		const T gxh = gravity.x * h, gyh = gravity.y * h, gzh = gravity.z * h;
 		for (uint8_t i = 0; i < count_; ++i) {
 			HOP_LITE_ASSUME(i < MaxBodies);
@@ -567,8 +655,16 @@ private:
 	}
 
 	// The box each body occupies, kept up to date as it moves, for the broadphase.
-	void refresh_bounds(uint8_t i) {
+	HOP_LITE_STEP void refresh_bounds(uint8_t i) {
 		HOP_LITE_ASSUME(i < MaxBodies);
+#if defined(HOP_LITE_REFRESH_BOUNDS)
+		if constexpr (std::is_same_v<T, fixed12>) {
+			if (in_update_) { // only while update has the platform steps bound to this world
+				HOP_LITE_REFRESH_BOUNDS(i);
+				return;
+			}
+		}
+#endif
 		lox_[i] = px_[i] - ex_[i];
 		hix_[i] = px_[i] + ex_[i];
 		loy_[i] = py_[i] - ey_[i];
@@ -578,7 +674,7 @@ private:
 	}
 
 	// Move body i through this tick's displacement, bouncing off whatever it meets.
-	void sweep_body(uint8_t i, T dt) {
+	HOP_LITE_STEP void sweep_body(uint8_t i, T dt) {
 		HOP_LITE_ASSUME(i < MaxBodies);
 		T left = tr::one(); // fraction of the tick still to move
 		for (int pass = 0; pass < max_sweeps && left > T {}; ++pass) {
@@ -587,38 +683,13 @@ private:
 			sweep_hit<T> best;
 			best.time = tr::one();
 			uint8_t best_j = none;
-			// The box i sweeps through this pass, grown by its own extent; each other
-			// body is tested against it before anything else is computed.
-			const T lox = (d.x < T {} ? px_[i] + d.x : px_[i]) - ex_[i], hix = (d.x < T {} ? px_[i] : px_[i] + d.x) + ex_[i];
-			const T loy = (d.y < T {} ? py_[i] + d.y : py_[i]) - ey_[i], hiy = (d.y < T {} ? py_[i] : py_[i] + d.y) + ey_[i];
-			const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];
-			const uint8_t n = count_;
-			HOP_LITE_ASSUME(n <= MaxBodies); // so j·sizeof(T) fits an 8-bit index register
-			for (uint8_t j = 0; j < n; ++j) {
-				if (j == i || (flags_[j] & body_trigger))
-					continue;
-				if (hix < lox_[j] || lox > hix_[j] || hiy < loy_[j] || loy > hiy_[j] || hiz < loz_[j] || loz > hiz_[j])
-					continue;
-				// Relative to j's center; the Minkowski sum of the two colliders.
-				const vec3<T> p(px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j]);
-				const vec3<T> h(hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j]);
-				const T r = r_[i] + r_[j];
-				const sweep_hit<T> hit = sweep_point_rounded_box(p, d, h, r);
-				if (!hit.hit)
-					continue;
-				// Starting in contact but already leaving: let it go. Leaving means i moves
-				// off j, or (if j has yet to move this tick) the two are separating, j
-				// faster than i follows; once j has moved, i must not follow it in.
-				const bool j_moves_later = flip_ ? j < i : j > i;
-				if (hit.time == T {} &&
-				    (dot(d, hit.normal) >= T {} ||
-				     (j_moves_later &&
-				      (vx_[i] - vx_[j]) * hit.normal.x + (vy_[i] - vy_[j]) * hit.normal.y + (vz_[i] - vz_[j]) * hit.normal.z >= T {}))) {
-					if (hit.depth > T {})
-						push_out(i, j, hit);
-					continue;
-				}
-				if (best_j == none || hit.time < best.time) {
+			uint8_t candidates[MaxBodies];
+			const uint8_t n = broadphase(i, d, candidates);
+			HOP_LITE_ASSUME(n <= MaxBodies);
+			for (uint8_t k = 0; k < n; ++k) {
+				const uint8_t j = candidates[k];
+				sweep_hit<T> hit;
+				if (narrowphase(i, j, d, hit) && (best_j == none || hit.time < best.time)) {
 					best = hit;
 					best_j = j;
 				}
@@ -643,12 +714,62 @@ private:
 		refresh_bounds(i);
 	}
 
+	// The bodies whose bounds meet the box i sweeps through along d (grown by its own
+	// extent), into `out`; returns how many. Triggers and i itself are left out.
+	HOP_LITE_STEP uint8_t broadphase(uint8_t i, const vec3<T> & d, uint8_t * out) const {
+		HOP_LITE_ASSUME(i < MaxBodies);
+#if defined(HOP_LITE_BROADPHASE)
+		if constexpr (std::is_same_v<T, fixed12>) {
+			const broadphase_job job { { d.x.raw, d.y.raw, d.z.raw }, out, count_, i, body_trigger };
+			return HOP_LITE_BROADPHASE(&job);
+		}
+#endif
+		const T lox = (d.x < T {} ? px_[i] + d.x : px_[i]) - ex_[i], hix = (d.x < T {} ? px_[i] : px_[i] + d.x) + ex_[i];
+		const T loy = (d.y < T {} ? py_[i] + d.y : py_[i]) - ey_[i], hiy = (d.y < T {} ? py_[i] : py_[i] + d.y) + ey_[i];
+		const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];
+		const uint8_t n = count_;
+		HOP_LITE_ASSUME(n <= MaxBodies); // so j·sizeof(T) fits an 8-bit index register
+		uint8_t found = 0;
+		for (uint8_t j = 0; j < n; ++j) {
+			if (j == i || (flags_[j] & body_trigger))
+				continue;
+			if (hix < lox_[j] || lox > hix_[j] || hiy < loy_[j] || loy > hiy_[j] || hiz < loz_[j] || loz > hiz_[j])
+				continue;
+			out[found++] = j;
+		}
+		return found;
+	}
+
+	// The exact sweep of i along d against j, into `hit`. False if it misses, or if i
+	// starts in contact with j but is already leaving: i moves off j, or (if j has yet
+	// to move this tick) the two are separating, j faster than i follows; once j has
+	// moved, i must not follow it in.
+	HOP_LITE_STEP bool narrowphase(uint8_t i, uint8_t j, const vec3<T> & d, sweep_hit<T> & hit) {
+		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
+		// Relative to j's center; the Minkowski sum of the two colliders.
+		const vec3<T> p(px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j]);
+		const vec3<T> h(hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j]);
+		hit = sweep_point_rounded_box(p, d, h, r_[i] + r_[j]);
+		if (!hit.hit)
+			return false;
+		const bool j_moves_later = flip_ ? j < i : j > i;
+		if (hit.time == T {} &&
+		    (dot(d, hit.normal) >= T {} ||
+		     (j_moves_later &&
+		      (vx_[i] - vx_[j]) * hit.normal.x + (vy_[i] - vy_[j]) * hit.normal.y + (vz_[i] - vz_[j]) * hit.normal.z >= T {}))) {
+			if (hit.depth > T {})
+				push_out(i, j, hit);
+			return false;
+		}
+		return true;
+	}
+
 	// Move body i out of a static body it has sunk into (the walls; a rope's pull can
 	// leave it a little way in). Between two moving bodies an overlap is left to the
 	// velocity response, which parts them if they are closing: shoving them apart by
 	// position, with no velocity to pay for it, fed energy into the scene (it doubled
 	// in ten minutes at 100 ms).
-	void push_out(uint8_t i, uint8_t j, const sweep_hit<T> & hit) {
+	HOP_LITE_STEP void push_out(uint8_t i, uint8_t j, const sweep_hit<T> & hit) {
 		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
 		if (!(flags_[j] & body_static))
 			return;
@@ -659,7 +780,7 @@ private:
 
 	// Exchange the restitution impulse between i and j along n (out of j, toward i),
 	// `at` into a tick of length dt. False if they weren't closing.
-	bool respond(uint8_t i, uint8_t j, const vec3<T> & n, T at, T dt) {
+	HOP_LITE_STEP bool respond(uint8_t i, uint8_t j, const vec3<T> & n, T at, T dt) {
 		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
 		const T vn = (vx_[i] - vx_[j]) * n.x + (vy_[i] - vy_[j]) * n.y + (vz_[i] - vz_[j]) * n.z;
 		if (vn >= T {})
@@ -725,6 +846,7 @@ private:
 
 	bool flip_ = false;
 	bool accel_valid_ = false;
+	bool in_update_ = false; // platform steps are bound to this world's arrays
 	hit_callback<T> hit_cb_ = nullptr;
 	void * hit_user_ = nullptr;
 };
