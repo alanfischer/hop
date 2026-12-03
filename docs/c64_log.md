@@ -491,7 +491,7 @@ check drew 64 lines a batch where 20 do.
 
 | | |
 |---|---|
-| the C64 program | `bounce.prg`, 38 KB (420 bytes left); run on an emulated C64, not yet on VICE or hardware |
+| the C64 program | `bounce.prg`, 38 KB (292 bytes left); run on an emulated C64, not yet on VICE or hardware |
 | physics alone | `fixed8` at 150 ms steps: 0.84M cycles per simulated second, 117% of real time on a PAL C64 |
 | with the picture, four frames a tick | 261k cycles a tick: 15.1 frames a second, 57% of real time |
 | correctness | positions bit-identical to a PC run, every tick; frames, sprites and colours bit-identical to the host preview; the pad lit wherever lite saw a body touch it |

@@ -39,6 +39,9 @@ constexpr uint16_t vic_base[2] = { 0xC000, 0x8000 };
 // The I/O registers are mapped in only to touch them: bitmap A lies under them.
 void io_in() { reg(0x01) = 0x35; }
 void io_out() { reg(0x01) = 0x34; }
+// The character ROM in at $D000 (and only it), to read the C64's font. The raster
+// interrupt maps the I/O registers in for itself and back, so it can come meanwhile.
+void chargen_in() { reg(0x01) = 0x31; }
 
 // Asks the raster interrupt to show a buffer from the next frame on, and its sprites.
 void show(uint8_t b, const c64r::sprite_regs & sprites) {
@@ -97,10 +100,12 @@ int main() {
 	io_out();
 	draw_lines_init();
 	c64r::make_sprite_circles(circles);
-	for (uint8_t b = 0; b < 2; ++b) {
-		draw_lines(c64r::static_lines, c64r::n_static_lines, bitmap_page[b]);
-		c64r::draw_label(reinterpret_cast<uint8_t *>(uint16_t(bitmap_page[b]) << 8));
-	}
+	for (uint8_t b = 0; b < 2; ++b) draw_lines(c64r::static_lines, c64r::n_static_lines, bitmap_page[b]);
+	chargen_in(); // the label, from the ROM's lower-case set ($D800)
+	for (uint8_t b = 0; b < 2; ++b)
+		c64r::draw_label(reinterpret_cast<uint8_t *>(uint16_t(bitmap_page[b]) << 8),
+		                 [](uint8_t code) { return reinterpret_cast<const uint8_t *>(0xD800 + 8 * code); });
+	io_out();
 
 	scene_t & s = load_scene_image(scene_storage); // built already: see gen_scene_image.cpp
 

@@ -13,6 +13,8 @@ check caught the runtime's KERNAL call running after the ROM was mapped out.
     python3 emu6502.py sim build/bench_6502.sim 4e6
     python3 emu6502.py c64 build/bounce.prg build/preview.bin
 """
+import os
+import re
 import sys
 
 class CPU:
@@ -297,6 +299,20 @@ class SimMem:
 SPRITES = 8
 FRAME = 8000 + 2 * SPRITES + 2 + SPRITES + 63 * SPRITES  # a frame in render_preview's file: bitmap, then sprites
 
+def label_font():
+	"""The character ROM bytes the bounce program reads for its label: render.h's
+	label_font, the same glyphs the host preview draws, at their places in the ROM's
+	lower-case set ($D800 + 8 * screen code). The emulator has no ROM otherwise."""
+	text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "render.h")).read()
+	table = text[text.index("label_font[] = {"):]
+	table = table[:table.index("};")]
+	rom = {}
+	for c, rows in re.findall(r"\{ '(.)', \{([^}]*)\} \}", table):
+		code = ord(c) - ord('a') + 1 if 'a' <= c <= 'z' else ord(c)
+		for r, v in enumerate(int(x, 16) for x in rows.split(',') if x.strip()):
+			rom[0xD800 + 8 * code + r] = v
+	return rom
+
 class C64Mem:
 	"""RAM, the CPU port's banking, and the few registers the bounce program touches."""
 	def __init__(self, prg):
@@ -310,6 +326,7 @@ class C64Mem:
 		self.frames = []
 		self.line = 0
 		self.irq_latch = 0  # $D019's raster bit
+		self.chargen = label_font()
 	def raster(self):
 		return (self.cpu.cycles // 63) % 312
 	def port(self):
@@ -333,6 +350,8 @@ class C64Mem:
 			if a == 0xD019:
 				return 0x70 | self.irq_latch | (0x80 if self.irq_latch and self.io.get(0xD01A, 0) & 1 else 0)
 			return self.io.get(a, 0)
+		if 0xD000 <= a <= 0xDFFF and p & 3 and not p & 4 and a in self.chargen:
+			return self.chargen[a]
 		if (0xA000 <= a <= 0xBFFF and p & 3 == 3) or (0xE000 <= a <= 0xFFFF and p & 2) or (0xD000 <= a <= 0xDFFF and p & 3 and not p & 4):
 			raise RuntimeError("read $%04x from a ROM (port %d) at pc %04x" % (a, p, self.cpu.pc))
 		return self.ram[a]

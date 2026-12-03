@@ -65,7 +65,12 @@ out and dropped: preparing costs about what setting up does.
 
 How it's drawn (`render.h`):
 
-- The camera is fixed, so the room and the trigger pad are drawn into both bitmaps once.
+- The camera is fixed, so the room and the trigger pad are drawn into both bitmaps once,
+  and so is the number type's name at the top left (`fixed8`, as the other demos show
+  theirs): its letters copied from the C64's own character ROM (the lower-case set),
+  banked in for the moment it takes. The host preview, which has no ROM, has those
+  glyphs' bytes in `render.h`, and `emu6502.py` answers the program's ROM reads with
+  them.
 - Lite bodies only translate, so each body's outline is a constant 2D shape that only
   changes size with depth: an 8×8-bit scale per vertex, after projecting one point per
   body (a few multiplies, and a table lookup for the divide by depth).
@@ -115,7 +120,7 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9E5B` | the program (38 KB, `main` first; the rest spills past screen B, 420 bytes short of bitmap B) |
+| `$0801–$7FFF`, `$8540–$9EDB` | the program (38 KB, `main` first; the rest spills past screen B, 292 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -302,7 +307,8 @@ it; `preview.py` needs Pillow.)
 - `render_preview.cpp`, `preview.py` — the frame loop on the host, as C64 bitmaps and
   sprites; and those as a GIF or PNG.
 - `emu6502.py` — a small 6502 with just enough C64 (memory banking, a raster counter
-  and interrupt, the VIC's bank, bitmap and sprites) to run `bounce.prg`; it also runs mos-sim images, and
+  and interrupt, the VIC's bank, bitmap and sprites, and the character ROM's bytes for
+  the label) to run `bounce.prg`; it also runs mos-sim images, and
   reproduces mos-sim's output on the physics benchmark.
 
 ## How the scene differs from the full demo
