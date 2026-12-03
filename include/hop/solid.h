@@ -27,6 +27,30 @@ template <typename T> class manager;
 // bouncy; for damped, set `minimum` and keep partners off `multiply`/`maximum`.
 enum class restitution_combine { average, minimum, multiply, maximum };
 
+// A body's surface response: how it bounces and grips. A value type, so a scene
+// can define one per surface kind and hand it to every body made of it:
+//
+//   hop::material<T> rubber;
+//   rubber.restitution = tr::from_milli(800);
+//   rubber.combine = hop::restitution_combine::maximum;
+//   for (auto & b : balls) b->set_material(rubber);
+//
+// The defaults are a new solid's. At a contact the two bodies' frictions are
+// averaged and their restitutions combined per restitution_combine (above).
+template <typename T> struct material {
+	T restitution = scalar_traits<T>::half();
+	restitution_combine combine = restitution_combine::average;
+	T static_friction = scalar_traits<T>::half();
+	T dynamic_friction = scalar_traits<T>::half();
+	// Resistance to SPIN at a contact, for the shapes a manifold cannot help. A sphere
+	// resting on a floor touches at exactly one point and always will; no clipping
+	// scheme changes that, and that single point hands out a corner-lever impulse every
+	// tick. This is the standard treatment and the only thing that stops a ball rolling
+	// forever on flat ground: a torque opposing the relative spin at the contact, bounded
+	// by mu_roll*N*r and able only to REMOVE spin, never reverse it. Zero by default.
+	T rolling_friction = T {};
+};
+
 // Per-body contact-resolution strategy.
 //  - speculative: discover -> solve velocity -> integrate, with an NGS position
 //    backstop. Contacts are made non-penetrating at the velocity level before the
@@ -121,6 +145,7 @@ public:
 		inv_mass_ = tr::one();
 		position_.reset();
 		orientation_.reset();
+		oriented_ = false;
 		orientation_q_.reset();
 		velocity_.reset();
 		angular_velocity_.reset();
@@ -132,11 +157,7 @@ public:
 		inv_inertia_.reset(); // zero ⇒ no dynamic spin (rotation opt-in)
 		update_inv_inertia_world(); // orientation is identity + inv_inertia zero here ⇒ M = 0
 		coefficient_of_gravity_ = tr::one();
-		coefficient_of_restitution_ = tr::half();
-		restitution_combine_ = restitution_combine::average;
-		coefficient_of_static_friction_ = tr::half();
-		coefficient_of_dynamic_friction_ = tr::half();
-		coefficient_of_rolling_friction_ = T {};  // opt-in: see set_coefficient_of_rolling_friction
+		material_ = material<T> {};
 		coefficient_of_effective_drag_ = T {};
 		coefficient_of_angular_damping_ = T {};
 		local_bound_.reset();
@@ -233,8 +254,7 @@ public:
 	void set_orientation(const mat3<T> & r) {
 		orientation_ = r;
 		set_quat_from_mat3(orientation_q_, r); // keep the integrated quat in sync with external writes
-		update_inv_inertia_world();            // world I⁻¹ depends on orientation
-		recompute_world_bound();
+		orientation_changed();
 	}
 	// Commit an integrated quat (dynamic spin): single writer of the
 	// "both representations + world AABB are now consistent" transition, so the
@@ -242,10 +262,10 @@ public:
 	void set_orientation_from_quat(const quat<T> & q) {
 		orientation_q_ = q;
 		set_mat3_from_quat(orientation_, q);
-		update_inv_inertia_world();            // world I⁻¹ depends on orientation
-		recompute_world_bound();
+		orientation_changed();
 	}
 	const mat3<T> & get_orientation() const { return orientation_; }
+	bool is_oriented() const { return oriented_; }
 	const quat<T> & get_orientation_quat() const { return orientation_q_; }
 	void set_velocity(const vec3<T> & vel) {
 		velocity_.set(vel);
@@ -319,22 +339,9 @@ public:
 	// Coefficients
 	void set_coefficient_of_gravity(T c) { coefficient_of_gravity_ = c; }
 	T get_coefficient_of_gravity() const { return coefficient_of_gravity_; }
-	void set_coefficient_of_restitution(T c) { coefficient_of_restitution_ = c; }
-	T get_coefficient_of_restitution() const { return coefficient_of_restitution_; }
-	void set_restitution_combine(restitution_combine m) { restitution_combine_ = m; }
-	restitution_combine get_restitution_combine() const { return restitution_combine_; }
-	void set_coefficient_of_static_friction(T c) { coefficient_of_static_friction_ = c; }
-	T get_coefficient_of_static_friction() const { return coefficient_of_static_friction_; }
-	void set_coefficient_of_dynamic_friction(T c) { coefficient_of_dynamic_friction_ = c; }
-	T get_coefficient_of_dynamic_friction() const { return coefficient_of_dynamic_friction_; }
-	// Resistance to SPIN at a contact, for the shapes a manifold cannot help. A sphere
-	// resting on a floor touches at exactly one point and always will; no clipping
-	// scheme changes that, and that single point hands out a corner-lever impulse every
-	// tick. This is the standard treatment and the only thing that stops a ball rolling
-	// forever on flat ground: a torque opposing the relative spin at the contact, bounded
-	// by mu_roll*N*r and able only to REMOVE spin, never reverse it. Zero by default.
-	void set_coefficient_of_rolling_friction(T c) { coefficient_of_rolling_friction_ = c; }
-	T get_coefficient_of_rolling_friction() const { return coefficient_of_rolling_friction_; }
+	// Surface response: restitution and friction (see hop::material).
+	void set_material(const material<T> & m) { material_ = m; }
+	const material<T> & get_material() const { return material_; }
 	void set_coefficient_of_effective_drag(T c) { coefficient_of_effective_drag_ = c; }
 	T get_coefficient_of_effective_drag() const { return coefficient_of_effective_drag_; }
 	// How fast free spin bleeds away, as the fraction of ω removed per second: ω is
@@ -452,14 +459,10 @@ public:
 		if (shapes_.empty()) {
 			local_bound_.reset();
 		} else {
-			shapes_[0]->get_bound(local_bound_);
-			rotate_aabb(local_bound_, local_bound_, shapes_[0]->get_local_rotation());
-			add(local_bound_, shapes_[0]->get_local_position());
+			shape_bound_in_solid(local_bound_, *shapes_[0]);
 			aa_box<T> box;
 			for (int i = 1; i < static_cast<int>(shapes_.size()); ++i) {
-				shapes_[i]->get_bound(box);
-				rotate_aabb(box, box, shapes_[i]->get_local_rotation());
-				add(box, shapes_[i]->get_local_position());
+				shape_bound_in_solid(box, *shapes_[i]);
 				local_bound_.merge(box);
 			}
 		}
@@ -482,14 +485,35 @@ private:
 	}
 
 	// world_bound_ = AABB enclosing (orientation_ · local_bound_) + position_.
-	// Under identity orientation this is local_bound_ translated, exactly.
 	void recompute_world_bound() {
-		rotate_aabb(world_bound_, local_bound_, orientation_);
+		if (oriented_)
+			rotate_aabb(world_bound_, local_bound_, orientation_);
+		else
+			recenter_aabb(world_bound_, local_bound_);
 		add(world_bound_, position_);
+	}
+
+	// The single follow-up to every orientation_ write: the cached flag, the world
+	// inverse inertia and the world AABB all depend on it.
+	void orientation_changed() {
+		oriented_ = orientation_ != mat3<T>();
+		update_inv_inertia_world();
+		recompute_world_bound();
+	}
+
+	// A shape's AABB in this solid's frame: its own bound through its local pose.
+	static void shape_bound_in_solid(aa_box<T> & out, const shape<T> & sh) {
+		sh.get_bound(out);
+		if (sh.is_rotated())
+			rotate_aabb(out, out, sh.get_local_rotation());
+		else
+			recenter_aabb(out, out);
+		add(out, sh.get_local_position());
 	}
 
 	// -- Hot: every-tick gates and integration math --
 	bool active_ = true;
+	bool oriented_ = false;       // orientation_ != identity, cached by orientation_changed()
 	int scope_ = -1;
 	vec3<T> position_;
 	mat3<T> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
@@ -523,11 +547,7 @@ private:
 	T coefficient_of_angular_damping_ {};
 
 	// -- Warm: collision response (read on actual hits, not per pair) --
-	T coefficient_of_restitution_ {};
-	restitution_combine restitution_combine_ = restitution_combine::average;
-	T coefficient_of_static_friction_ {};
-	T coefficient_of_dynamic_friction_ {};
-	T coefficient_of_rolling_friction_ {};
+	material<T> material_;
 	int collision_scope_ = -1;
 	int collide_with_scope_ = -1;
 	int trigger_scope_ = 0;

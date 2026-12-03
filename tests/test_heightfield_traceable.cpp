@@ -60,7 +60,9 @@ static Drop drop(const Slope & s, bool turned, bool box, T hx, T hy, T hz, T yaw
 	auto world = std::make_shared<hop::solid<T>>();
 	world->set_infinite_mass();
 	world->set_coefficient_of_gravity(T {});
-	world->set_coefficient_of_restitution(T {});
+	hop::material<T> world_mat;
+	world_mat.restitution = T {};
+	world->set_material(world_mat);
 	world->add_shape(std::make_shared<hop::shape<T>>(make_field(s, turned)));
 	if (turned)
 		world->set_orientation(hop::mat3<T>(-1, 0, 0, 0, 1, 0, 0, 0, -1));
@@ -79,7 +81,9 @@ static Drop drop(const Slope & s, bool turned, bool box, T hx, T hy, T hz, T yaw
 	}
 	// Unit mass, and the solid's own inertia: hop-godot derives it from the shape the same way.
 	body->set_mass((T)1);
-	body->set_coefficient_of_restitution(T {});
+	hop::material<T> body_mat;
+	body_mat.restitution = T {};
+	body->set_material(body_mat);
 	if (box)
 		body->set_inertia(vec((hy * hy + hz * hz) / 3, (hx * hx + hz * hz) / 3, (hx * hx + hy * hy) / 3));
 	else

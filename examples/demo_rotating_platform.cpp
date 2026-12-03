@@ -71,8 +71,10 @@ template <typename T> static void run() {
 	auto platform = std::make_shared<hop::solid<T>>();
 	platform->set_infinite_mass();
 	platform->set_coefficient_of_gravity(zero);
-	platform->set_coefficient_of_static_friction(tr::one());
-	platform->set_coefficient_of_dynamic_friction(tr::one());
+	hop::material<T> platform_mat;
+	platform_mat.static_friction = tr::one();
+	platform_mat.dynamic_friction = tr::one();
+	platform->set_material(platform_mat);
 	platform->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(
 	    hop::vec3<T>(-plat_half.x, -plat_half.y, -plat_half.z),
 	    hop::vec3<T>(plat_half.x, plat_half.y, plat_half.z))));
@@ -93,9 +95,11 @@ template <typename T> static void run() {
 		auto s = std::make_shared<hop::solid<T>>();
 		s->set_mass(tr::one());
 		s->set_inertia(hop::vec3<T>(tr::from_milli(167), tr::from_milli(167), tr::from_milli(167)));
-		s->set_coefficient_of_restitution(tr::from_milli(50));
-		s->set_coefficient_of_static_friction(tr::one());
-		s->set_coefficient_of_dynamic_friction(tr::one());
+		hop::material<T> s_mat;
+		s_mat.restitution = tr::from_milli(50);
+		s_mat.static_friction = tr::one();
+		s_mat.dynamic_friction = tr::one();
+		s->set_material(s_mat);
 		s->add_shape(unit_box());
 		s->set_position(hop::vec3<T>(x, y, tr::half() + tr::from_milli(20)));
 		sim.add_solid(s);

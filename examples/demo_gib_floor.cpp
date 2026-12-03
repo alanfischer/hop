@@ -185,8 +185,10 @@ struct World {
 		floor = std::make_shared<hop::solid<T>>();
 		floor->set_infinite_mass();
 		floor->set_coefficient_of_gravity(T {});
-		floor->set_coefficient_of_static_friction(num(1));
-		floor->set_coefficient_of_dynamic_friction(num(1));
+		hop::material<T> floor_mat;
+		floor_mat.static_friction = num(1);
+		floor_mat.dynamic_friction = num(1);
+		floor->set_material(floor_mat);
 
 		bool built = false;
 		if constexpr (HAS_BSP) {
@@ -237,9 +239,11 @@ struct World {
 				s->set_inertia(box_inertia(gib.half, GIB_MASS));
 			}
 			s->set_mass(num(GIB_MASS));
-			s->set_coefficient_of_static_friction(num(1));
-			s->set_coefficient_of_dynamic_friction(num(1));
-			s->set_coefficient_of_restitution(T {});
+			hop::material<T> s_mat;
+			s_mat.static_friction = num(1);
+			s_mat.dynamic_friction = num(1);
+			s_mat.restitution = T {};
+			s->set_material(s_mat);
 			s->set_position(vec(frand(-0.7f, 0.7f), 1.4 + 0.12 * i, frand(-0.7f, 0.7f)));
 			s->set_velocity(vec(frand(-1.2f, 1.2f), 0, frand(-1.2f, 1.2f)));
 
@@ -336,9 +340,11 @@ static int selftest() {
 			s->add_shape(std::make_shared<hop::shape<T>>(b));
 			s->set_mass(num(GIB_MASS));
 			s->set_inertia(box_inertia(half, GIB_MASS));
-			s->set_coefficient_of_static_friction(num(1));
-			s->set_coefficient_of_dynamic_friction(num(1));
-			s->set_coefficient_of_restitution(T {});
+			hop::material<T> s_mat;
+			s_mat.static_friction = num(1);
+			s_mat.dynamic_friction = num(1);
+			s_mat.restitution = T {};
+			s->set_material(s_mat);
 			s->set_position(vec(0, 0.35, 0));
 			hop::quat<T> q;
 			const Case & cs = cases[c];

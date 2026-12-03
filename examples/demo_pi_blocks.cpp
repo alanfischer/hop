@@ -98,9 +98,11 @@ template <typename T> struct blocks {
 		else
 			s->set_infinite_mass();
 		s->set_coefficient_of_gravity(T {});
-		s->set_coefficient_of_restitution(hop::scalar_traits<T>::one());
-		s->set_coefficient_of_static_friction(T {});
-		s->set_coefficient_of_dynamic_friction(T {});
+		hop::material<T> s_mat;
+		s_mat.restitution = hop::scalar_traits<T>::one();
+		s_mat.static_friction = T {};
+		s_mat.dynamic_friction = T {};
+		s->set_material(s_mat);
 		const T h = num<T>(half);
 		s->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>({ -h, -h, -h }, { h, h, h })));
 		s->set_position({ num<T>(x), T {}, T {} });

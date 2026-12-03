@@ -31,19 +31,17 @@ static Color heat_color(float speed) {
 
 template <typename T>
 static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
-                                                 hop::bvh_manager<T> & bvh,
                                                  hop::aa_box<T> box,
                                                  hop::vec3<T> pos) {
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	w->set_coefficient_of_restitution(T{});
-	w->set_coefficient_of_static_friction(hop::scalar_traits<T>::half());
-	w->set_coefficient_of_dynamic_friction(hop::scalar_traits<T>::half());
+	hop::material<T> w_mat;
+	w_mat.restitution = T{};
+	w->set_material(w_mat);
 	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
-	sim.add_solid(w);
-	bvh.add_solid(w.get(), true);
+	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
@@ -72,22 +70,21 @@ template <typename T> static void run() {
 	T outer = half + thick;
 
 	// Floor + four side walls form an open-top box.
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)),
 	    hop::vec3<T>());
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)),
 	    hop::vec3<T>(-half, zero, zero));
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)),
 	    hop::vec3<T>(half, zero, zero));
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)),
 	    hop::vec3<T>(zero, -half, zero));
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)),
 	    hop::vec3<T>(zero, half, zero));
-	bvh.rebuild();
 
 	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
 	spheres.reserve(COUNT);
@@ -95,7 +92,6 @@ template <typename T> static void run() {
 	auto spawn_pile = [&]() {
 		for (auto & s : spheres) {
 			sim.remove_solid(s);
-			bvh.remove_solid(s.get());
 		}
 		spheres.clear();
 		float pitch = SPHERE_R * 2.4f;
@@ -103,10 +99,12 @@ template <typename T> static void run() {
 		for (int i = 0; i < COUNT; ++i) {
 			auto s = std::make_shared<hop::solid<T>>();
 			s->set_mass(tr::one());
-			s->set_restitution_combine(hop::restitution_combine::minimum);
-			s->set_coefficient_of_restitution(ff(0.05f));
-			s->set_coefficient_of_static_friction(ff(0.4f));
-			s->set_coefficient_of_dynamic_friction(ff(0.4f));
+			hop::material<T> s_mat;
+			s_mat.combine = hop::restitution_combine::minimum;
+			s_mat.restitution = ff(0.05f);
+			s_mat.static_friction = ff(0.4f);
+			s_mat.dynamic_friction = ff(0.4f);
+			s->set_material(s_mat);
 			s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff(SPHERE_R))));
 
 			int layer = i / (GRID * GRID);
@@ -122,7 +120,6 @@ template <typename T> static void run() {
 			s->set_position(hop::vec3<T>(ff(x), ff(y), ff(z)));
 			s->activate();
 			sim.add_solid(s);
-			bvh.add_solid(s.get(), false);
 			spheres.push_back(std::move(s));
 		}
 	};

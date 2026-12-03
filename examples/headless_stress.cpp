@@ -32,19 +32,19 @@ template <typename T> static float fl(T v) { return (float)ex::dbl(v); }
 
 template <typename T>
 static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
-                                                hop::bvh_manager<T> & bvh,
                                                 hop::aa_box<T> box,
                                                 hop::vec3<T> pos) {
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	w->set_coefficient_of_restitution(hop::scalar_traits<T>::from_milli(500));  // COR 0.5, match demo_stress
-	w->set_coefficient_of_static_friction(ff<T>(WALL_FRICTION));
-	w->set_coefficient_of_dynamic_friction(ff<T>(WALL_FRICTION));
+	hop::material<T> w_mat;
+	w_mat.restitution = hop::scalar_traits<T>::from_milli(500);  // COR 0.5, match demo_stress
+	w_mat.static_friction = ff<T>(WALL_FRICTION);
+	w_mat.dynamic_friction = ff<T>(WALL_FRICTION);
+	w->set_material(w_mat);
 	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
-	sim.add_solid(w);
-	bvh.add_solid(w.get(), true);
+	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
@@ -91,23 +91,26 @@ template <typename T> static int run(int argc, char ** argv) {
 	T half = fi(ROOM_HALF), hgt = fi(ROOM_HEIGHT), thick = fi(1), zero = T{};
 	T outer = half + thick;
 
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)), hop::vec3<T>());
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, zero), hop::vec3<T>(outer, outer, thick)), hop::vec3<T>(zero, zero, hgt));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)), hop::vec3<T>(-half, zero, zero));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)), hop::vec3<T>(half, zero, zero));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)), hop::vec3<T>(zero, -half, zero));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)), hop::vec3<T>(zero, half, zero));
-	bvh.rebuild();
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)), hop::vec3<T>());
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, zero), hop::vec3<T>(outer, outer, thick)), hop::vec3<T>(zero, zero, hgt));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)), hop::vec3<T>(-half, zero, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)), hop::vec3<T>(half, zero, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)), hop::vec3<T>(zero, -half, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)), hop::vec3<T>(zero, half, zero));
+
+	// Every ball is made of the same stuff, so they share one material.
+	hop::material<T> ball;
+	ball.combine = hop::restitution_combine::maximum;  // match demo_stress / rp3d
+	ball.restitution = ff(COR);
+	ball.static_friction = ff(FR);
+	ball.dynamic_friction = ff(FR);
 
 	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
 	spheres.reserve(COUNT);
 	for (int i = 0; i < COUNT; ++i) {
 		auto s = std::make_shared<hop::solid<T>>();
 		s->set_mass(tr::one());
-		s->set_restitution_combine(hop::restitution_combine::maximum);  // match demo_stress / rp3d
-		s->set_coefficient_of_restitution(ff(COR));
-		s->set_coefficient_of_static_friction(ff(FR));
-		s->set_coefficient_of_dynamic_friction(ff(FR));
+		s->set_material(ball);
 		s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff(SPHERE_R))));
 		int layer = i / (COLS * COLS), rem = i % (COLS * COLS), col = rem % COLS, row = rem / COLS;
 		float x = (col - (COLS - 1) * 0.5f) * SPACING;
@@ -120,7 +123,6 @@ template <typename T> static int run(int argc, char ** argv) {
 		s->set_velocity(hop::vec3<T>(ff(vx), ff(vy), ff(vz)));
 		s->activate();
 		sim.add_solid(s);
-		bvh.add_solid(s.get(), false);
 		spheres.push_back(std::move(s));
 	}
 

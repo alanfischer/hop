@@ -20,7 +20,9 @@ template <typename T> static std::shared_ptr<solid<T>> make_floor(simulator<T> &
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
-	wall->set_coefficient_of_restitution(tr::one());
+	material<T> wall_mat;
+	wall_mat.restitution = tr::one();
+	wall->set_material(wall_mat);
 	wall->add_shape(std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(tr::from_int(-10), tr::from_int(-10), -tr::one()),
 	              vec3<T>(tr::from_int(10), tr::from_int(10), T {}))));
@@ -41,8 +43,10 @@ template <typename T> static void test_sphere_local_position_equivalence(const c
 	simA.set_gravity({ T {}, T {}, T {} });
 	auto sA = std::make_shared<solid<T>>();
 	sA->set_mass(tr::one());
-	sA->set_coefficient_of_restitution(tr::one());
-	sA->set_restitution_combine(restitution_combine::minimum);
+	material<T> sA_mat;
+	sA_mat.restitution = tr::one();
+	sA_mat.combine = restitution_combine::minimum;
+	sA->set_material(sA_mat);
 	auto sphA = std::make_shared<shape<T>>(hop::sphere<T>(tr::half()));
 	sphA->set_local_position({ tr::from_int(3), T {}, T {} });
 	sA->add_shape(sphA);
@@ -66,8 +70,10 @@ template <typename T> static void test_sphere_local_position_equivalence(const c
 	simB.set_gravity({ T {}, T {}, T {} });
 	auto sB = std::make_shared<solid<T>>();
 	sB->set_mass(tr::one());
-	sB->set_coefficient_of_restitution(tr::one());
-	sB->set_restitution_combine(restitution_combine::minimum);
+	material<T> sB_mat;
+	sB_mat.restitution = tr::one();
+	sB_mat.combine = restitution_combine::minimum;
+	sB->set_material(sB_mat);
 	sB->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	sB->set_position({ tr::from_int(3), T {}, T {} });
 	simB.add_solid(sB);
@@ -99,8 +105,10 @@ template <typename T> static void test_box_local_position_equivalence(const char
 	simA.set_gravity({ T {}, T {}, T {} });
 	auto sA = std::make_shared<solid<T>>();
 	sA->set_mass(tr::one());
-	sA->set_coefficient_of_restitution(tr::one());
-	sA->set_restitution_combine(restitution_combine::minimum);
+	material<T> sA_mat;
+	sA_mat.restitution = tr::one();
+	sA_mat.combine = restitution_combine::minimum;
+	sA->set_material(sA_mat);
 	auto boxA = std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()),
 	              vec3<T>(tr::half(), tr::half(), tr::half())));
@@ -126,8 +134,10 @@ template <typename T> static void test_box_local_position_equivalence(const char
 	simB.set_gravity({ T {}, T {}, T {} });
 	auto sB = std::make_shared<solid<T>>();
 	sB->set_mass(tr::one());
-	sB->set_coefficient_of_restitution(tr::one());
-	sB->set_restitution_combine(restitution_combine::minimum);
+	material<T> sB_mat;
+	sB_mat.restitution = tr::one();
+	sB_mat.combine = restitution_combine::minimum;
+	sB->set_material(sB_mat);
 	sB->add_shape(std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()),
 	              vec3<T>(tr::half(), tr::half(), tr::half()))));
@@ -166,7 +176,9 @@ template <typename T> static void test_dumbbell_collides_both_sides(const char *
 	auto dumb = std::make_shared<solid<T>>();
 	dumb->set_infinite_mass();
 	dumb->set_coefficient_of_gravity(T {});
-	dumb->set_coefficient_of_restitution(tr::one());
+	material<T> dumb_mat;
+	dumb_mat.restitution = tr::one();
+	dumb->set_material(dumb_mat);
 	auto left = std::make_shared<shape<T>>(hop::sphere<T>(tr::half()));
 	left->set_local_position({ -tr::from_int(2), T {}, T {} });
 	dumb->add_shape(left);
@@ -178,8 +190,10 @@ template <typename T> static void test_dumbbell_collides_both_sides(const char *
 	// Test 1: ball approaches from left side, should hit the left sphere at x≈-2.5
 	auto ballL = std::make_shared<solid<T>>();
 	ballL->set_mass(tr::one());
-	ballL->set_coefficient_of_restitution(tr::one());
-	ballL->set_restitution_combine(restitution_combine::minimum);
+	material<T> ballL_mat;
+	ballL_mat.restitution = tr::one();
+	ballL_mat.combine = restitution_combine::minimum;
+	ballL->set_material(ballL_mat);
 	ballL->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	ballL->set_position({ -tr::from_int(5), T {}, T {} });
 	ballL->set_velocity({ tr::from_int(3), T {}, T {} });
@@ -197,7 +211,9 @@ template <typename T> static void test_dumbbell_collides_both_sides(const char *
 	auto dumb2 = std::make_shared<solid<T>>();
 	dumb2->set_infinite_mass();
 	dumb2->set_coefficient_of_gravity(T {});
-	dumb2->set_coefficient_of_restitution(tr::one());
+	material<T> dumb2_mat;
+	dumb2_mat.restitution = tr::one();
+	dumb2->set_material(dumb2_mat);
 	auto left2 = std::make_shared<shape<T>>(hop::sphere<T>(tr::half()));
 	left2->set_local_position({ -tr::from_int(2), T {}, T {} });
 	dumb2->add_shape(left2);
@@ -208,8 +224,10 @@ template <typename T> static void test_dumbbell_collides_both_sides(const char *
 
 	auto ballR = std::make_shared<solid<T>>();
 	ballR->set_mass(tr::one());
-	ballR->set_coefficient_of_restitution(tr::one());
-	ballR->set_restitution_combine(restitution_combine::minimum);
+	material<T> ballR_mat;
+	ballR_mat.restitution = tr::one();
+	ballR_mat.combine = restitution_combine::minimum;
+	ballR->set_material(ballR_mat);
 	ballR->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	ballR->set_position({ tr::from_int(5), T {}, T {} });
 	ballR->set_velocity({ -tr::from_int(3), T {}, T {} });
@@ -232,10 +250,12 @@ template <typename T> static void test_character_compound_lands_on_feet(const ch
 
 	auto ch = std::make_shared<solid<T>>();
 	ch->set_mass(tr::one());
-	ch->set_coefficient_of_restitution(T {});  // inelastic: settle on floor
-	ch->set_restitution_combine(restitution_combine::minimum);
-	ch->set_coefficient_of_static_friction(T {});
-	ch->set_coefficient_of_dynamic_friction(T {});
+	material<T> ch_mat;
+	ch_mat.restitution = T {};  // inelastic: settle on floor
+	ch_mat.combine = restitution_combine::minimum;
+	ch_mat.static_friction = T {};
+	ch_mat.dynamic_friction = T {};
+	ch->set_material(ch_mat);
 
 	// Capsule body: 1.4 tall, radius 0.3, offset upward by 0.4
 	// So body occupies z in [0.4 - 0.3, 0.4 + 1.4 + 0.3] = [0.1, 2.1] relative to solid origin.
@@ -324,8 +344,10 @@ template <typename T> static void test_impact_with_local_position(const char * l
 
 	auto s = std::make_shared<solid<T>>();
 	s->set_mass(tr::one());
-	s->set_coefficient_of_restitution(T {});
-	s->set_restitution_combine(restitution_combine::minimum);
+	material<T> s_mat;
+	s_mat.restitution = T {};
+	s_mat.combine = restitution_combine::minimum;
+	s->set_material(s_mat);
 	auto sph = std::make_shared<shape<T>>(hop::sphere<T>(tr::half()));
 	sph->set_local_position({ T {}, T {}, tr::half() });  // sphere lifted 0.5 within solid
 	s->add_shape(sph);
@@ -379,8 +401,10 @@ template <typename T> static void test_capsule_vs_convex_preserves_collider(cons
 	// Mover: capsule sliding +x toward the cube
 	auto mover = std::make_shared<solid<T>>();
 	mover->set_mass(tr::one());
-	mover->set_coefficient_of_restitution(tr::one());
-	mover->set_restitution_combine(restitution_combine::minimum);
+	material<T> mover_mat;
+	mover_mat.restitution = tr::one();
+	mover_mat.combine = restitution_combine::minimum;
+	mover->set_material(mover_mat);
 	mover->add_shape(std::make_shared<shape<T>>(
 	    hop::capsule<T>(vec3<T>(), vec3<T>(T {}, T {}, tr::from_int(1)), tr::from_milli(300))));
 	mover->set_position({ T {}, T {}, T {} });

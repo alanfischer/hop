@@ -41,6 +41,12 @@ template <typename T> class solid;
 //      collision_response methods let a host engine observe or override
 //      per-tick and per-solid behavior (e.g. routing collision response
 //      through an engine's character controller).
+//
+//   4. Membership. solid_added / solid_removed tell the manager which solids the
+//      simulator holds: simulator::add_solid and remove_solid call them, and
+//      set_manager replays every solid already added. A broad-phase manager
+//      registers bodies from these, so a caller adds each solid once, to the
+//      simulator. Optional; the defaults ignore them.
 template <typename T> class manager {
 public:
 	virtual ~manager() = default;
@@ -64,6 +70,11 @@ public:
 	virtual void intra_update(solid<T> * s, T dt) = 0;
 	virtual bool collision_response(solid<T> * s, vec3<T> & position, vec3<T> & remainder, collision<T> & col) = 0;
 	virtual void post_update(solid<T> * s, T dt) = 0;
+
+	// See (4) above. Called after the simulator has taken the solid on, and before it
+	// lets go of it.
+	virtual void solid_added(solid<T> *) {}
+	virtual void solid_removed(solid<T> *) {}
 
 	// Optional: a per-tick iteration order for the simulator's update loop.
 	// Returning non-null commits to including every solid the simulator should

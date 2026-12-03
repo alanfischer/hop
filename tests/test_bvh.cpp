@@ -204,7 +204,6 @@ static void test_bvh_manager_basic() {
 		auto sh = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 		s->add_shape(sh);
 		sim->add_solid(s);
-		mgr.add_solid(s.get(), true);
 		solids.push_back(s);
 	}
 
@@ -247,7 +246,6 @@ static void test_bvh_manager_mixed() {
 	auto sh1 = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	stat->add_shape(sh1);
 	sim->add_solid(stat);
-	mgr.add_solid(stat.get(), true);
 
 	// One dynamic solid at x=5
 	auto dyn = std::make_shared<solid<T>>();
@@ -256,7 +254,6 @@ static void test_bvh_manager_mixed() {
 	auto sh2 = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	dyn->add_shape(sh2);
 	sim->add_solid(dyn);
-	mgr.add_solid(dyn.get(), false);
 
 	assert(mgr.get_static_count() == 1);
 	assert(mgr.get_dynamic_count() == 1);
@@ -336,7 +333,6 @@ static void test_bvh_manager_trace_segment() {
 	auto sh = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	wall->add_shape(sh);
 	sim->add_solid(wall);
-	mgr.add_solid(wall.get(), true);
 	wall->deactivate();
 
 	// Trace a segment from origin toward +X
@@ -372,7 +368,6 @@ static void test_bvh_manager_trace_solid() {
 	auto sh_wall = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	wall->add_shape(sh_wall);
 	sim->add_solid(wall);
-	mgr.add_solid(wall.get(), true);
 	wall->deactivate();
 
 	// Moving sphere starting at origin
@@ -383,7 +378,6 @@ static void test_bvh_manager_trace_solid() {
 	auto sh_ball = std::make_shared<shape<T>>(hop::sphere<T>(vec3<T>{}, tr::one()));
 	ball->add_shape(sh_ball);
 	sim->add_solid(ball);
-	mgr.add_solid(ball.get(), false);
 
 	// Trace the ball from origin to x=20
 	collision<T> result;
@@ -485,6 +479,99 @@ template <typename T> static void test_bvh_collect_leaves() {
 	printf("  bvh collect_leaves: OK\n");
 }
 
+// The simulator registers what it holds with its manager: nothing is added twice, the
+// tree follows mass, a removal reaches the manager, set_manager after the adds catches
+// up, and an explicit add_solid moves a solid to the other tree.
+template <typename T>
+static void test_bvh_manager_auto_register() {
+	using tr = scalar_traits<T>;
+	auto make = [](bool infinite, T x) {
+		auto s = std::make_shared<solid<T>>();
+		if (infinite)
+			s->set_infinite_mass();
+		s->set_position(vec3<T>(x, T{}, T{}));
+		s->add_shape(std::make_shared<shape<T>>(aa_box<T>(tr::one())));
+		return s;
+	};
+
+	auto sim = std::make_shared<simulator<T>>();
+	bvh_manager<T> mgr;
+	sim->set_manager(&mgr);
+	auto wall = make(true, T{});
+	auto ball = make(false, tr::from_int(5));
+	sim->add_solid(wall);
+	sim->add_solid(ball);
+	assert(mgr.get_static_count() == 1);
+	assert(mgr.get_dynamic_count() == 1);
+
+	// The old double registration is harmless: same tree, no duplicate.
+	mgr.add_solid(wall.get(), true);
+	mgr.add_solid(ball.get(), false);
+	assert(mgr.get_static_count() == 1);
+	assert(mgr.get_dynamic_count() == 1);
+
+	solid<T> * found[10];
+	const aa_box<T> everything(vec3<T>(-tr::from_int(9), -tr::two(), -tr::two()),
+	                           vec3<T>(tr::from_int(9), tr::two(), tr::two()));
+	assert(sim->find_solids_in_aa_box(everything, found, 10) == 2);
+
+	// An explicit add moves a solid between trees.
+	mgr.add_solid(wall.get(), false);
+	assert(mgr.get_static_count() == 0);
+	assert(mgr.get_dynamic_count() == 2);
+	mgr.add_solid(wall.get(), true);
+
+	sim->remove_solid(ball);
+	assert(mgr.get_dynamic_count() == 0);
+	assert(sim->find_solids_in_aa_box(everything, found, 10) == 1);
+
+	// Attaching a manager after the adds registers what is already there, and detaching
+	// it unregisters them.
+	auto sim2 = std::make_shared<simulator<T>>();
+	sim2->add_solid(make(true, T{}));
+	sim2->add_solid(make(false, tr::two()));
+	sim2->add_solid(make(false, tr::from_int(4)));
+	bvh_manager<T> late;
+	sim2->set_manager(&late);
+	assert(late.get_static_count() == 1);
+	assert(late.get_dynamic_count() == 2);
+	sim2->set_manager(nullptr);
+	assert(late.get_static_count() == 0);
+	assert(late.get_dynamic_count() == 0);
+
+	printf("  bvh_manager auto-registration: OK\n");
+}
+
+// Enough infinite-mass solids to put the static tree in use, one of which the game then
+// moves: the tree is rebuilt at the next tick and a query finds it where it went.
+template <typename T>
+static void test_bvh_manager_static_moved() {
+	using tr = scalar_traits<T>;
+	auto sim = std::make_shared<simulator<T>>(vec3<T>{});
+	bvh_manager<T> mgr;
+	sim->set_manager(&mgr);
+	std::vector<std::shared_ptr<solid<T>>> walls;
+	for (int i = 0; i < bvh_manager<T>::linear_scan_threshold + 4; ++i) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T{});
+		s->set_position(vec3<T>(tr::from_int(3 * i), T{}, T{}));
+		s->add_shape(std::make_shared<shape<T>>(aa_box<T>(tr::one())));
+		sim->add_solid(s);
+		walls.push_back(s);
+	}
+	solid<T> * found[64];
+	const aa_box<T> far(vec3<T>(-tr::one(), tr::from_int(49), -tr::one()),
+	                    vec3<T>(tr::one(), tr::from_int(51), tr::one()));
+	assert(sim->find_solids_in_aa_box(far, found, 64) == 0);  // builds the static tree
+
+	walls[0]->set_position(vec3<T>(T{}, tr::from_int(50), T{}));
+	sim->update(tr::from_milli(10));
+	assert(sim->find_solids_in_aa_box(far, found, 64) == 1);
+	assert(found[0] == walls[0].get());
+	printf("  bvh_manager moved static: OK\n");
+}
+
 int main() {
 	printf("test_bvh (float):\n");
 	test_bvh_empty<float>();
@@ -510,6 +597,8 @@ int main() {
 	test_bvh_manager_remove<float>();
 	test_bvh_manager_trace_segment<float>();
 	test_bvh_manager_trace_solid<float>();
+	test_bvh_manager_auto_register<float>();
+	test_bvh_manager_static_moved<float>();
 
 	printf("test_bvh_manager (fixed16):\n");
 	test_bvh_manager_basic<fixed16>();
@@ -517,6 +606,8 @@ int main() {
 	test_bvh_manager_remove<fixed16>();
 	test_bvh_manager_trace_segment<fixed16>();
 	test_bvh_manager_trace_solid<fixed16>();
+	test_bvh_manager_auto_register<fixed16>();
+	test_bvh_manager_static_moved<fixed16>();
 
 	printf("ALL PASSED\n");
 	return 0;

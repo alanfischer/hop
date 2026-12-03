@@ -21,9 +21,11 @@ static std::shared_ptr<hop::solid<T>> floor_solid(hop::simulator<T> & sim, float
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	w->set_coefficient_of_restitution(num<T>(cor));
-	w->set_coefficient_of_static_friction(T{});
-	w->set_coefficient_of_dynamic_friction(T{});
+	hop::material<T> w_mat;
+	w_mat.restitution = num<T>(cor);
+	w_mat.static_friction = T{};
+	w_mat.dynamic_friction = T{};
+	w->set_material(w_mat);
 	w->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(v3<T>(-50,-50,-1),v3<T>(50,50,0))));
 	w->set_position(hop::vec3<T>());
 	sim.add_solid(w);
@@ -34,10 +36,12 @@ template <typename T>
 static std::shared_ptr<hop::solid<T>> ball(hop::simulator<T> & sim, hop::vec3<T> pos, float r=0.4f, float cor=0.5f) {
 	auto s = std::make_shared<hop::solid<T>>();
 	s->set_mass(num<T>(1));
-	s->set_restitution_combine(hop::restitution_combine::minimum);
-	s->set_coefficient_of_restitution(num<T>(cor));
-	s->set_coefficient_of_static_friction(T{});
-	s->set_coefficient_of_dynamic_friction(T{});
+	hop::material<T> s_mat;
+	s_mat.combine = hop::restitution_combine::minimum;
+	s_mat.restitution = num<T>(cor);
+	s_mat.static_friction = T{};
+	s_mat.dynamic_friction = T{};
+	s->set_material(s_mat);
 	s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(num<T>(r))));
 	s->set_position(pos);
 	sim.add_solid(s);
@@ -97,7 +101,7 @@ template <typename T>
 static void box_walls(hop::simulator<T> & sim, float half, float h) {
 	auto w=[&](hop::vec3<T> mn, hop::vec3<T> mx, hop::vec3<T> p){
 		auto s=std::make_shared<hop::solid<T>>(); s->set_infinite_mass(); s->set_coefficient_of_gravity(T{});
-		s->set_coefficient_of_restitution(num<T>(1)); s->set_coefficient_of_static_friction(T{}); s->set_coefficient_of_dynamic_friction(T{});
+		hop::material<T> m; m.restitution=num<T>(1); m.static_friction=T{}; m.dynamic_friction=T{}; s->set_material(m);
 		s->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(mn,mx))); s->set_position(p); sim.add_solid(s);
 	};
 	float o=half+1;
@@ -118,7 +122,7 @@ static void test_box(int n, float cor) {
 	std::vector<std::shared_ptr<hop::solid<T>>> bs;
 	int i=0;
 	for(int z=0;z<n;z++)for(int y=0;y<n;y++)for(int x=0;x<n;x++,i++){
-		auto s=ball(sim,hop::vec3<T>(),r,cor); s->set_restitution_combine(hop::restitution_combine::minimum);
+		auto s=ball(sim,hop::vec3<T>(),r,cor);  // ball() makes it restitution_combine::minimum
 		float px=-(half-spacing*0.5f)+x*spacing, py=-(half-spacing*0.5f)+y*spacing, pz=spacing*0.5f+z*spacing;
 		s->set_position(v3<T>(px,py,pz));
 		float vx=((i*7+3)%21-10)*0.5f, vy=((i*13+5)%21-10)*0.5f, vz=((i*17+9)%21-10)*0.5f;
@@ -146,7 +150,7 @@ static void test_gas(int n, float cor) {
 	std::vector<std::shared_ptr<hop::solid<T>>> bs;
 	int i=0;
 	for(int z=0;z<n;z++)for(int y=0;y<n;y++)for(int x=0;x<n;x++,i++){
-		auto s=ball(sim,hop::vec3<T>(),r,cor); s->set_restitution_combine(hop::restitution_combine::minimum);
+		auto s=ball(sim,hop::vec3<T>(),r,cor);  // ball() makes it restitution_combine::minimum
 		float px=-(half-spacing*0.5f)+x*spacing, py=-(half-spacing*0.5f)+y*spacing, pz=spacing*0.5f+z*spacing;
 		s->set_position(v3<T>(px,py,pz));
 		float vx=((i*7+3)%21-10)*0.5f, vy=((i*13+5)%21-10)*0.5f, vz=((i*17+9)%21-10)*0.5f;

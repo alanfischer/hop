@@ -43,13 +43,13 @@ static Color heat_color(float speed) {
 
 template <typename T>
 static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
-                                                 hop::bvh_manager<T> & bvh,
                                                  hop::aa_box<T> box,
                                                  hop::vec3<T> pos) {
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	w->set_coefficient_of_restitution(ff<T>(0.6f));
+	hop::material<T> wall;
+	wall.restitution = ff<T>(0.6f);
 	// Friction is safe under the speculative pipeline (see run()): the COM-split
 	// NGS position correction is order-independent, so friction no longer ratchets
 	// the pile into a corner the way the old per-body push-out did. It's also the
@@ -60,12 +60,12 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	// grinding into the static mid-air arches that non-rolling spheres used to freeze
 	// into. That rolling is what gives the pile its natural demo_stress_rp3d-like
 	// settle, so we run a moderate 0.5 (rather than the old rolling-less 0.2 crutch).
-	w->set_coefficient_of_static_friction(ff<T>(0.5f));
-	w->set_coefficient_of_dynamic_friction(ff<T>(0.5f));
+	wall.static_friction = ff<T>(0.5f);
+	wall.dynamic_friction = ff<T>(0.5f);
+	w->set_material(wall);
 	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
-	sim.add_solid(w);
-	bvh.add_solid(w.get(), true);
+	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
@@ -107,44 +107,47 @@ template <typename T> static void run(bool headless, int steps) {
 	// sphere a sideways impulse that doesn't resolve the floor overlap.
 	T outer = half + thick;
 
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)),
 	    hop::vec3<T>());                                                         // floor
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-outer, -outer, zero), hop::vec3<T>(outer, outer, thick)),
 	    hop::vec3<T>(zero, zero, hgt));                                          // ceiling
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)),
 	    hop::vec3<T>(-half, zero, zero));                                        // -X
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)),
 	    hop::vec3<T>(half, zero, zero));                                         // +X
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)),
 	    hop::vec3<T>(zero, -half, zero));                                        // -Y
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)),
 	    hop::vec3<T>(zero, half, zero));                                         // +Y
-	bvh.rebuild();
 
 	// 3D grid filling the room interior with random velocities in all directions.
 	// The simulator runs under default gravity (-9.81 Z) and these spheres keep
 	// the default gravity coefficient, so they fall and settle into a pile on the
 	// floor — this is a settling-under-load stress test, not a zero-g gas.
+	// Every ball is made of the same stuff, so they share one material.
+	hop::material<T> ball;
+	// restitution_combine::maximum resolves each contact at the higher of the
+	// two materials' COR (walls and balls are both 0.6 here).
+	ball.combine = hop::restitution_combine::maximum;
+	ball.restitution = ff<T>(0.6f);
+	// Friction (0.5, matches the walls) gives each contact a tangential force; with
+	// the finite inertia set below that force is what actually rolls the balls. See
+	// make_wall for the full rationale.
+	ball.static_friction = ff<T>(0.5f);
+	ball.dynamic_friction = ff<T>(0.5f);
+
 	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
 	spheres.reserve(COUNT);
 	for (int i = 0; i < COUNT; ++i) {
 		auto s = std::make_shared<hop::solid<T>>();
 		s->set_mass(tr::one());
-		// restitution_combine::maximum resolves each contact at the higher of the
-		// two materials' COR (walls and balls are both 0.6 here).
-		s->set_restitution_combine(hop::restitution_combine::maximum);
-		s->set_coefficient_of_restitution(ff<T>(0.6f));
-		// Friction (0.5, matches the walls) gives each contact a tangential force; with
-		// the finite inertia set below that force is what actually rolls the balls. See
-		// make_wall for the full rationale.
-		s->set_coefficient_of_static_friction(ff<T>(0.5f));
-		s->set_coefficient_of_dynamic_friction(ff<T>(0.5f));
+		s->set_material(ball);
 		s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff<T>(SPHERE_R))));
 		// Give the sphere a real moment of inertia so it spins under contact torque
 		// (dynamic rotation is opt-in in hop — a body with zero inv-inertia never
@@ -169,7 +172,6 @@ template <typename T> static void run(bool headless, int steps) {
 		s->set_velocity(hop::vec3<T>(ff<T>(vx), ff<T>(vy), ff<T>(vz)));
 		s->activate();
 		sim.add_solid(s);
-		bvh.add_solid(s.get(), false);
 		spheres.push_back(std::move(s));
 	}
 

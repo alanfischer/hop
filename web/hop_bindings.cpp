@@ -91,13 +91,22 @@ public:
 	void setInertia(float x, float y, float z) { s_->set_inertia(hop::vec3<float>(x, y, z)); }
 	void addTorque(float x, float y, float z) { s_->add_torque(hop::vec3<float>(x, y, z)); }
 
-	void setCoefficientOfRestitution(float cor) { s_->set_coefficient_of_restitution(cor); }
+	void setCoefficientOfRestitution(float cor) { editMaterial([&](auto & m) { m.restitution = cor; }); }
 	// Combine mode follows hop::restitution_combine: 0=average, 1=minimum, 2=multiply, 3=maximum.
-	void setRestitutionCombine(int mode) { s_->set_restitution_combine(static_cast<hop::restitution_combine>(mode)); }
+	void setRestitutionCombine(int mode) {
+		editMaterial([&](auto & m) { m.combine = static_cast<hop::restitution_combine>(mode); });
+	}
 	void setCoefficientOfGravity(float cog) { s_->set_coefficient_of_gravity(cog); }
 	void setFriction(float static_f, float dynamic_f) {
-		s_->set_coefficient_of_static_friction(static_f);
-		s_->set_coefficient_of_dynamic_friction(dynamic_f);
+		editMaterial([&](auto & m) {
+			m.static_friction = static_f;
+			m.dynamic_friction = dynamic_f;
+		});
+	}
+	template <typename F> void editMaterial(F && f) {
+		auto m = s_->get_material();
+		f(m);
+		s_->set_material(m);
 	}
 
 	void setCollisionCallback(emscripten::val callback) {

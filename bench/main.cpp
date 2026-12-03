@@ -224,17 +224,14 @@ template <typename T> static void bench_stress(const char * label) {
 			setup_stress_scene(*sim, c.n);
 			return [sim] { sim->update(tr::from_milli(10)); };
 		});
-		// BVH broad-phase. Only the walls (the first 6 solids setup_stress_scene
-		// adds) go in as static; the dynamic spheres stay in the flat list.
+		// BVH broad-phase. The simulator registers each solid with it: the walls
+		// (infinite mass) as static, the spheres as dynamic.
 		std::snprintf(name, sizeof(name), "N=%d bvh, ticks 1-300", c.n);
 		bench::episodes(name, c.count, 300, [&] {
 			auto mgr = std::make_shared<bvh_manager<T>>();
 			auto sim = std::make_shared<simulator<T>>();
 			sim->set_manager(mgr.get());
 			setup_stress_scene(*sim, c.n);
-			const auto & solids = sim->get_solids();
-			for (size_t i = 0; i < solids.size(); ++i)
-				mgr->add_solid(solids[i].get(), i < 6);
 			return [sim, mgr] { sim->update(tr::from_milli(10)); };
 		});
 	}
@@ -335,7 +332,9 @@ template <typename T> static void setup_pile_scene(simulator<T> & sim, int per_s
 		auto b = std::make_shared<solid<T>>();
 		b->set_mass(tr::one());
 		b->set_inertia({ tr::from_milli(27), tr::from_milli(27), tr::from_milli(27) });
-		b->set_coefficient_of_restitution(T {});
+		hop::material<T> b_mat;
+		b_mat.restitution = T {};
+		b->set_material(b_mat);
 		b->set_position({ tr::from_milli(410 * (i - per_side / 2)),
 		                  tr::from_milli(410 * (j - per_side / 2)),
 		                  tr::from_milli(210 + 430 * L) });
