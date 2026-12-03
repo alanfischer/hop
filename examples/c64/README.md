@@ -146,7 +146,14 @@ llvm-mos reaches every field through a pointer then, 3% slower and 1.3 KB bigger
 
 `-O2` makes it 65% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
 than it looked in a profile with every step forced out of line, and the assembly
-version came out slower.
+version came out slower. So was the bounce response (`respond`), written in assembly
+from a generator like `fast_lite_6502.s`'s and bit-exact: 313,000 cycles a tick
+against 314,000. Its ~20 multiplies are already assembly, and what the C spends
+around them (3,500 cycles a call, ~5 calls a tick) is mostly moving 4-byte operands
+in and out of the multiply, which the assembly paid as well (3,200). The rest of the
+compiled C in the sweeps is the same kind of glue, spread over six steps at 14,000 to
+20,000 cycles a tick each: what's left to gain by hand is a few percent, not a
+multiple.
 
 For comparison, the full `hop::simulator` needs ~230 KB of 6502 code for the code this
 scene executes alone, and an estimated 3–6 s per tick.
