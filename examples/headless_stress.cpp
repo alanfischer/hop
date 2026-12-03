@@ -37,7 +37,7 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	auto w_mat = w->get_material();
+	hop::material<T> w_mat;
 	w_mat.restitution = hop::scalar_traits<T>::from_milli(500);  // COR 0.5, match demo_stress
 	w_mat.static_friction = ff<T>(WALL_FRICTION);
 	w_mat.dynamic_friction = ff<T>(WALL_FRICTION);
@@ -97,7 +97,6 @@ template <typename T> static int run(int argc, char ** argv) {
 	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)), hop::vec3<T>(half, zero, zero));
 	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)), hop::vec3<T>(zero, -half, zero));
 	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)), hop::vec3<T>(zero, half, zero));
-	bvh.rebuild();
 
 	// Every ball is made of the same stuff, so they share one material.
 	hop::material<T> ball;

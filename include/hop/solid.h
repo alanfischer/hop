@@ -253,10 +253,8 @@ public:
 	// Identity by default, in which case it is an exact no-op everywhere.
 	void set_orientation(const mat3<T> & r) {
 		orientation_ = r;
-		oriented_ = !(r == mat3<T>());
 		set_quat_from_mat3(orientation_q_, r); // keep the integrated quat in sync with external writes
-		update_inv_inertia_world();            // world I⁻¹ depends on orientation
-		recompute_world_bound();
+		orientation_changed();
 	}
 	// Commit an integrated quat (dynamic spin): single writer of the
 	// "both representations + world AABB are now consistent" transition, so the
@@ -264,9 +262,7 @@ public:
 	void set_orientation_from_quat(const quat<T> & q) {
 		orientation_q_ = q;
 		set_mat3_from_quat(orientation_, q);
-		oriented_ = !(orientation_ == mat3<T>());
-		update_inv_inertia_world();            // world I⁻¹ depends on orientation
-		recompute_world_bound();
+		orientation_changed();
 	}
 	const mat3<T> & get_orientation() const { return orientation_; }
 	bool is_oriented() const { return oriented_; }
@@ -463,14 +459,10 @@ public:
 		if (shapes_.empty()) {
 			local_bound_.reset();
 		} else {
-			shapes_[0]->get_bound(local_bound_);
-			rotate_aabb(local_bound_, local_bound_, shapes_[0]->get_local_rotation());
-			add(local_bound_, shapes_[0]->get_local_position());
+			shape_bound_in_solid(local_bound_, *shapes_[0]);
 			aa_box<T> box;
 			for (int i = 1; i < static_cast<int>(shapes_.size()); ++i) {
-				shapes_[i]->get_bound(box);
-				rotate_aabb(box, box, shapes_[i]->get_local_rotation());
-				add(box, shapes_[i]->get_local_position());
+				shape_bound_in_solid(box, *shapes_[i]);
 				local_bound_.merge(box);
 			}
 		}
@@ -493,17 +485,37 @@ private:
 	}
 
 	// world_bound_ = AABB enclosing (orientation_ · local_bound_) + position_.
-	// Under identity orientation this is local_bound_ translated, exactly.
 	void recompute_world_bound() {
-		rotate_aabb(world_bound_, local_bound_, orientation_);
+		if (oriented_)
+			rotate_aabb(world_bound_, local_bound_, orientation_);
+		else
+			recenter_aabb(world_bound_, local_bound_);
 		add(world_bound_, position_);
+	}
+
+	// The single follow-up to every orientation_ write: the cached flag, the world
+	// inverse inertia and the world AABB all depend on it.
+	void orientation_changed() {
+		oriented_ = orientation_ != mat3<T>();
+		update_inv_inertia_world();
+		recompute_world_bound();
+	}
+
+	// A shape's AABB in this solid's frame: its own bound through its local pose.
+	static void shape_bound_in_solid(aa_box<T> & out, const shape<T> & sh) {
+		sh.get_bound(out);
+		if (sh.is_rotated())
+			rotate_aabb(out, out, sh.get_local_rotation());
+		else
+			recenter_aabb(out, out);
+		add(out, sh.get_local_position());
 	}
 
 	// -- Hot: every-tick gates and integration math --
 	bool active_ = true;
+	bool oriented_ = false;       // orientation_ != identity, cached by orientation_changed()
 	int scope_ = -1;
 	vec3<T> position_;
-	bool oriented_ = false;       // orientation_ != identity, cached
 	mat3<T> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
 	quat<T> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
 	vec3<T> velocity_;

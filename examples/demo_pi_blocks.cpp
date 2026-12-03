@@ -98,7 +98,7 @@ template <typename T> struct blocks {
 		else
 			s->set_infinite_mass();
 		s->set_coefficient_of_gravity(T {});
-		auto s_mat = s->get_material();
+		hop::material<T> s_mat;
 		s_mat.restitution = hop::scalar_traits<T>::one();
 		s_mat.static_friction = T {};
 		s_mat.dynamic_friction = T {};

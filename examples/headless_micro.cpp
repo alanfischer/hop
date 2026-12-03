@@ -21,7 +21,7 @@ static std::shared_ptr<hop::solid<T>> floor_solid(hop::simulator<T> & sim, float
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	auto w_mat = w->get_material();
+	hop::material<T> w_mat;
 	w_mat.restitution = num<T>(cor);
 	w_mat.static_friction = T{};
 	w_mat.dynamic_friction = T{};
@@ -36,7 +36,7 @@ template <typename T>
 static std::shared_ptr<hop::solid<T>> ball(hop::simulator<T> & sim, hop::vec3<T> pos, float r=0.4f, float cor=0.5f) {
 	auto s = std::make_shared<hop::solid<T>>();
 	s->set_mass(num<T>(1));
-	auto s_mat = s->get_material();
+	hop::material<T> s_mat;
 	s_mat.combine = hop::restitution_combine::minimum;
 	s_mat.restitution = num<T>(cor);
 	s_mat.static_friction = T{};

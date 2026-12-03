@@ -368,7 +368,7 @@ template <typename Ground> static void slide_keeps_speed(const char * name, Grou
 		world->add_shape(std::make_shared<hop::shape<double>>(make_ground()));
 		world->set_collision_scope(1);
 		world->set_collide_with_scope(0);
-		auto world_mat = world->get_material();
+		hop::material<double> world_mat;
 		world_mat.static_friction = 0;
 		world_mat.dynamic_friction = 0;
 		world->set_material(world_mat);

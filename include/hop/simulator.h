@@ -145,9 +145,9 @@ public:
 	void set_manager(manager<T> * m) {
 		if (m == manager_)
 			return;
-		if (manager_)
-			for (auto & s : solids_)
-				manager_->solid_removed(s.get());
+		if (manager_) // newest first: the order a manager's own lists hold them, so each removal is at the back
+			for (auto it = solids_.rbegin(); it != solids_.rend(); ++it)
+				manager_->solid_removed(it->get());
 		manager_ = m;
 		if (manager_)
 			for (auto & s : solids_)
@@ -520,7 +520,8 @@ public:
 	// intra_merge, speculative discovery, extra contacts) stays on hop::test_solid.
 	void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2,
 	                const trace_query & query = default_trace_query) {
-		narrow_test(result, s1, seg, s2, T {}, intra_merge::average, false, query);
+		hop::test_solid(result, s1, seg, s2, config_.epsilon, T {}, config_.accurate_narrowphase, intra_merge::average,
+		                false, query);
 	}
 
 	int count_active_solids() const {
@@ -532,13 +533,12 @@ public:
 	}
 
 private:
-	// The simulator's own narrowphase entry: hop::test_solid with config_ applied.
-	// `mode` folds equal-time hits on several of s2's shapes (the solver averages);
-	// `discovery` marks speculative margin-shell discovery (see hop::test_solid).
-	void narrow_test(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T margin,
-	                 intra_merge mode, bool discovery, const trace_query & query, contact_list<T> * extras = nullptr) {
-		hop::test_solid(result, s1, seg, s2, config_.epsilon, margin, config_.accurate_narrowphase, mode, discovery,
-		                query, extras);
+	// Speculative contact discovery for one pair: test_solid swept with the
+	// speculative margin shell (see hop::test_solid's `discovery`).
+	void discovery_test(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2,
+	                    const trace_query & query, contact_list<T> * extras = nullptr) {
+		hop::test_solid(result, s1, seg, s2, config_.epsilon, config_.speculative_margin, config_.accurate_narrowphase,
+		                intra_merge::average, true, query, extras);
 	}
 
 	void cap_vec3(vec3<T> & v, T value) const {
@@ -2024,8 +2024,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 		col.reset();
 		col.time = one;
 		extras.count = 0;
-		narrow_test(col, solid_ptr, path, s2, config_.speculative_margin, intra_merge::average, true, query,
-		            traceable ? &extras : nullptr);
+		discovery_test(col, solid_ptr, path, s2, query, traceable ? &extras : nullptr);
 		if (!traceable && col.time >= one && col.depth <= zero && (s2->inv_mass_ <= zero || !s2->active_)) {
 			// The narrowphase does not report an overlap the mover is heading out of,
 			// and between two awake bodies that loses nothing: the one heading in
@@ -2039,7 +2038,7 @@ template <typename T> void simulator<T>::integrate_and_discover(solid<T> * solid
 			here.set_start_end(old_pos, old_pos);
 			col.reset();
 			col.time = one;
-			narrow_test(col, solid_ptr, here, s2, config_.speculative_margin, intra_merge::average, true, query);
+			discovery_test(col, solid_ptr, here, s2, query);
 		}
 		if (col.time >= one && col.depth <= zero)
 			continue; // not within the inflated shell and not swept into this tick

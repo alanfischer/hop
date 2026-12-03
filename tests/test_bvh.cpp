@@ -204,7 +204,6 @@ static void test_bvh_manager_basic() {
 		auto sh = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 		s->add_shape(sh);
 		sim->add_solid(s);
-		mgr.add_solid(s.get(), true);
 		solids.push_back(s);
 	}
 
@@ -247,7 +246,6 @@ static void test_bvh_manager_mixed() {
 	auto sh1 = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	stat->add_shape(sh1);
 	sim->add_solid(stat);
-	mgr.add_solid(stat.get(), true);
 
 	// One dynamic solid at x=5
 	auto dyn = std::make_shared<solid<T>>();
@@ -256,7 +254,6 @@ static void test_bvh_manager_mixed() {
 	auto sh2 = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	dyn->add_shape(sh2);
 	sim->add_solid(dyn);
-	mgr.add_solid(dyn.get(), false);
 
 	assert(mgr.get_static_count() == 1);
 	assert(mgr.get_dynamic_count() == 1);
@@ -336,7 +333,6 @@ static void test_bvh_manager_trace_segment() {
 	auto sh = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	wall->add_shape(sh);
 	sim->add_solid(wall);
-	mgr.add_solid(wall.get(), true);
 	wall->deactivate();
 
 	// Trace a segment from origin toward +X
@@ -372,7 +368,6 @@ static void test_bvh_manager_trace_solid() {
 	auto sh_wall = std::make_shared<shape<T>>(aa_box<T>(tr::one()));
 	wall->add_shape(sh_wall);
 	sim->add_solid(wall);
-	mgr.add_solid(wall.get(), true);
 	wall->deactivate();
 
 	// Moving sphere starting at origin
@@ -383,7 +378,6 @@ static void test_bvh_manager_trace_solid() {
 	auto sh_ball = std::make_shared<shape<T>>(hop::sphere<T>(vec3<T>{}, tr::one()));
 	ball->add_shape(sh_ball);
 	sim->add_solid(ball);
-	mgr.add_solid(ball.get(), false);
 
 	// Trace the ball from origin to x=20
 	collision<T> result;

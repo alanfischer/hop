@@ -185,7 +185,7 @@ struct World {
 		floor = std::make_shared<hop::solid<T>>();
 		floor->set_infinite_mass();
 		floor->set_coefficient_of_gravity(T {});
-		auto floor_mat = floor->get_material();
+		hop::material<T> floor_mat;
 		floor_mat.static_friction = num(1);
 		floor_mat.dynamic_friction = num(1);
 		floor->set_material(floor_mat);
@@ -239,7 +239,7 @@ struct World {
 				s->set_inertia(box_inertia(gib.half, GIB_MASS));
 			}
 			s->set_mass(num(GIB_MASS));
-			auto s_mat = s->get_material();
+			hop::material<T> s_mat;
 			s_mat.static_friction = num(1);
 			s_mat.dynamic_friction = num(1);
 			s_mat.restitution = T {};
@@ -340,7 +340,7 @@ static int selftest() {
 			s->add_shape(std::make_shared<hop::shape<T>>(b));
 			s->set_mass(num(GIB_MASS));
 			s->set_inertia(box_inertia(half, GIB_MASS));
-			auto s_mat = s->get_material();
+			hop::material<T> s_mat;
 			s_mat.static_friction = num(1);
 			s_mat.dynamic_friction = num(1);
 			s_mat.restitution = T {};

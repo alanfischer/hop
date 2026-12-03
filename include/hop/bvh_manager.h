@@ -6,6 +6,7 @@
 #include <hop/solid.h>
 
 #include <algorithm>
+#include <iterator>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -50,13 +51,13 @@ public:
 	// solid in the other tree. Registering a solid already in the asked-for tree does
 	// nothing, and one in the other tree moves.
 	void add_solid(solid<T> * s, bool is_static) {
-		auto found = tree_of_.find(s);
-		if (found != tree_of_.end()) {
+		auto [found, inserted] = tree_of_.try_emplace(s, is_static);
+		if (!inserted) {
 			if (found->second == is_static)
 				return;
-			remove_solid(s);
+			remove_from_tree(s, found->second);
+			found->second = is_static;
 		}
-		tree_of_[s] = is_static;
 		if (is_static) {
 			static_solids_.push_back(s);
 			dirty_ = true;
@@ -71,27 +72,15 @@ public:
 
 	// Called by the simulator; calling it again for a solid already gone is harmless.
 	void remove_solid(solid<T> * s) {
-		if (tree_of_.erase(s) == 0)
+		auto found = tree_of_.find(s);
+		if (found == tree_of_.end())
 			return;
-		auto it_s = std::find(static_solids_.begin(), static_solids_.end(), s);
-		if (it_s != static_solids_.end()) {
-			static_solids_.erase(it_s);
-			dirty_ = true;
-			// Drop the now-dangling pointer from the cached order immediately;
-			// it may be read again before the next rebuild.
-			order_dirty_ = true;
-			return;
-		}
-		auto it_d = std::find(dynamic_solids_.begin(), dynamic_solids_.end(), s);
-		if (it_d != dynamic_solids_.end()) {
-			dynamic_solids_.erase(it_d);
-			dynamic_dirty_ = true;
-			order_dirty_ = true;
-		}
+		remove_from_tree(s, found->second);
+		tree_of_.erase(found);
 	}
 
-	// Mark the static BVH stale. Call after a static solid's position or
-	// shape changes; the next query will rebuild.
+	// Mark the static BVH stale, for a query before the next tick to see a static
+	// solid that moved or changed shape (pre_update notices it otherwise).
 	void mark_dirty() { dirty_ = true; }
 
 	// Mark the dynamic BVH's leaf bounds stale without invalidating topology.
@@ -107,10 +96,11 @@ public:
 		static_bounds_.resize(static_solids_.size());
 		for (size_t i = 0; i < static_solids_.size(); ++i) {
 			auto * s = static_solids_[i];
-			static_bounds_[i] = s->get_world_bound();
+			const aa_box<T> & bound = s->get_world_bound();
+			static_bounds_[i] = bound;
 			if (s->get_shapes().empty())
 				continue;
-			entries_.push_back({ s->get_world_bound(), s });
+			entries_.push_back({ bound, s });
 		}
 
 		bvh_.build(entries_);
@@ -282,9 +272,7 @@ public:
 		// moves while it has infinite mass) would be missed where it now is.
 		if (!dirty_ && static_cast<int>(static_solids_.size()) >= linear_scan_threshold) {
 			for (size_t i = 0; i < static_solids_.size(); ++i) {
-				const aa_box<T> & now = static_solids_[i]->get_world_bound();
-				const aa_box<T> & then = static_bounds_[i];
-				if (!(now.mins == then.mins) || !(now.maxs == then.maxs)) {
+				if (static_solids_[i]->get_world_bound() != static_bounds_[i]) {
 					dirty_ = true;
 					break;
 				}
@@ -331,6 +319,21 @@ public:
 	}
 
 private:
+	// Take `s` out of the tree's list (not tree_of_). Lists hold solids oldest first;
+	// searching from the back makes simulator::set_manager's newest-first detach O(1)
+	// per solid instead of O(n).
+	void remove_from_tree(solid<T> * s, bool is_static) {
+		auto & list = is_static ? static_solids_ : dynamic_solids_;
+		auto it = std::find(list.rbegin(), list.rend(), s);
+		if (it == list.rend())
+			return;
+		list.erase(std::next(it).base());
+		(is_static ? dirty_ : dynamic_dirty_) = true;
+		// Drop the now-dangling pointer from the cached order immediately; it may be
+		// read again before the next rebuild.
+		order_dirty_ = true;
+	}
+
 	std::vector<solid<T> *> static_solids_;
 	std::vector<solid<T> *> dynamic_solids_;
 	std::vector<solid<T> *> iteration_order_;

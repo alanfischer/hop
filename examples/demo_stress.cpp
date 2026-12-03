@@ -125,7 +125,6 @@ template <typename T> static void run(bool headless, int steps) {
 	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)),
 	    hop::vec3<T>(zero, half, zero));                                         // +Y
-	bvh.rebuild();
 
 	// 3D grid filling the room interior with random velocities in all directions.
 	// The simulator runs under default gravity (-9.81 Z) and these spheres keep

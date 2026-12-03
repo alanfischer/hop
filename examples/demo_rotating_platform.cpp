@@ -71,7 +71,7 @@ template <typename T> static void run() {
 	auto platform = std::make_shared<hop::solid<T>>();
 	platform->set_infinite_mass();
 	platform->set_coefficient_of_gravity(zero);
-	auto platform_mat = platform->get_material();
+	hop::material<T> platform_mat;
 	platform_mat.static_friction = tr::one();
 	platform_mat.dynamic_friction = tr::one();
 	platform->set_material(platform_mat);
@@ -95,7 +95,7 @@ template <typename T> static void run() {
 		auto s = std::make_shared<hop::solid<T>>();
 		s->set_mass(tr::one());
 		s->set_inertia(hop::vec3<T>(tr::from_milli(167), tr::from_milli(167), tr::from_milli(167)));
-		auto s_mat = s->get_material();
+		hop::material<T> s_mat;
 		s_mat.restitution = tr::from_milli(50);
 		s_mat.static_friction = tr::one();
 		s_mat.dynamic_friction = tr::one();

@@ -67,7 +67,7 @@ public:
 	// angular dynamics. get_bound()/support() stay intrinsic; callers apply this.
 	void set_local_rotation(const mat3<T> & r) {
 		local_rotation_ = r;
-		rotated_ = !(r == mat3<T>());
+		rotated_ = r != mat3<T>();
 		if (solid_)
 			solid_->update_local_bound();
 	}
@@ -180,10 +180,10 @@ private:
 
 	vec3<T> local_position_;
 	mat3<T> local_rotation_; // identity by default
-	bool rotated_ = false;    // local_rotation_ != identity, cached
 	solid<T> * solid_ = nullptr;
 
 	payload_t payload_;
+	bool rotated_ = false; // local_rotation_ != identity, cached
 
 	static_assert(std::size_t(shape_type::box) == box_i && std::size_t(shape_type::sphere) == sphere_i &&
 	                  std::size_t(shape_type::capsule) == capsule_i && std::size_t(shape_type::convex_solid) == convex_solid_i &&

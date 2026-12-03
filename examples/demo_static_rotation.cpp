@@ -90,7 +90,7 @@ template <typename T> static void run() {
 	auto drop = [&](const hop::vec3<T> & pos, const hop::mat3<T> & R) {
 		auto s = std::make_shared<hop::solid<T>>();
 		s->set_mass(tr::one());
-		auto s_mat = s->get_material();
+		hop::material<T> s_mat;
 		s_mat.restitution = tr::from_milli(50); // settle, don't bounce
 		s_mat.static_friction = tr::from_milli(800);
 		s_mat.dynamic_friction = tr::from_milli(800);

@@ -123,7 +123,7 @@ std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	auto wall = std::make_shared<hop::solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
-	auto wall_mat = wall->get_material();
+	hop::material<T> wall_mat;
 	wall_mat.restitution = tr::one();
 	wall->set_material(wall_mat);
 	auto sh = std::make_shared<hop::shape<T>>(box);

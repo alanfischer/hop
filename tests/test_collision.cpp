@@ -5,6 +5,17 @@
 
 using namespace hop;
 
+// A frictionless surface with restitution `cor`, combined as minimum so it governs a
+// contact with a default-material (average) partner.
+template <typename T> static material<T> elastic(T cor) {
+	material<T> m;
+	m.restitution = cor;
+	m.combine = restitution_combine::minimum;
+	m.static_friction = T {};
+	m.dynamic_friction = T {};
+	return m;
+}
+
 static constexpr float EPS = 0.1f;
 
 static bool approx(float a, float b, float tol = EPS) { return std::fabs(a - b) < tol; }
@@ -107,7 +118,7 @@ static std::shared_ptr<solid<T>> make_traceable_floor(simulator<T> & sim, test_f
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
-	auto wall_mat = wall->get_material();
+	material<T> wall_mat;
 	wall_mat.restitution = scalar_traits<T>::one();
 	wall->set_material(wall_mat);
 	wall->add_shape(std::make_shared<shape<T>>(&traceable));
@@ -121,7 +132,7 @@ template <typename T> static std::shared_ptr<solid<T>> make_floor(simulator<T> &
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
-	auto wall_mat = wall->get_material();
+	material<T> wall_mat;
 	wall_mat.restitution = tr::one();
 	wall->set_material(wall_mat);
 	wall->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(tr::from_int(-10), tr::from_int(-10), -tr::one()),
@@ -138,7 +149,7 @@ template <typename T> static std::shared_ptr<solid<T>> make_frictionless_wall(si
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
-	auto wall_mat = wall->get_material();
+	material<T> wall_mat;
 	wall_mat.restitution = tr::one();
 	wall_mat.static_friction = T {};
 	wall_mat.dynamic_friction = T {};
@@ -175,7 +186,7 @@ static std::shared_ptr<solid<T>> make_convex_floor(simulator<T> & sim, T half = 
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(zero);
-	auto wall_mat = wall->get_material();
+	material<T> wall_mat;
 	wall_mat.restitution = one;
 	wall->set_material(wall_mat);
 	// Convex slab: 6 planes forming a 2·half x 2·half x 1 box centered at z=-0.5
@@ -197,12 +208,7 @@ template <typename T> static std::shared_ptr<solid<T>> make_bouncy_sphere(simula
 	using tr = scalar_traits<T>;
 	auto s = std::make_shared<solid<T>>();
 	s->set_mass(tr::one());
-	auto s_mat = s->get_material();
-	s_mat.restitution = tr::one();
-	s_mat.combine = restitution_combine::minimum;
-	s_mat.static_friction = T {};
-	s_mat.dynamic_friction = T {};
-	s->set_material(s_mat);
+	s->set_material(elastic<T>(tr::one()));
 	s->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	s->set_position({ T {}, T {}, z });
 	sim.add_solid(s);
@@ -312,12 +318,7 @@ template <typename T> static void test_box_box_collision(const char * label) {
 
 	auto box1 = std::make_shared<solid<T>>();
 	box1->set_mass(tr::one());
-	auto box1_mat = box1->get_material();
-	box1_mat.restitution = tr::one();
-	box1_mat.combine = restitution_combine::minimum;
-	box1_mat.static_friction = T {};
-	box1_mat.dynamic_friction = T {};
-	box1->set_material(box1_mat);
+	box1->set_material(elastic<T>(tr::one()));
 	box1->add_shape(
 	    std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 	box1->set_position({ -tr::from_int(3), T {}, T {} });
@@ -326,12 +327,7 @@ template <typename T> static void test_box_box_collision(const char * label) {
 
 	auto box2 = std::make_shared<solid<T>>();
 	box2->set_mass(tr::one());
-	auto box2_mat = box2->get_material();
-	box2_mat.restitution = tr::one();
-	box2_mat.combine = restitution_combine::minimum;
-	box2_mat.static_friction = T {};
-	box2_mat.dynamic_friction = T {};
-	box2->set_material(box2_mat);
+	box2->set_material(elastic<T>(tr::one()));
 	box2->add_shape(
 	    std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 	box2->set_position({ tr::from_int(3), T {}, T {} });
@@ -358,12 +354,7 @@ template <typename T> static void test_sphere_sphere_collision(const char * labe
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
-	auto s1_mat = s1->get_material();
-	s1_mat.restitution = tr::one();
-	s1_mat.combine = restitution_combine::minimum;
-	s1_mat.static_friction = T {};
-	s1_mat.dynamic_friction = T {};
-	s1->set_material(s1_mat);
+	s1->set_material(elastic<T>(tr::one()));
 	s1->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	s1->set_position({ -tr::from_int(3), T {}, T {} });
 	s1->set_velocity({ tr::from_int(3), T {}, T {} });
@@ -371,12 +362,7 @@ template <typename T> static void test_sphere_sphere_collision(const char * labe
 
 	auto s2 = std::make_shared<solid<T>>();
 	s2->set_mass(tr::one());
-	auto s2_mat = s2->get_material();
-	s2_mat.restitution = tr::one();
-	s2_mat.combine = restitution_combine::minimum;
-	s2_mat.static_friction = T {};
-	s2_mat.dynamic_friction = T {};
-	s2->set_material(s2_mat);
+	s2->set_material(elastic<T>(tr::one()));
 	s2->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	s2->set_position({ tr::from_int(3), T {}, T {} });
 	s2->set_velocity({ -tr::from_int(3), T {}, T {} });
@@ -403,12 +389,7 @@ template <typename T> static void test_capsule_box_collision(const char * label)
 
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_mass(tr::one());
-	auto cap_mat = cap->get_material();
-	cap_mat.restitution = tr::from_milli(800);
-	cap_mat.combine = restitution_combine::minimum;
-	cap_mat.static_friction = T {};
-	cap_mat.dynamic_friction = T {};
-	cap->set_material(cap_mat);
+	cap->set_material(elastic<T>(tr::from_milli(800)));
 	cap->add_shape(std::make_shared<shape<T>>(hop::capsule<T>(vec3<T>(), vec3<T>(T {}, T {}, tr::one()), tr::from_milli(300))));
 	cap->set_position({ T {}, T {}, tr::from_int(5) });
 	sim.add_solid(cap);
@@ -435,12 +416,7 @@ template <typename T> static void test_inelastic_collision(const char * label) {
 
 	auto sphere = std::make_shared<solid<T>>();
 	sphere->set_mass(tr::one());
-	auto sphere_mat = sphere->get_material();
-	sphere_mat.restitution = T {};
-	sphere_mat.combine = restitution_combine::minimum;
-	sphere_mat.static_friction = T {};
-	sphere_mat.dynamic_friction = T {};
-	sphere->set_material(sphere_mat);
+	sphere->set_material(elastic<T>(T {}));
 	sphere->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	sphere->set_position({ T {}, T {}, tr::from_int(3) });
 	sim.add_solid(sphere);
@@ -466,7 +442,7 @@ template <typename T> static void test_deactivation(const char * label) {
 
 	auto sphere = std::make_shared<solid<T>>();
 	sphere->set_mass(tr::one());
-	auto sphere_mat = sphere->get_material();
+	material<T> sphere_mat;
 	sphere_mat.restitution = T {};
 	sphere_mat.combine = restitution_combine::minimum;
 	sphere->set_material(sphere_mat);
@@ -678,7 +654,7 @@ template <typename T> static void test_light_body_friction(const char * label) {
 		auto floor = std::make_shared<solid<T>>();
 		floor->set_infinite_mass();
 		floor->set_coefficient_of_gravity(T {});
-		auto floor_mat = floor->get_material();
+		material<T> floor_mat;
 		floor_mat.static_friction = mu;
 		floor_mat.dynamic_friction = mu;
 		floor->set_material(floor_mat);
@@ -687,7 +663,7 @@ template <typename T> static void test_light_body_friction(const char * label) {
 		sim.add_solid(floor);
 		auto b = std::make_shared<solid<T>>();
 		b->set_mass(mass);
-		auto b_mat = b->get_material();
+		material<T> b_mat;
 		b_mat.static_friction = mu;
 		b_mat.dynamic_friction = mu;
 		b->set_material(b_mat);
@@ -857,12 +833,7 @@ template <typename T> static void test_impact_sphere_on_floor(const char * label
 
 	auto sph = std::make_shared<solid<T>>();
 	sph->set_mass(tr::one());
-	auto sph_mat = sph->get_material();
-	sph_mat.restitution = tr::one();
-	sph_mat.combine = restitution_combine::minimum;
-	sph_mat.static_friction = T {};
-	sph_mat.dynamic_friction = T {};
-	sph->set_material(sph_mat);
+	sph->set_material(elastic<T>(tr::one()));
 	sph->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	sph->set_position({ T {}, T {}, tr::from_int(2) });
 	sph->set_collision_callback([&](const collision<T> & c) {
@@ -918,12 +889,7 @@ template <typename T> static void test_impact_box_on_floor(const char * label) {
 
 	auto box = std::make_shared<solid<T>>();
 	box->set_mass(tr::one());
-	auto box_mat = box->get_material();
-	box_mat.restitution = tr::one();
-	box_mat.combine = restitution_combine::minimum;
-	box_mat.static_friction = T {};
-	box_mat.dynamic_friction = T {};
-	box->set_material(box_mat);
+	box->set_material(elastic<T>(tr::one()));
 	box->add_shape(
 	    std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 	box->set_position({ T {}, T {}, tr::from_int(3) });
@@ -961,12 +927,7 @@ template <typename T> static void test_impact_traceable_floor(const char * label
 
 	auto sph = std::make_shared<solid<T>>();
 	sph->set_mass(tr::one());
-	auto sph_mat = sph->get_material();
-	sph_mat.restitution = tr::one();
-	sph_mat.combine = restitution_combine::minimum;
-	sph_mat.static_friction = T {};
-	sph_mat.dynamic_friction = T {};
-	sph->set_material(sph_mat);
+	sph->set_material(elastic<T>(tr::one()));
 	sph->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	sph->set_position({ T {}, T {}, tr::from_int(2) });
 	sph->set_collision_callback([&](const collision<T> & c) {
@@ -997,7 +958,7 @@ template <typename T> static void test_sphere_capsule_collision(const char * lab
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_infinite_mass();
 	cap->set_coefficient_of_gravity(T {});
-	auto cap_mat = cap->get_material();
+	material<T> cap_mat;
 	cap_mat.restitution = tr::one();
 	cap->set_material(cap_mat);
 	cap->add_shape(std::make_shared<shape<T>>(
@@ -1007,12 +968,7 @@ template <typename T> static void test_sphere_capsule_collision(const char * lab
 
 	auto sph = std::make_shared<solid<T>>();
 	sph->set_mass(tr::one());
-	auto sph_mat = sph->get_material();
-	sph_mat.restitution = tr::one();
-	sph_mat.combine = restitution_combine::minimum;
-	sph_mat.static_friction = T {};
-	sph_mat.dynamic_friction = T {};
-	sph->set_material(sph_mat);
+	sph->set_material(elastic<T>(tr::one()));
 	sph->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
 	sph->set_position({ tr::from_int(5), T {}, T {} });
 	sph->set_velocity({ -tr::from_int(5), T {}, T {} });
@@ -1037,7 +993,7 @@ template <typename T> static void test_capsule_capsule_perpendicular(const char 
 	auto c1 = std::make_shared<solid<T>>();
 	c1->set_infinite_mass();
 	c1->set_coefficient_of_gravity(T {});
-	auto c1_mat = c1->get_material();
+	material<T> c1_mat;
 	c1_mat.restitution = tr::one();
 	c1->set_material(c1_mat);
 	c1->add_shape(std::make_shared<shape<T>>(
@@ -1047,12 +1003,7 @@ template <typename T> static void test_capsule_capsule_perpendicular(const char 
 
 	auto c2 = std::make_shared<solid<T>>();
 	c2->set_mass(tr::one());
-	auto c2_mat = c2->get_material();
-	c2_mat.restitution = tr::one();
-	c2_mat.combine = restitution_combine::minimum;
-	c2_mat.static_friction = T {};
-	c2_mat.dynamic_friction = T {};
-	c2->set_material(c2_mat);
+	c2->set_material(elastic<T>(tr::one()));
 	c2->add_shape(std::make_shared<shape<T>>(
 	    hop::capsule<T>(vec3<T>(T {}, -tr::from_int(2), T {}), vec3<T>(T {}, tr::from_int(4), T {}), tr::from_milli(300))));
 	c2->set_position({ T {}, T {}, tr::from_int(3) });
@@ -1079,12 +1030,7 @@ template <typename T> static void test_capsule_capsule_parallel(const char * lab
 
 	auto c1 = std::make_shared<solid<T>>();
 	c1->set_mass(tr::one());
-	auto c1_mat = c1->get_material();
-	c1_mat.restitution = tr::one();
-	c1_mat.combine = restitution_combine::minimum;
-	c1_mat.static_friction = T {};
-	c1_mat.dynamic_friction = T {};
-	c1->set_material(c1_mat);
+	c1->set_material(elastic<T>(tr::one()));
 	c1->add_shape(std::make_shared<shape<T>>(
 	    hop::capsule<T>(vec3<T>(T {}, T {}, -tr::one()), vec3<T>(T {}, T {}, tr::from_int(2)), tr::half())));
 	c1->set_position({ -tr::from_int(5), T {}, T {} });
@@ -1093,12 +1039,7 @@ template <typename T> static void test_capsule_capsule_parallel(const char * lab
 
 	auto c2 = std::make_shared<solid<T>>();
 	c2->set_mass(tr::one());
-	auto c2_mat = c2->get_material();
-	c2_mat.restitution = tr::one();
-	c2_mat.combine = restitution_combine::minimum;
-	c2_mat.static_friction = T {};
-	c2_mat.dynamic_friction = T {};
-	c2->set_material(c2_mat);
+	c2->set_material(elastic<T>(tr::one()));
 	c2->add_shape(std::make_shared<shape<T>>(
 	    hop::capsule<T>(vec3<T>(T {}, T {}, -tr::one()), vec3<T>(T {}, T {}, tr::from_int(2)), tr::half())));
 	c2->set_position({ tr::from_int(5), T {}, T {} });
@@ -1168,17 +1109,7 @@ template <typename T> static void test_sphere_convex_solid(const char * label) {
 
 	make_convex_floor(sim);
 
-	auto sph = std::make_shared<solid<T>>();
-	sph->set_mass(tr::one());
-	auto sph_mat = sph->get_material();
-	sph_mat.restitution = tr::one();
-	sph_mat.combine = restitution_combine::minimum;
-	sph_mat.static_friction = T {};
-	sph_mat.dynamic_friction = T {};
-	sph->set_material(sph_mat);
-	sph->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
-	sph->set_position({ T {}, T {}, tr::from_int(5) });
-	sim.add_solid(sph);
+	auto sph = make_bouncy_sphere(sim, tr::from_int(5));
 
 	for (int i = 0; i < 200; ++i)
 		sim.update(tr::from_milli(10));
@@ -1216,12 +1147,7 @@ template <typename T> static void test_capsule_convex_solid(const char * label) 
 
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_mass(tr::one());
-	auto cap_mat = cap->get_material();
-	cap_mat.restitution = tr::from_milli(800);
-	cap_mat.combine = restitution_combine::minimum;
-	cap_mat.static_friction = T {};
-	cap_mat.dynamic_friction = T {};
-	cap->set_material(cap_mat);
+	cap->set_material(elastic<T>(tr::from_milli(800)));
 	cap->add_shape(std::make_shared<shape<T>>(
 	    hop::capsule<T>(vec3<T>(T {}, T {}, T {}), vec3<T>(T {}, T {}, tr::one()), tr::from_milli(300))));
 	cap->set_position({ T {}, T {}, tr::from_int(5) });
@@ -1250,7 +1176,7 @@ template <typename T> static void test_capsule_octahedron_no_passthrough(const c
 	auto oct = std::make_shared<solid<T>>();
 	oct->set_infinite_mass();
 	oct->set_coefficient_of_gravity(T {});
-	auto oct_mat = oct->get_material();
+	material<T> oct_mat;
 	oct_mat.restitution = tr::one();
 	oct->set_material(oct_mat);
 	oct->add_shape(std::make_shared<shape<T>>(make_convex_octahedron(tr::from_milli(300))));
@@ -1259,12 +1185,7 @@ template <typename T> static void test_capsule_octahedron_no_passthrough(const c
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_mass(tr::one());
 	cap->set_coefficient_of_gravity(T {});
-	auto cap_mat = cap->get_material();
-	cap_mat.restitution = tr::one();
-	cap_mat.combine = restitution_combine::minimum;
-	cap_mat.static_friction = T {};
-	cap_mat.dynamic_friction = T {};
-	cap->set_material(cap_mat);
+	cap->set_material(elastic<T>(tr::one()));
 	// Length-2 vertical capsule, radius 0.1. Spine spans z ∈ [-1, 1] which is
 	// much taller than the octahedron's z-extent of [-0.3, 0.3].
 	cap->add_shape(std::make_shared<shape<T>>(hop::capsule<T>(
@@ -1298,12 +1219,7 @@ template <typename T> static void test_box_convex_solid(const char * label) {
 
 	auto box = std::make_shared<solid<T>>();
 	box->set_mass(tr::one());
-	auto box_mat = box->get_material();
-	box_mat.restitution = tr::from_milli(800);
-	box_mat.combine = restitution_combine::minimum;
-	box_mat.static_friction = T {};
-	box_mat.dynamic_friction = T {};
-	box->set_material(box_mat);
+	box->set_material(elastic<T>(tr::from_milli(800)));
 	box->add_shape(std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 	box->set_position({ T {}, T {}, tr::from_int(5) });
@@ -1332,7 +1248,7 @@ template <typename T> static void test_sphere_convex_wedge(const char * label) {
 	auto wedge = std::make_shared<solid<T>>();
 	wedge->set_infinite_mass();
 	wedge->set_coefficient_of_gravity(zero);
-	auto wedge_mat = wedge->get_material();
+	material<T> wedge_mat;
 	wedge_mat.restitution = one;
 	wedge->set_material(wedge_mat);
 	hop::convex_solid<T> cs;
@@ -1347,7 +1263,7 @@ template <typename T> static void test_sphere_convex_wedge(const char * label) {
 
 	auto sph = std::make_shared<solid<T>>();
 	sph->set_mass(one);
-	auto sph_mat = sph->get_material();
+	material<T> sph_mat;
 	sph_mat.restitution = one;
 	sph_mat.combine = restitution_combine::minimum;
 	sph_mat.static_friction = zero;
@@ -1378,12 +1294,7 @@ template <typename T> static void test_convex_solid_vs_box(const char * label) {
 
 	auto conv = std::make_shared<solid<T>>();
 	conv->set_mass(tr::one());
-	auto conv_mat = conv->get_material();
-	conv_mat.restitution = tr::from_milli(800);
-	conv_mat.combine = restitution_combine::minimum;
-	conv_mat.static_friction = T {};
-	conv_mat.dynamic_friction = T {};
-	conv->set_material(conv_mat);
+	conv->set_material(elastic<T>(tr::from_milli(800)));
 	conv->add_shape(std::make_shared<shape<T>>(make_convex_cube(tr::half())));
 	conv->set_position({ T {}, T {}, tr::from_int(5) });
 	sim.add_solid(conv);
@@ -1407,7 +1318,7 @@ template <typename T> static void test_convex_solid_vs_sphere(const char * label
 	auto sph = std::make_shared<solid<T>>();
 	sph->set_infinite_mass();
 	sph->set_coefficient_of_gravity(T {});
-	auto sph_mat = sph->get_material();
+	material<T> sph_mat;
 	sph_mat.restitution = tr::one();
 	sph->set_material(sph_mat);
 	sph->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::one())));
@@ -1416,12 +1327,7 @@ template <typename T> static void test_convex_solid_vs_sphere(const char * label
 
 	auto conv = std::make_shared<solid<T>>();
 	conv->set_mass(tr::one());
-	auto conv_mat = conv->get_material();
-	conv_mat.restitution = tr::one();
-	conv_mat.combine = restitution_combine::minimum;
-	conv_mat.static_friction = T {};
-	conv_mat.dynamic_friction = T {};
-	conv->set_material(conv_mat);
+	conv->set_material(elastic<T>(tr::one()));
 	conv->add_shape(std::make_shared<shape<T>>(make_convex_cube(tr::half())));
 	conv->set_position({ tr::from_int(5), T {}, T {} });
 	conv->set_velocity({ -tr::from_int(5), T {}, T {} });
@@ -1446,7 +1352,7 @@ template <typename T> static void test_convex_solid_vs_capsule(const char * labe
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_infinite_mass();
 	cap->set_coefficient_of_gravity(T {});
-	auto cap_mat = cap->get_material();
+	material<T> cap_mat;
 	cap_mat.restitution = tr::one();
 	cap->set_material(cap_mat);
 	cap->add_shape(std::make_shared<shape<T>>(
@@ -1456,12 +1362,7 @@ template <typename T> static void test_convex_solid_vs_capsule(const char * labe
 
 	auto conv = std::make_shared<solid<T>>();
 	conv->set_mass(tr::one());
-	auto conv_mat = conv->get_material();
-	conv_mat.restitution = tr::one();
-	conv_mat.combine = restitution_combine::minimum;
-	conv_mat.static_friction = T {};
-	conv_mat.dynamic_friction = T {};
-	conv->set_material(conv_mat);
+	conv->set_material(elastic<T>(tr::one()));
 	conv->add_shape(std::make_shared<shape<T>>(make_convex_cube(tr::half())));
 	conv->set_position({ tr::from_int(5), T {}, T {} });
 	conv->set_velocity({ -tr::from_int(5), T {}, T {} });
@@ -1518,17 +1419,7 @@ template <typename T> static void test_sphere_traceable_floor(const char * label
 
 	make_traceable_floor(sim, traceable);
 
-	auto sph = std::make_shared<solid<T>>();
-	sph->set_mass(tr::one());
-	auto sph_mat = sph->get_material();
-	sph_mat.restitution = tr::one();
-	sph_mat.combine = restitution_combine::minimum;
-	sph_mat.static_friction = T {};
-	sph_mat.dynamic_friction = T {};
-	sph->set_material(sph_mat);
-	sph->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::half())));
-	sph->set_position({ T {}, T {}, tr::from_int(5) });
-	sim.add_solid(sph);
+	auto sph = make_bouncy_sphere(sim, tr::from_int(5));
 
 	for (int i = 0; i < 200; ++i)
 		sim.update(tr::from_milli(10));
@@ -1550,12 +1441,7 @@ template <typename T> static void test_box_traceable_floor(const char * label) {
 
 	auto box = std::make_shared<solid<T>>();
 	box->set_mass(tr::one());
-	auto box_mat = box->get_material();
-	box_mat.restitution = tr::one();
-	box_mat.combine = restitution_combine::minimum;
-	box_mat.static_friction = T {};
-	box_mat.dynamic_friction = T {};
-	box->set_material(box_mat);
+	box->set_material(elastic<T>(tr::one()));
 	box->add_shape(std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 	box->set_position({ T {}, T {}, tr::from_int(5) });
@@ -1581,12 +1467,7 @@ template <typename T> static void test_capsule_traceable_floor(const char * labe
 
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_mass(tr::one());
-	auto cap_mat = cap->get_material();
-	cap_mat.restitution = tr::from_milli(800);
-	cap_mat.combine = restitution_combine::minimum;
-	cap_mat.static_friction = T {};
-	cap_mat.dynamic_friction = T {};
-	cap->set_material(cap_mat);
+	cap->set_material(elastic<T>(tr::from_milli(800)));
 	cap->add_shape(std::make_shared<shape<T>>(
 	    hop::capsule<T>(vec3<T>(T {}, T {}, T {}), vec3<T>(T {}, T {}, tr::one()), tr::from_milli(300))));
 	cap->set_position({ T {}, T {}, tr::from_int(5) });
@@ -1612,12 +1493,7 @@ template <typename T> static void test_convex_solid_traceable_floor(const char *
 
 	auto conv = std::make_shared<solid<T>>();
 	conv->set_mass(tr::one());
-	auto conv_mat = conv->get_material();
-	conv_mat.restitution = tr::from_milli(800);
-	conv_mat.combine = restitution_combine::minimum;
-	conv_mat.static_friction = T {};
-	conv_mat.dynamic_friction = T {};
-	conv->set_material(conv_mat);
+	conv->set_material(elastic<T>(tr::from_milli(800)));
 	conv->add_shape(std::make_shared<shape<T>>(make_convex_cube(tr::half())));
 	conv->set_position({ T {}, T {}, tr::from_int(5) });
 	sim.add_solid(conv);
@@ -1718,11 +1594,9 @@ template <typename T> static void test_box_stack(const char * label) {
 	for (int i = 0; i < N; ++i) {
 		auto b = std::make_shared<solid<T>>();
 		b->set_mass(tr::one());
-		auto b_mat = b->get_material();
+		material<T> b_mat;
 		b_mat.restitution = tr::from_milli(200);        // 0.2, low so it settles
 		b_mat.combine = restitution_combine::minimum;      // pair COR = min(0.2, floor) = 0.2
-		b_mat.static_friction = tr::half();
-		b_mat.dynamic_friction = tr::half();
 		b->set_material(b_mat);
 		b->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-h, -h, -h), vec3<T>(h, h, h))));
 		b->set_position({ T {}, T {}, tr::half() + tr::from_int(i) });  // pre-stacked, touching: 0.5,1.5,...
@@ -1918,7 +1792,7 @@ template <typename T> static void test_collision_filter(const char * label) {
 	// Two spheres heading toward each other
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
-	auto s1_mat = s1->get_material();
+	material<T> s1_mat;
 	s1_mat.restitution = tr::one();
 	s1->set_material(s1_mat);
 	s1->add_shape(std::make_shared<shape<T>>(sphere<T>({ T {}, T {}, T {} }, tr::one())));
@@ -1927,7 +1801,7 @@ template <typename T> static void test_collision_filter(const char * label) {
 
 	auto s2 = std::make_shared<solid<T>>();
 	s2->set_mass(tr::one());
-	auto s2_mat = s2->get_material();
+	material<T> s2_mat;
 	s2_mat.restitution = tr::one();
 	s2->set_material(s2_mat);
 	s2->add_shape(std::make_shared<shape<T>>(sphere<T>({ T {}, T {}, T {} }, tr::one())));
@@ -1967,7 +1841,7 @@ template <typename T> static void test_collision_filter_bidirectional(const char
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
-	auto s1_mat = s1->get_material();
+	material<T> s1_mat;
 	s1_mat.restitution = tr::one();
 	s1->set_material(s1_mat);
 	s1->add_shape(std::make_shared<shape<T>>(sphere<T>({ T {}, T {}, T {} }, tr::one())));
@@ -1976,7 +1850,7 @@ template <typename T> static void test_collision_filter_bidirectional(const char
 
 	auto s2 = std::make_shared<solid<T>>();
 	s2->set_mass(tr::one());
-	auto s2_mat = s2->get_material();
+	material<T> s2_mat;
 	s2_mat.restitution = tr::one();
 	s2->set_material(s2_mat);
 	s2->add_shape(std::make_shared<shape<T>>(sphere<T>({ T {}, T {}, T {} }, tr::one())));

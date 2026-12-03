@@ -947,6 +947,17 @@ inline bool convex_face_core_closest(const convex_solid<T> & cs, const vec3<T> &
 	return true;
 }
 
+// A shape's world rotation, solid orientation · local rotation, into R; returns
+// whether it is a real rotation. The cached flags settle the common unturned case
+// without touching R (leave it identity); a product of two rotations can still come
+// out identity, so that case is checked too.
+template <typename T> inline bool shape_world_rotation(mat3<T> & R, const solid<T> * s, const shape<T> * sh) {
+	if (!s->is_oriented() && !sh->is_rotated())
+		return false;
+	mul(R, s->get_orientation(), sh->get_local_rotation());
+	return R != mat3<T>();
+}
+
 template <typename T>
 inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
                                   solid<T> * s1, solid<T> * s2, shape<T> * sh1, shape<T> * sh2,
@@ -957,11 +968,9 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 	// world origin = solid_position + solid_orientation · local_position. (For
 	// identity orientations this is exactly translation alone.)
 	mat3<T> Ra, Rb; // identity unless a rotation is in play
+	const bool rot_a = shape_world_rotation(Ra, s1, sh1);
+	const bool rot_b = shape_world_rotation(Rb, s2, sh2);
 	vec3<T> base_a, base_b, off;
-	if (s1->is_oriented() || sh1->is_rotated())
-		mul(Ra, s1->get_orientation(), sh1->get_local_rotation());
-	if (s2->is_oriented() || sh2->is_rotated())
-		mul(Rb, s2->get_orientation(), sh2->get_local_rotation());
 	if (s1->is_oriented()) {
 		mul(off, s1->get_orientation(), lp1);
 		add(base_a, seg.origin, off);
@@ -977,7 +986,6 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 
 	T combined_radius = gjk_core_radius(sh1) + gjk_core_radius(sh2) + margin;
 	gjk_sweep_result<T> res;
-	const mat3<T> identity;
 
 	// Rounded (sphere/capsule) × box or convex_solid: an analytic closest point instead of
 	// GJK, whose reconstruction of the (small) contact vector from the polytope's far
@@ -1002,8 +1010,8 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 		const mat3<T> & Rr = poly_is_target ? Ra : Rb;
 		const vec3<T> & poly_base0 = poly_is_target ? base_b : base_a; // polytope origin, pre-sweep
 		const vec3<T> & rnd_base0 = poly_is_target ? base_a : base_b; // rounded origin, pre-sweep
-		const bool poly_id = (Rp == identity);
-		const bool rnd_id = (Rr == identity);
+		const bool poly_id = !(poly_is_target ? rot_b : rot_a);
+		const bool rnd_id = !(poly_is_target ? rot_a : rot_b);
 		mat3<T> RpT;
 		if (!poly_id)
 			transpose(RpT, Rp);
@@ -1060,7 +1068,7 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 		} else {
 			const convex_solid<T> & cs = psh->get_convex_solid();
 			// GJK, for a contact no face settles.
-			const bool rot = Ra != identity || Rb != identity;
+			const bool rot = rot_a || rot_b;
 			mat3<T> Rat, Rbt;
 			if (rot) {
 				transpose(Rat, Ra);
@@ -1095,7 +1103,7 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 				return true;
 			});
 		}
-	} else if (Ra != identity || Rb != identity) {
+	} else if (rot_a || rot_b) {
 		// Oriented: bake each shape's rotation into its support (world-space).
 		mat3<T> Rat, Rbt;
 		transpose(Rat, Ra);
@@ -1461,8 +1469,8 @@ inline void trace_pair_oriented_polytope(collision<T> & col, const segment<T> & 
 }
 
 // True when any of the pair's solid orientations or shape local rotations is
-// non-identity, i.e. the axis-aligned fast paths would be wrong. Cheap (4 matrix
-// compares) so the identity polytope path stays cheap.
+// non-identity, i.e. the axis-aligned fast paths would be wrong. Four cached flags,
+// so the identity polytope path stays cheap.
 template <typename T>
 inline bool pair_is_oriented(const solid<T> * s1, const solid<T> * s2,
                              const shape<T> * sh1, const shape<T> * sh2) {
@@ -2404,7 +2412,7 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 
 	const mat3<T> identity_m;
 	// Loop-invariant: whether the solid itself turns. Hoisted so the common all-identity
-	// case costs one compare for the whole solid instead of a matrix multiply per shape.
+	// case skips a matrix multiply per shape.
 	const bool solid_oriented = s->is_oriented();
 
 	for (int i = 0; i < n; ++i) {
@@ -2863,14 +2871,11 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				rounded_contact_point(s2, sh2, lp2, col.normal, col.impact);
 			} else if (col.time < one && sh1->get_type() != shape_type::traceable && sh2->get_type() != shape_type::traceable) {
 				mat3<T> R1;
-				const bool posed = s1->is_oriented() || sh1->is_rotated();
-				if (posed)
-					mul(R1, s1->get_orientation(), sh1->get_local_rotation());
-				const mat3<T> identity;
+				const bool rotated = shape_world_rotation(R1, s1, sh1);
 				vec3<T> sup;
 				vec3<T> neg_n;
 				neg(neg_n, col.normal);
-				if (!posed || R1 == identity) {
+				if (!rotated) {
 					support(sup, *sh1, neg_n);
 					add(col.impact, col.point, sup);
 					add(col.impact, lp1);
