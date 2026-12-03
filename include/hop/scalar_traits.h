@@ -1,12 +1,17 @@
 #pragma once
 
 #include <cmath>
+#include <type_traits>
+#include <hop/fixed8.h>
+#include <hop/fixed12.h>
 #include <hop/fixed16.h>
 #include <hop/fixed32.h>
 
 namespace hop {
 
 template <typename T> struct is_fixed_scalar : std::false_type {};
+template <> struct is_fixed_scalar<fixed8> : std::true_type {};
+template <> struct is_fixed_scalar<fixed12> : std::true_type {};
 template <> struct is_fixed_scalar<fixed16> : std::true_type {};
 template <> struct is_fixed_scalar<fixed32> : std::true_type {};
 template <typename T> inline constexpr bool is_fixed_scalar_v = is_fixed_scalar<T>::value;
@@ -186,7 +191,7 @@ template <> struct scalar_traits<fixed16> {
 		if (r & 0x000000F0) { n |=  4; r >>=  4; }
 		if (r & 0x0000000C) { n |=  2; r >>=  2; }
 		if (r & 0x00000002) { n |=  1; }
-		int32_t s = 1 << ((n >> 1) + 8);
+		int32_t s = int32_t(1) << ((n >> 1) + 8);
 		for (int i = 0; i < 3; ++i) {
 			s = (s + static_cast<int32_t>(((static_cast<int64_t>(v.raw) << 32) / s) >> 16)) >> 1;
 		}
@@ -323,7 +328,7 @@ template <> struct scalar_traits<fixed16> {
 	static constexpr fixed16 square(fixed16 v) { return v * v; }
 
 	// Epsilon (fixed uses bit-shift)
-	static fixed16 make_epsilon(int epsilon_bits) { return fixed16::from_raw(1 << epsilon_bits); }
+	static fixed16 make_epsilon(int epsilon_bits) { return fixed16::from_raw(int32_t(1) << epsilon_bits); }
 
 	// epsilon² underflows to 0 in Q16.16 (e.g. epsilon=0.001 → raw 65, 65²>>16 = 0),
 	// which would disable every "vector ~zero" guard that compares against it. Floor
@@ -338,7 +343,7 @@ template <> struct scalar_traits<fixed16> {
 	static fixed16 default_max_velocity_component() { return fixed16::from_int(104); }
 	static fixed16 default_max_angular_velocity_component() { return fixed16::from_int(50); } // rad/s (~8 rev/s)
 	static fixed16 default_max_force_component() { return fixed16::from_int(104); }
-	static fixed16 default_deactivate_speed(fixed16) { return fixed16::from_raw(1 << 8); }
+	static fixed16 default_deactivate_speed(fixed16) { return fixed16::from_raw(int32_t(1) << 8); }
 
 	// Cap — branchless clamp (no NaN possible for fixed)
 	static constexpr fixed16 cap(fixed16 v, fixed16 limit) {
@@ -531,7 +536,7 @@ template <> struct scalar_traits<fixed32> {
 
 	static int default_epsilon_bits() { return 20; }
 	static fixed32 default_epsilon() { return make_epsilon(default_epsilon_bits()); }
-	static fixed32 default_max_position_component() { return fixed32::from_int(100000); }
+	static fixed32 default_max_position_component() { return fixed32::from_raw(int64_t(100000) << 32); } // not from_int: int may be 16 bits
 	static fixed32 default_max_velocity_component() { return fixed32::from_int(1000); }
 	static fixed32 default_max_angular_velocity_component() { return fixed32::from_int(50); } // rad/s (~8 rev/s)
 	static fixed32 default_max_force_component() { return fixed32::from_int(1000); }
@@ -542,6 +547,176 @@ template <> struct scalar_traits<fixed32> {
 	static constexpr fixed32 cap(fixed32 v, fixed32 limit) {
 		return min_val(limit, max_val(fixed32::from_raw(-limit.raw), v));
 	}
+};
+
+// scalar_traits<fixed12>
+template <> struct scalar_traits<fixed12> {
+	using type = fixed12;
+
+	static constexpr fixed12 one() { return fixed12::from_raw(4096); }
+	static constexpr fixed12 zero() { return fixed12::from_raw(0); }
+	static constexpr fixed12 half() { return fixed12::from_raw(2048); }
+	static constexpr fixed12 two() { return fixed12::from_raw(8192); }
+	static constexpr fixed12 three() { return fixed12::from_raw(12288); }
+	static constexpr fixed12 four() { return fixed12::from_raw(16384); }
+	static constexpr fixed12 quarter() { return fixed12::from_raw(1024); }
+	static constexpr fixed12 third() { return fixed12::from_raw(1365); }
+	static constexpr fixed12 two_thirds() { return fixed12::from_raw(2731); }
+	static constexpr fixed12 pi() { return fixed12::from_raw(12868); }
+	static constexpr fixed12 two_pi() { return fixed12::from_raw(25736); }
+	static constexpr fixed12 half_pi() { return fixed12::from_raw(6434); }
+
+	static constexpr fixed12 from_milli(int m) { return fixed12::from_milli(m); }
+	static constexpr fixed12 from_int(int i) { return fixed12::from_int(i); }
+	static constexpr int to_int(fixed12 v) { return v.to_int(); }
+	static constexpr float to_float(fixed12 v) { return v.to_float(); }
+
+	static constexpr fixed12 abs(fixed12 v) { return v.raw < 0 ? -v : v; }
+
+	// Exact floor(sqrt(raw · 2^12)), digit by digit: no multiply or divide, which is
+	// what an 8-bit CPU wants, and no 64-bit math either. The radicand raw·2^12 is 35
+	// bits, but its low 12 are zero, so it is fed in two bits at a time from raw and
+	// then six pairs of zeros; the root stays under 2^18 and the remainder under
+	// 2^19, so everything fits a uint32_t.
+	//
+	// A platform can supply its own through HOP_FIXED12_SQRT_RAW (raw in, raw root
+	// out, 0 for raw ≤ 0), as for fixed12's multiply and divide.
+	static fixed12 sqrt(fixed12 v) {
+#if defined(HOP_FIXED12_SQRT_RAW)
+		return fixed12::from_raw(HOP_FIXED12_SQRT_RAW(v.raw));
+#endif
+		if (v.raw <= 0)
+			return zero();
+		// raw's 23 bits at the top of n, so its next pair is always n >> 30: constant
+		// shifts only (a variable one is a library call on the 6502).
+		uint32_t n = static_cast<uint32_t>(v.raw) << 8;
+		uint32_t root = 0, rem = 0;
+		for (int pair = 0; pair < 18; ++pair) { // 12 pairs from raw, then 6 of zeros
+			rem = (rem << 2) | (n >> 30);
+			n <<= 2;
+			root <<= 1;
+			const uint32_t trial = (root << 1) | 1u;
+			if (rem >= trial) {
+				rem -= trial;
+				root |= 1u;
+			}
+		}
+		return fixed12::from_raw(static_cast<int32_t>(root));
+	}
+
+	// Trig through fixed16's polynomials: Q12.12 → Q16.16 is a 4-bit shift each way.
+	static fixed16 widen(fixed12 v) { return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(v.raw) << 4)); }
+	static fixed12 narrow(fixed16 v) { return fixed12::from_raw((v.raw + 8) >> 4); }
+	static fixed12 sin(fixed12 f) { return narrow(scalar_traits<fixed16>::sin(widen(f))); }
+	// cos(x) = sin(x + π/2): fixed16's sine polynomial is good to ~3e-4, its cosine
+	// only to ~9e-3 near ±π/2.
+	static fixed12 cos(fixed12 f) { return narrow(scalar_traits<fixed16>::sin(widen(f) + scalar_traits<fixed16>::half_pi())); }
+	static fixed12 asin(fixed12 f) { return narrow(scalar_traits<fixed16>::asin(widen(f))); }
+	static fixed12 acos(fixed12 f) { return narrow(scalar_traits<fixed16>::acos(widen(f))); }
+	static fixed12 atan2(fixed12 y, fixed12 x) { return narrow(scalar_traits<fixed16>::atan2(widen(y), widen(x))); }
+
+	static constexpr bool is_real(fixed12) { return true; }
+
+	static constexpr fixed12 min_val(fixed12 a, fixed12 b) { return a.raw < b.raw ? a : b; }
+	static constexpr fixed12 max_val(fixed12 a, fixed12 b) { return a.raw < b.raw ? b : a; }
+	static constexpr fixed12 clamp(fixed12 low, fixed12 high, fixed12 v) { return min_val(high, max_val(low, v)); }
+
+	static constexpr fixed12 mul(fixed12 a, fixed12 b) { return a * b; }
+	static constexpr fixed12 div(fixed12 a, fixed12 b) { return a / b; }
+	static constexpr fixed12 madd(fixed12 a, fixed12 b, fixed12 c) { return a * b + c; }
+	static constexpr fixed12 square(fixed12 v) { return v * v; }
+
+	static fixed12 make_epsilon(int epsilon_bits) { return fixed12::from_raw(int32_t(1) << epsilon_bits); }
+	static fixed12 epsilon_squared(fixed12 epsilon) { return max_val(epsilon * epsilon, fixed12::from_raw(1)); }
+
+	// 4 raw units (~1 mm). Not 1: trace_convex_solid treats a start point within
+	// epsilon·½ of a face as inside it, and at 1 raw unit that half rounds to 0, so a
+	// body exactly touching a surface reads as overlapping and freezes against it.
+	static int default_epsilon_bits() { return 2; }
+	static fixed12 default_epsilon() { return make_epsilon(default_epsilon_bits()); }
+	static fixed12 default_max_position_component() { return fixed12::from_raw(fixed12::max_raw - fixed12::one_raw); } // ~2047
+	// √(2047/3) ≈ 26: a capped vector's |v|² still fits, as fixed16's 104 does.
+	static fixed12 default_max_velocity_component() { return fixed12::from_int(26); }
+	static fixed12 default_max_angular_velocity_component() { return fixed12::from_int(50); } // rad/s (~8 rev/s)
+	static fixed12 default_max_force_component() { return fixed12::from_int(26); }
+	// 2^-8 ≈ 0.0039, matching fixed16's default_deactivate_speed.
+	static fixed12 default_deactivate_speed(fixed12) { return fixed12::from_raw(16); }
+
+	static constexpr fixed12 cap(fixed12 v, fixed12 limit) { return min_val(limit, max_val(-limit, v)); }
+};
+
+// scalar_traits<fixed8>
+template <> struct scalar_traits<fixed8> {
+	using type = fixed8;
+
+	static constexpr fixed8 one() { return fixed8::from_raw(256); }
+	static constexpr fixed8 zero() { return fixed8::from_raw(0); }
+	static constexpr fixed8 half() { return fixed8::from_raw(128); }
+	static constexpr fixed8 two() { return fixed8::from_raw(512); }
+	static constexpr fixed8 three() { return fixed8::from_raw(768); }
+	static constexpr fixed8 four() { return fixed8::from_raw(1024); }
+	static constexpr fixed8 quarter() { return fixed8::from_raw(64); }
+	static constexpr fixed8 third() { return fixed8::from_raw(85); }
+	static constexpr fixed8 two_thirds() { return fixed8::from_raw(171); }
+	static constexpr fixed8 pi() { return fixed8::from_raw(804); }
+	static constexpr fixed8 two_pi() { return fixed8::from_raw(1608); }
+	static constexpr fixed8 half_pi() { return fixed8::from_raw(402); }
+
+	static constexpr fixed8 from_milli(int m) { return fixed8::from_milli(m); }
+	static constexpr fixed8 from_int(int i) { return fixed8::from_int(i); }
+	static constexpr int to_int(fixed8 v) { return v.to_int(); }
+	static constexpr float to_float(fixed8 v) { return v.to_float(); }
+
+	static constexpr fixed8 abs(fixed8 v) { return v.raw < 0 ? -v : v; }
+
+	// Exact floor(sqrt(raw · 2^8)): fixed12's floor(sqrt(raw · 2^12)) of the same raw,
+	// which is 4 times as much, over 4 (floor(floor(4y) / 4) = floor(y)). A platform
+	// can supply its own through HOP_FIXED8_SQRT_RAW (raw in, raw root out, 0 for
+	// raw ≤ 0).
+	static fixed8 sqrt(fixed8 v) {
+#if defined(HOP_FIXED8_SQRT_RAW)
+		return fixed8::from_raw(HOP_FIXED8_SQRT_RAW(v.raw));
+#endif
+		return fixed8::from_raw(scalar_traits<fixed12>::sqrt(fixed12::from_raw(v.raw)).raw >> 2);
+	}
+
+	// Trig through fixed16's polynomials: Q8.8 → Q16.16 is an 8-bit shift each way.
+	static fixed16 widen(fixed8 v) { return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(v.raw)) << 8)); }
+	static fixed8 narrow(fixed16 v) { return fixed8::from_raw((v.raw + 128) >> 8); }
+	static fixed8 sin(fixed8 f) { return narrow(scalar_traits<fixed16>::sin(widen(f))); }
+	// cos(x) = sin(x + π/2): fixed16's sine polynomial is good to ~3e-4, its cosine
+	// only to ~9e-3 near ±π/2.
+	static fixed8 cos(fixed8 f) { return narrow(scalar_traits<fixed16>::sin(widen(f) + scalar_traits<fixed16>::half_pi())); }
+	static fixed8 asin(fixed8 f) { return narrow(scalar_traits<fixed16>::asin(widen(f))); }
+	static fixed8 acos(fixed8 f) { return narrow(scalar_traits<fixed16>::acos(widen(f))); }
+	static fixed8 atan2(fixed8 y, fixed8 x) { return narrow(scalar_traits<fixed16>::atan2(widen(y), widen(x))); }
+
+	static constexpr bool is_real(fixed8) { return true; }
+
+	static constexpr fixed8 min_val(fixed8 a, fixed8 b) { return a.raw < b.raw ? a : b; }
+	static constexpr fixed8 max_val(fixed8 a, fixed8 b) { return a.raw < b.raw ? b : a; }
+	static constexpr fixed8 clamp(fixed8 low, fixed8 high, fixed8 v) { return min_val(high, max_val(low, v)); }
+
+	static constexpr fixed8 mul(fixed8 a, fixed8 b) { return a * b; }
+	static constexpr fixed8 div(fixed8 a, fixed8 b) { return a / b; }
+	static constexpr fixed8 madd(fixed8 a, fixed8 b, fixed8 c) { return a * b + c; }
+	static constexpr fixed8 square(fixed8 v) { return v * v; }
+
+	static fixed8 make_epsilon(int epsilon_bits) { return fixed8::from_raw(int32_t(1) << epsilon_bits); }
+	static fixed8 epsilon_squared(fixed8 epsilon) { return max_val(epsilon * epsilon, fixed8::from_raw(1)); }
+
+	// 2 raw units (~8 mm): as fixed12's, epsilon·½ must not round to zero.
+	static int default_epsilon_bits() { return 1; }
+	static fixed8 default_epsilon() { return make_epsilon(default_epsilon_bits()); }
+	static fixed8 default_max_position_component() { return fixed8::from_raw(fixed8::max_raw - fixed8::one_raw); } // ~127
+	// √(127/3) ≈ 6: a capped vector's |v|² still fits.
+	static fixed8 default_max_velocity_component() { return fixed8::from_int(6); }
+	static fixed8 default_max_angular_velocity_component() { return fixed8::from_int(6); } // rad/s (~1 rev/s): |w|² must fit
+	static fixed8 default_max_force_component() { return fixed8::from_int(6); }
+	// 2^-8 ≈ 0.0039, matching fixed16's default_deactivate_speed: one raw unit.
+	static fixed8 default_deactivate_speed(fixed8) { return fixed8::from_raw(1); }
+
+	static constexpr fixed8 cap(fixed8 v, fixed8 limit) { return min_val(limit, max_val(-limit, v)); }
 };
 
 } // namespace hop

@@ -5,6 +5,7 @@
 //   --float    float  (the default for most examples)
 //   --double   double
 //   --fixed16  16.16 fixed point
+//   --fixed12  12.12 fixed point (24 bits; made for 8-bit targets)
 //   --fixed32  32.32 fixed point
 //   --fixed    same as --fixed16
 //
@@ -34,7 +35,7 @@
 
 namespace ex {
 
-enum class scalar_kind { float_, double_, fixed16, fixed32 };
+enum class scalar_kind { float_, double_, fixed12, fixed16, fixed32 };
 
 template <typename T> struct scalar_tag {
 	using type = T;
@@ -45,6 +46,8 @@ template <typename T> constexpr const char * scalar_name() {
 		return "float";
 	else if constexpr (std::is_same_v<T, double>)
 		return "double";
+	else if constexpr (std::is_same_v<T, hop::fixed12>)
+		return "fixed12";
 	else if constexpr (std::is_same_v<T, hop::fixed16>)
 		return "fixed16";
 	else if constexpr (std::is_same_v<T, hop::fixed32>)
@@ -53,7 +56,7 @@ template <typename T> constexpr const char * scalar_name() {
 		static_assert(!sizeof(T), "unknown scalar type");
 }
 
-inline const char * scalar_usage() { return "--float | --double | --fixed16 | --fixed32 | --fixed (= --fixed16)"; }
+inline const char * scalar_usage() { return "--float | --double | --fixed12 | --fixed16 | --fixed32 | --fixed (= --fixed16)"; }
 
 // Reads and removes any scalar flag from argv (argc is updated to match).
 // Returns `def` when no scalar flag is present.
@@ -64,7 +67,7 @@ inline scalar_kind parse_scalar(int & argc, char ** argv, scalar_kind def = scal
 	} flags[] = {
 		{ "--float", scalar_kind::float_ },     { "--double", scalar_kind::double_ },
 		{ "--fixed", scalar_kind::fixed16 },    { "--fixed16", scalar_kind::fixed16 },
-		{ "--fixed32", scalar_kind::fixed32 },
+		{ "--fixed12", scalar_kind::fixed12 },  { "--fixed32", scalar_kind::fixed32 },
 	};
 	scalar_kind kind = def;
 	int out = 1;
@@ -85,10 +88,11 @@ inline scalar_kind parse_scalar(int & argc, char ** argv, scalar_kind def = scal
 }
 
 // Calls f(scalar_tag<T>{}) with the T that `kind` names, returning its result.
-// All four instantiations must return the same type.
+// All five instantiations must return the same type.
 template <typename F> auto with_scalar(scalar_kind kind, F && f) {
 	switch (kind) {
 	case scalar_kind::double_: return f(scalar_tag<double> {});
+	case scalar_kind::fixed12: return f(scalar_tag<hop::fixed12> {});
 	case scalar_kind::fixed16: return f(scalar_tag<hop::fixed16> {});
 	case scalar_kind::fixed32: return f(scalar_tag<hop::fixed32> {});
 	case scalar_kind::float_: break;

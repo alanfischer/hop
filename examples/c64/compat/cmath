@@ -1,0 +1,28 @@
+#pragma once
+
+// The llvm-mos SDK has no <cmath>, and hop's scalar_traits names std:: math for its
+// float and double specializations. A fixed12 build never calls them, so declaring
+// them is enough: a build that did call one would fail to link, not misbehave.
+
+#include <math.h>
+
+namespace std {
+float sqrt(float);
+double sqrt(double);
+float fabs(float);
+double fabs(double);
+float sin(float);
+double sin(double);
+float cos(float);
+double cos(double);
+float asin(float);
+double asin(double);
+float acos(float);
+double acos(double);
+float atan2(float, float);
+double atan2(double, double);
+inline bool isnan(float f) { return f != f; }
+inline bool isnan(double f) { return f != f; }
+inline bool isinf(float f) { return f == f && f - f != f - f; }
+inline bool isinf(double f) { return f == f && f - f != f - f; }
+} // namespace std

@@ -1,0 +1,998 @@
+#pragma once
+
+// hop::lite — a small translation-only simulator for 8-bit targets.
+//
+// The full hop::simulator needs hundreds of kilobytes of 6502 code. lite keeps hop's
+// swept-collision idea and its scalar types, and gives up everything an 8-bit machine
+// can't afford:
+//
+//   - No rotation. Bodies translate only.
+//   - One collider shape: a rounded axis-aligned box, i.e. a box "core" of half
+//     extents h ≥ 0 grown by a radius r ≥ 0. A sphere is h = 0; a box is r = 0; a
+//     capsule along an axis is a core with one nonzero half extent. Without rotation
+//     the Minkowski sum of two of these is another one (cores add, radii add), so
+//     every pair test is the same exact one: sweep a point against a rounded box.
+//   - Sequential sweep-and-bounce: each body in turn sweeps its displacement against
+//     every other body where it stands, stops at the first contact, exchanges a
+//     restitution impulse, and sweeps on with what remains (a few times at most).
+//     No contact manifolds, no global solve, no friction, no sleeping. Velocities
+//     step by leapfrog around the sweep, which keeps elastic bounces elastic.
+//   - Springs, as forces (the same law as hop's constraint spring), and ropes, as
+//     hard length limits. hop's rope is a stiff one-sided spring; at the large steps
+//     an 8-bit machine needs (100 ms), a stiff spring snapping taut while its body
+//     bounces off a wall pumps energy in without bound, and a hard limit can't.
+//   - Trigger bodies, which never collide but can be asked what they overlap, and
+//     what touched them anywhere a body stopped during the last update.
+//
+// It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
+// as a structure of arrays indexed by uint8_t, no heap, no virtual calls. On a
+// 64-bit host it is simply a small simulator; templated on the scalar type, it runs
+// in double, float, fixed16, fixed12 or fixed8, and the last two give the same bits
+// everywhere.
+
+#include <cstdint>
+#include <type_traits>
+#include <hop/math/vec3.h>
+#include <hop/scalar_traits.h>
+
+// Tells the compiler a body or link index stays within capacity: on the 6502 that
+// lets an array of 4-byte values be read with one indexed load instead of pointer
+// arithmetic per element.
+#if defined(__clang__)
+#define HOP_LITE_ASSUME(c) __builtin_assume(c)
+#else
+#define HOP_LITE_ASSUME(c) ((void)0)
+#endif
+
+// lite's steps are separate functions, which the compiler may inline into one another.
+// Define HOP_LITE_PROFILE to keep each out of line, so a profiler can tell them apart.
+#if defined(HOP_LITE_PROFILE)
+#define HOP_LITE_STEP __attribute__((noinline))
+#else
+#define HOP_LITE_STEP
+#endif
+
+// Kept out of line whatever the build: work that is rare, or called from several
+// places, and would only make a hot step's code bigger (on the 6502, by a lot).
+#if defined(__GNUC__) || defined(__clang__)
+#define HOP_LITE_COLD __attribute__((noinline))
+#else
+#define HOP_LITE_COLD
+#endif
+
+namespace hop {
+namespace lite {
+
+// A rounded axis-aligned box: the points within `radius` of the box with half
+// extents `half` (centered on the body's position).
+template <typename T> struct collider {
+	vec3<T> half;
+	T radius {};
+
+	static collider sphere(T r) { return { vec3<T>(), r }; }
+	static collider box(const vec3<T> & h) { return { h, T {} }; }
+	// A capsule whose spine runs along `axis` (0 = x, 1 = y, 2 = z), `half_length`
+	// either side of the center.
+	static collider capsule(int axis, T half_length, T r) {
+		vec3<T> h;
+		(axis == 0 ? h.x : axis == 1 ? h.y : h.z) = half_length;
+		return { h, r };
+	}
+};
+
+enum body_flags : uint8_t {
+	body_static = 1,     // never moves; infinite mass
+	body_trigger = 2,    // never collides; world::touched() and overlaps() say what it touches
+	body_no_gravity = 4, // gravity doesn't act on it
+};
+
+enum class link_type : uint8_t {
+	spring, // pulls when stretched, pushes when compressed
+	rope,   // can't be stretched past its length; slack shorter than it
+};
+
+// The first contact found by a sweep: when (fraction of the move), and the surface
+// normal there (pointing out of the obstacle, toward the swept point).
+template <typename T> struct sweep_hit {
+	T time {};
+	vec3<T> normal;
+	T depth {}; // > 0 when the point started inside, by this much
+	bool hit = false;
+};
+
+namespace detail {
+
+// The three parts of sweep_point_rounded_box (below), each its own step.
+
+// Is P inside the rounded box? If so, fill `out` with the way out and how deep it is.
+template <typename T> HOP_LITE_STEP bool rb_inside(sweep_hit<T> & out, const T * P, const T * H, T r) {
+	using tr = scalar_traits<T>;
+	const T zero {};
+	// Where does p start? The excess over the core along each axis tells us.
+	T ex[3];
+	T ex2 = zero;
+	for (int i = 0; i < 3; ++i) {
+		const T a = tr::abs(P[i]);
+		ex[i] = a > H[i] ? a - H[i] : zero;
+		// Past the rounding on one axis is outside, whatever the others: the usual
+		// case, decided without squaring anything. (Exact: squaring is monotonic, so
+		// ex² would be at least r² and fail the test below anyway.)
+		if (ex[i] > r)
+			return false;
+	}
+	for (int i = 0; i < 3; ++i)
+		if (ex[i] != zero) // usually zero: skip the multiply
+			ex2 += ex[i] * ex[i];
+	// Inside: within the rounding, or (with no rounding) strictly within the core.
+	bool inside = ex2 < r * r;
+	if (r == zero && ex2 == zero) {
+		inside = true;
+		for (int i = 0; i < 3; ++i)
+			if (tr::abs(P[i]) >= H[i])
+				inside = false;
+	}
+	if (!inside)
+		return false;
+	{
+		// Out through the nearest face, or away from the core if p is in a rounded
+		// edge or corner zone.
+		out.hit = true;
+		out.time = zero;
+		if (ex2 == zero) {
+			int best = 0;
+			T best_gap = H[0] - tr::abs(P[0]);
+			for (int i = 1; i < 3; ++i) {
+				const T gap = H[i] - tr::abs(P[i]);
+				if (gap < best_gap) {
+					best_gap = gap;
+					best = i;
+				}
+			}
+			T n[3] = { zero, zero, zero };
+			n[best] = P[best] < zero ? -tr::one() : tr::one();
+			out.normal = vec3<T>(n[0], n[1], n[2]);
+			out.depth = best_gap + r;
+		} else {
+			const T len = tr::sqrt(ex2);
+			const T inv_len = tr::one() / len; // one divide, then multiplies
+			T n[3];
+			for (int i = 0; i < 3; ++i)
+				n[i] = P[i] < zero ? -(ex[i] * inv_len) : ex[i] * inv_len;
+			out.normal = vec3<T>(n[0], n[1], n[2]);
+			out.depth = r - len;
+		}
+		return true;
+	}
+
+}
+
+// The faces: a slab test against the box grown by r. 0: no hit; 1: a face hit, in
+// `out`; 2: the move reaches the grown box in an edge or corner zone, at Q.
+template <typename T> HOP_LITE_STEP int rb_faces(sweep_hit<T> & out, T * Q, const T * P, const T * D, const T * H, T r) {
+	using tr = scalar_traits<T>;
+	const T zero {};
+	// Outside. Faces first: the slab test against the box grown by r. A point exactly
+	// on a face counts as outside it, so a resting body that presses in is caught.
+	T t_enter = zero;
+	int enter_axis = -1;
+	for (int i = 0; i < 3; ++i) {
+		const T lim = H[i] + r;
+		if (P[i] >= lim) {
+			if (D[i] >= zero)
+				return 0; // outside this slab and not closing
+			const T t = (P[i] - lim) / -D[i];
+			if (t > t_enter || enter_axis < 0) {
+				t_enter = t;
+				enter_axis = i;
+			}
+		} else if (P[i] <= -lim) {
+			if (D[i] <= zero)
+				return 0;
+			const T t = (-lim - P[i]) / D[i];
+			if (t > t_enter || enter_axis < 0) {
+				t_enter = t;
+				enter_axis = i;
+			}
+		}
+	}
+	if (t_enter > tr::one())
+		return 0;
+	// The point where the move meets the grown box (p itself if it is already inside
+	// that box but outside the rounding).
+	bool in_core_shadow = true; // within the core on every axis but the entry one
+	for (int i = 0; i < 3; ++i) {
+		// On the entry axis only Q's sign is used below, and it is P's.
+		Q[i] = enter_axis < 0 || i == enter_axis ? P[i] : P[i] + D[i] * t_enter;
+		if (i != enter_axis && tr::abs(Q[i]) > H[i])
+			in_core_shadow = false;
+		if (i != enter_axis && tr::abs(Q[i]) > H[i] + r)
+			return 0; // misses the grown box altogether
+	}
+	if (enter_axis >= 0 && in_core_shadow) {
+		T n[3] = { zero, zero, zero };
+		n[enter_axis] = P[enter_axis] < zero ? -tr::one() : tr::one();
+		out.hit = true;
+		out.time = t_enter;
+		out.normal = vec3<T>(n[0], n[1], n[2]);
+		return 1;
+	}
+	return 2;
+
+}
+
+// How far rb_edges may scale a short move up, as 2^shift: 2^10, or less for a
+// fixed-point T whose range (max_raw) won't hold 2^(shift+1), as fixed8's ±128 won't.
+template <typename T, typename = void> struct rescale_limit {
+	static constexpr int shift = 10;
+};
+template <typename T> struct rescale_limit<T, std::void_t<decltype(T::max_raw)>> {
+	static constexpr int shift = [] {
+		int s = 10;
+		while ((int64_t(T::one_raw) << (s + 1)) > int64_t(T::max_raw) + 1)
+			--s;
+		return s;
+	}();
+};
+
+// The edges and corners reachable from Q: cylinder and sphere solves.
+template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * Q, const T * P, const T * D, const T * H, T r) {
+	using tr = scalar_traits<T>;
+	const T zero {};
+	// Edges and corners. With no rounding there are none: a box meets a box face first.
+	if (r == zero)
+		return;
+	// Every rounded feature the move can reach from here belongs to one corner of the
+	// core: on each axis, the side p is already past, or else the side it is heading
+	// for. Try that corner's sphere and its three edges' cylinders.
+	T C[3];
+	for (int i = 0; i < 3; ++i) {
+		const bool neg = tr::abs(Q[i]) > H[i] ? Q[i] < zero : D[i] < zero;
+		C[i] = neg ? -H[i] : H[i];
+	}
+	// A short move loses its precision when squared in fixed point, so solve with the
+	// move scaled up by 2^shift (exact). Along the scaled move the same points come
+	// 2^shift times sooner: the whole move ends at t' = 1/2^shift, and t = t'·2^shift.
+	T s[3] = { D[0], D[1], D[2] };
+	int shift = 0;
+	constexpr int max_shift = rescale_limit<T>::shift;
+	{
+		T m = tr::max_val(tr::abs(s[0]), tr::max_val(tr::abs(s[1]), tr::abs(s[2])));
+		while (m < tr::half() && shift < max_shift && m > zero) {
+			for (int i = 0; i < 3; ++i)
+				s[i] = s[i] + s[i];
+			m = m + m;
+			++shift;
+		}
+	}
+	T scale = tr::one(), end = tr::one(); // 2^shift and 2^-shift, both exact
+	for (int i = 0; i < shift; ++i) {
+		scale = scale + scale;
+		end = end * tr::half();
+	}
+
+	T best_t = end + end;  // in scaled time; anything past `end` is a miss
+	int best_feature = -2;         // -1: corner sphere, 0..2: edge along that axis
+	const T rr = r * r;
+	// Each feature's quadratic sums the same per-axis products, less its own axis.
+	T ss[3], rs[3], rel2[3];
+	for (int i = 0; i < 3; ++i) {
+		const T rel = P[i] - C[i];
+		ss[i] = s[i] * s[i];
+		rs[i] = rel * s[i];
+		rel2[i] = rel * rel;
+	}
+	// Sphere at the corner, then cylinders along each axis (skipping the axis' own
+	// coordinate), each as a quadratic a·t² + 2b·t + c = 0 for its earliest root.
+	for (int f = -1; f < 3; ++f) {
+		if (f >= 0 && H[f] == zero)
+			continue; // a zero-length edge is just the corner
+		T a = zero, b = zero, c = -rr;
+		for (int i = 0; i < 3; ++i) {
+			if (i == f)
+				continue;
+			a += ss[i];
+			b += rs[i];
+			c += rel2[i];
+		}
+		if (b >= zero || a == zero)
+			continue; // not closing on this feature
+		const T disc = b * b - a * c;
+		if (disc < zero)
+			continue;
+		T t = (-b - tr::sqrt(disc)) / a;
+		if (t < zero)
+			t = zero;
+		if (t >= best_t)
+			continue;
+		if (f >= 0) {
+			// The cylinder is only the edge between the corner and its neighbour.
+			const T along = P[f] + s[f] * t;
+			if (tr::abs(along) > H[f])
+				continue;
+		}
+		best_t = t;
+		best_feature = f;
+	}
+	if (best_feature == -2 || best_t > end)
+		return;
+	out.hit = true;
+	out.time = best_t * scale;
+	// The normal is (point − nearest feature point) / r: no sqrt needed.
+	const T inv_r = tr::one() / r;
+	T n[3];
+	for (int i = 0; i < 3; ++i)
+		n[i] = i == best_feature ? zero : (P[i] + s[i] * best_t - C[i]) * inv_r;
+	out.normal = vec3<T>(n[0], n[1], n[2]);
+}
+
+} // namespace detail
+
+// Sweep the point p along d (the whole move is t ∈ [0, 1]) against the rounded box of
+// half extents h and radius r centered at the origin. Exact: the box faces are a slab
+// test against the box grown by r; edges and corners are cylinder and sphere solves.
+// A point already inside reports time 0, the way out (normal) and how deep it is.
+namespace detail {
+// sweep_point_rounded_box on arrays, into `out` (which must start as a miss): what
+// the world calls, without copying vectors or a returned hit (copies are dear on an
+// 8-bit CPU).
+template <typename T> void sweep_rb(sweep_hit<T> & out, const T * P, const T * D, const T * H, T r) {
+	if (rb_inside(out, P, H, r))
+		return;
+	T Q[3];
+	if (rb_faces(out, Q, P, D, H, r) == 2)
+		rb_edges(out, Q, P, D, H, r);
+}
+} // namespace detail
+
+template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, const vec3<T> & d, const vec3<T> & h, T r) {
+	sweep_hit<T> out;
+	const T P[3] = { p.x, p.y, p.z };
+	const T D[3] = { d.x, d.y, d.z };
+	const T H[3] = { h.x, h.y, h.z };
+	detail::sweep_rb(out, P, D, H, r);
+	return out;
+}
+
+// Platform steps. A fixed12 or fixed8 world can hand some of its steps to platform
+// routines (on the 6502, assembly: see examples/c64), which must give exactly the
+// results of the C++ they replace. Define the hook macros to their names, all four:
+//
+//   HOP_LITE_BIND(const world_arrays *)        called at the start of every update,
+//                                              with where the world's arrays are
+//   HOP_LITE_BROADPHASE(const broadphase_job *) → uint8_t, as world::broadphase
+//   HOP_LITE_KICK(const kick_job *)            as world::kick
+//   HOP_LITE_REFRESH_BOUNDS(uint8_t i)         as world::refresh_bounds
+//
+// and HOP_LITE_BIND8, _BROADPHASE8, _KICK8, _REFRESH_BOUNDS8 likewise for a fixed8
+// world (world_arrays8, broadphase_job8, kick_job8).
+//
+// A world's arrays, as raw values R: int32_t for fixed12 (24 bits), int16_t for fixed8.
+template <typename R> struct basic_world_arrays {
+	R *px, *py, *pz, *vx, *vy, *vz, *ax, *ay, *az, *ex, *ey, *ez;
+	R *lox, *hix, *loy, *hiy, *loz, *hiz;
+	uint8_t * flags;
+};
+// One broadphase: body `self` sweeps along d; candidates into `out`, how many returned.
+template <typename R> struct basic_broadphase_job {
+	R d[3];
+	uint8_t * out;
+	uint8_t count, self, trigger_flag;
+};
+// One kick: v += a·h for every body but those flagged `skip`, adding the precomputed
+// g·h when a component is exactly gravity's, and nothing when it is zero.
+template <typename R> struct basic_kick_job {
+	R h, gh[3], g[3];
+	uint8_t count, skip;
+};
+using world_arrays = basic_world_arrays<int32_t>;
+using broadphase_job = basic_broadphase_job<int32_t>;
+using kick_job = basic_kick_job<int32_t>;
+using world_arrays8 = basic_world_arrays<int16_t>;
+using broadphase_job8 = basic_broadphase_job<int16_t>;
+using kick_job8 = basic_kick_job<int16_t>;
+
+// The hooks a world of T calls, if any were defined for it.
+template <typename T> struct platform_steps {
+	static constexpr bool enabled = false;
+};
+#define HOP_LITE_PLATFORM_STEPS(T, R, BIND, BROADPHASE, KICK, REFRESH_BOUNDS)                \
+	template <> struct platform_steps<T> {                                                    \
+		static constexpr bool enabled = true;                                                 \
+		using raw = R;                                                                        \
+		static_assert(sizeof(T) == sizeof(R), #T " is its raw " #R);                          \
+		static void bind(const basic_world_arrays<R> * a) { BIND(a); }                        \
+		static uint8_t broadphase(const basic_broadphase_job<R> * j) { return BROADPHASE(j); } \
+		static void kick(const basic_kick_job<R> * j) { KICK(j); }                            \
+		static void refresh_bounds(uint8_t i) { REFRESH_BOUNDS(i); }                          \
+	};
+#if defined(HOP_LITE_BIND)
+HOP_LITE_PLATFORM_STEPS(fixed12, int32_t, HOP_LITE_BIND, HOP_LITE_BROADPHASE, HOP_LITE_KICK, HOP_LITE_REFRESH_BOUNDS)
+#endif
+#if defined(HOP_LITE_BIND8)
+HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, HOP_LITE_KICK8, HOP_LITE_REFRESH_BOUNDS8)
+#endif
+#undef HOP_LITE_PLATFORM_STEPS
+
+// Called for each bounce during a tick: the body that was moving (a), what it hit
+// (b), their closing speed along the normal, and the normal (out of b, toward a).
+template <typename T> using hit_callback = void (*)(void * user, uint8_t a, uint8_t b, T speed, const vec3<T> & normal);
+
+template <typename T, int MaxBodies = 16, int MaxLinks = 8> class world {
+public:
+	using tr = scalar_traits<T>;
+	static constexpr uint8_t none = 0xFF;
+	// Beside broadphase's count: a trigger's bounds meet the box it was asked about.
+	static constexpr uint8_t near_trigger = 0x80;
+	static_assert(MaxBodies < 255 && MaxLinks < 255, "bodies and links are indexed by uint8_t");
+
+	// Settings, all public: set them before the first update.
+	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
+	// Closing speeds at or below this get no restitution bounce (as hop's
+	// micro_collision_threshold): a resting body settles instead of chattering.
+	T micro_collision_threshold = tr::one();
+	// How many times a body may hit something and sweep on within one tick.
+	int max_sweeps = 4;
+
+	// Bodies -------------------------------------------------------------------------
+
+	// mass ≤ 0 (or body_static) makes the body immovable.
+	uint8_t add_body(const collider<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		if (count_ >= MaxBodies)
+			return none;
+		const uint8_t i = count_++;
+		accel_valid_ = false;
+		px_[i] = position.x;
+		py_[i] = position.y;
+		pz_[i] = position.z;
+		vx_[i] = vy_[i] = vz_[i] = T {};
+		hx_[i] = c.half.x;
+		hy_[i] = c.half.y;
+		hz_[i] = c.half.z;
+		r_[i] = c.radius;
+		ex_[i] = c.half.x + c.radius;
+		ey_[i] = c.half.y + c.radius;
+		ez_[i] = c.half.z + c.radius;
+		refresh_bounds(i);
+		if (mass <= T {})
+			flags |= body_static;
+		inv_mass_[i] = (flags & body_static) ? T {} : tr::one() / mass;
+		restitution_[i] = tr::one();
+		flags_[i] = flags;
+		touched_[i] = 0;
+		if (flags & body_trigger)
+			++trigger_count_;
+		return i;
+	}
+	// An immovable box spanning [mins, maxs].
+	uint8_t add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
+		vec3<T> c, h;
+		add(c, mins, maxs);
+		mul(c, tr::half());
+		sub(h, maxs, mins);
+		mul(h, tr::half());
+		return add_body(collider<T>::box(h), c, T {}, body_static);
+	}
+
+	int body_count() const { return count_; }
+	vec3<T> get_position(uint8_t i) const { return { px_[i], py_[i], pz_[i] }; }
+	vec3<T> get_velocity(uint8_t i) const { return { vx_[i], vy_[i], vz_[i] }; }
+	collider<T> get_collider(uint8_t i) const { return { vec3<T>(hx_[i], hy_[i], hz_[i]), r_[i] }; }
+	void set_position(uint8_t i, const vec3<T> & p) {
+		accel_valid_ = false;
+		px_[i] = p.x;
+		py_[i] = p.y;
+		pz_[i] = p.z;
+		refresh_bounds(i);
+	}
+	void set_velocity(uint8_t i, const vec3<T> & v) {
+		vx_[i] = v.x;
+		vy_[i] = v.y;
+		vz_[i] = v.z;
+	}
+	// The pair's restitution is the smaller of the two bodies' (hop's "minimum" combine).
+	void set_restitution(uint8_t i, T e) { restitution_[i] = e; }
+
+	// Links --------------------------------------------------------------------------
+
+	// A spring between two bodies' centers: force stiffness·(length − rest_length)
+	// along it, plus damping times the ends' relative velocity.
+	uint8_t add_spring(uint8_t a, uint8_t b, T rest_length, T stiffness, T damping = T {}) {
+		return add_link_impl(link_type::spring, a, b, vec3<T>(), rest_length, stiffness, damping);
+	}
+	// A spring from a body's center to a fixed world point.
+	uint8_t add_anchor_spring(uint8_t a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
+		return add_link_impl(link_type::spring, a, none, anchor, rest_length, stiffness, damping);
+	}
+	// A rope between two bodies' centers. Pulled taut faster than the micro collision
+	// threshold it snaps back elastically; slower, it just holds.
+	uint8_t add_rope(uint8_t a, uint8_t b, T length) { return add_link_impl(link_type::rope, a, b, vec3<T>(), length, T {}, T {}); }
+	// A rope from a body's center to a fixed world point.
+	uint8_t add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length) {
+		return add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {});
+	}
+	int link_count() const { return link_count_; }
+	uint8_t link_body_a(uint8_t l) const { return la_[l]; }
+	uint8_t link_body_b(uint8_t l) const { return lb_[l]; }
+	link_type get_link_type(uint8_t l) const { return ltype_[l]; }
+	T link_rest_length(uint8_t l) const { return lrest_[l]; }
+	T link_stiffness(uint8_t l) const { return lk_[l]; }
+	// The link's far end: body b's center, or the anchor point.
+	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? vec3<T>(lax_[l], lay_[l], laz_[l]) : get_position(lb_[l]); }
+
+	void set_hit_callback(hit_callback<T> cb, void * user) {
+		hit_cb_ = cb;
+		hit_user_ = user;
+	}
+
+	// Simulation ---------------------------------------------------------------------
+
+	// Leapfrog (kick-drift-kick): half the acceleration, the sweep, then the other half
+	// with the acceleration where the bodies ended up, which is kept for the next tick's
+	// first half. Kicking the whole dt before the sweep instead would reflect a full
+	// tick of gravity at every bounce: an elastic ball gained ~1% of its height a bounce.
+	void update(T dt) {
+		if constexpr (platform_steps<T>::enabled) {
+			using R = typename platform_steps<T>::raw;
+			static_assert(MaxBodies * sizeof(R) <= 256, "arrays are indexed by a byte");
+			auto raw = [](T * a) { return reinterpret_cast<R *>(a); };
+			const basic_world_arrays<R> arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
+				                                 raw(ex_), raw(ey_), raw(ez_), raw(lox_), raw(hix_), raw(loy_), raw(hiy_), raw(loz_), raw(hiz_),
+				                                 flags_ };
+			platform_steps<T>::bind(&arrays);
+			in_update_ = true;
+		}
+		if (!accel_valid_)
+			compute_accelerations();
+		for (uint8_t i = 0; i < count_; ++i)
+			touched_[i] = 0;
+		const T half_dt = dt * tr::half();
+		kick(half_dt);
+		// Alternate the order each tick, as hop does, so no body always moves first.
+		flip_ = !flip_;
+		for (uint8_t k = 0; k < count_; ++k) {
+			const uint8_t i = flip_ ? static_cast<uint8_t>(count_ - 1 - k) : k;
+			HOP_LITE_ASSUME(i < MaxBodies);
+			if (!(flags_[i] & (body_static | body_trigger)))
+				sweep_body(i, dt);
+		}
+		enforce_ropes(); // after every body has moved: a rope may tie two of them
+		compute_accelerations();
+		kick(half_dt);
+		in_update_ = false;
+	}
+
+	// Did moving body b touch trigger t during the last update? Tested wherever b's
+	// motion stopped: at each impact, where a rope pulled it, and where it ended the
+	// tick. So a body that bounces on something inside a trigger and is out of it again
+	// by the end of the tick still touched it, as in hop, whose step ends at an impact.
+	// One that crosses a trigger without stopping in it, within one tick, did not.
+	bool touched(uint8_t t, uint8_t b) const { return (touched_[b] >> t) & 1u; }
+
+	// Do bodies a and b overlap (or touch) now? For triggers; ignores their flags.
+	HOP_LITE_COLD bool overlaps(uint8_t a, uint8_t b) const {
+		const T R = r_[a] + r_[b];
+		// Each axis's gap past their boxes, summed squared. One past R rules them out
+		// before its square: exactly when their bounds don't meet, which lets the
+		// broadphase rule triggers out for touch_triggers. That also keeps a narrow T
+		// from rounding a gap a little past R down to touching, or from wrapping
+		// far-apart bodies' squares. A loop: on the 6502 a third of the code.
+		const T * const p[3] = { px_, py_, pz_ };
+		const T * const h[3] = { hx_, hy_, hz_ };
+		T sum {};
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+		for (uint8_t k = 0; k < 3; ++k) {
+			const T e = excess(p[k][a] - p[k][b], h[k][a] + h[k][b]);
+			if (e > R)
+				return false;
+			sum += e * e;
+		}
+		return sum <= R * R;
+	}
+
+private:
+	// A set of bodies, a bit each.
+	static_assert(MaxBodies <= 64, "touched() keeps a bit per body");
+	using body_set = std::conditional_t<(MaxBodies <= 8), uint8_t,
+	                                    std::conditional_t<(MaxBodies <= 16), uint16_t, std::conditional_t<(MaxBodies <= 32), uint32_t, uint64_t>>>;
+
+	// The triggers body i overlaps where it is now, into touched_. Called wherever its
+	// motion stops in a tick (see touched) and might meet a trigger.
+	HOP_LITE_COLD void touch_triggers(uint8_t i) {
+		if (!trigger_count_)
+			return;
+		for (uint8_t t = 0; t < count_; ++t) {
+			HOP_LITE_ASSUME(t < MaxBodies);
+			if ((flags_[t] & body_trigger) && overlaps(t, i))
+				touched_[i] |= static_cast<body_set>(body_set(1) << t);
+		}
+	}
+
+	bool falls(uint8_t i) const { return !(flags_[i] & (body_static | body_trigger | body_no_gravity)); }
+
+	static T excess(T d, T h) {
+		const T a = tr::abs(d);
+		return a > h ? a - h : T {};
+	}
+
+	uint8_t add_link_impl(link_type type, uint8_t a, uint8_t b, const vec3<T> & anchor, T rest, T k, T damping) {
+		if (link_count_ >= MaxLinks)
+			return none;
+		const uint8_t l = link_count_++;
+		accel_valid_ = false;
+		ltype_[l] = type;
+		la_[l] = a;
+		lb_[l] = b;
+		lax_[l] = anchor.x;
+		lay_[l] = anchor.y;
+		laz_[l] = anchor.z;
+		lrest_[l] = rest;
+		lk_[l] = k;
+		ldamp_[l] = damping;
+		const T wa = inv_mass_[a], wb = b == none ? T {} : inv_mass_[b], w = wa + wb;
+		lshare_a_[l] = w == T {} ? T {} : wa / w;
+		lshare_b_[l] = w == T {} ? T {} : wb / w;
+		return l;
+	}
+
+	// Gravity plus the links' forces over mass, for every body, at their positions now.
+	HOP_LITE_STEP void compute_accelerations() {
+		accel_valid_ = true;
+		for (uint8_t i = 0; i < count_; ++i) {
+			HOP_LITE_ASSUME(i < MaxBodies);
+			const bool f = falls(i);
+			ax_[i] = f ? gravity.x : T {};
+			ay_[i] = f ? gravity.y : T {};
+			az_[i] = f ? gravity.z : T {};
+		}
+		for (uint8_t l = 0; l < link_count_; ++l) {
+			HOP_LITE_ASSUME(l < MaxLinks);
+			if (ltype_[l] != link_type::spring)
+				continue;
+			const uint8_t a = la_[l], b = lb_[l];
+			HOP_LITE_ASSUME(a < MaxBodies && (b < MaxBodies || b == none));
+			const bool body_end = b != none;
+			// From a toward the far end.
+			const T dx = (body_end ? px_[b] : lax_[l]) - px_[a];
+			const T dy = (body_end ? py_[b] : lay_[l]) - py_[a];
+			const T dz = (body_end ? pz_[b] : laz_[l]) - pz_[a];
+			const T len = tr::sqrt(dx * dx + dy * dy + dz * dz);
+			T fx {}, fy {}, fz {};
+			if (len > T {}) {
+				const T s = lk_[l] * (len - lrest_[l]) / len;
+				fx = dx * s;
+				fy = dy * s;
+				fz = dz * s;
+			}
+			if (ldamp_[l] != T {}) {
+				const T c = ldamp_[l];
+				fx += ((body_end ? vx_[b] : T {}) - vx_[a]) * c;
+				fy += ((body_end ? vy_[b] : T {}) - vy_[a]) * c;
+				fz += ((body_end ? vz_[b] : T {}) - vz_[a]) * c;
+			}
+			const T ia = inv_mass_[a];
+			ax_[a] += fx * ia;
+			ay_[a] += fy * ia;
+			az_[a] += fz * ia;
+			if (body_end) {
+				const T ib = inv_mass_[b];
+				ax_[b] -= fx * ib;
+				ay_[b] -= fy * ib;
+				az_[b] -= fz * ib;
+			}
+		}
+	}
+
+	// Pull every overstretched rope back to its length (moving its ends apart by
+	// inverse mass) and stop the ends separating along it: elastically if they were
+	// separating faster than the micro collision threshold, as a contact would.
+	HOP_LITE_STEP void enforce_ropes() {
+		for (uint8_t l = 0; l < link_count_; ++l) {
+			HOP_LITE_ASSUME(l < MaxLinks);
+			if (ltype_[l] != link_type::rope)
+				continue;
+			const uint8_t a = la_[l], b = lb_[l];
+			HOP_LITE_ASSUME(a < MaxBodies && (b < MaxBodies || b == none));
+			const bool body_end = b != none;
+			const T dx = (body_end ? px_[b] : lax_[l]) - px_[a];
+			const T dy = (body_end ? py_[b] : lay_[l]) - py_[a];
+			const T dz = (body_end ? pz_[b] : laz_[l]) - pz_[a];
+			const T len2 = dx * dx + dy * dy + dz * dz;
+			if (!(len2 > lrest_[l] * lrest_[l]))
+				continue; // slack: no square root needed to know it
+			const T len = tr::sqrt(len2);
+			if (!(len > lrest_[l]))
+				continue;
+			// Each end's share of a correction (by inverse mass), fixed when the rope
+			// was added: no divides here.
+			const T fa = lshare_a_[l], fb = lshare_b_[l];
+			if (fa == T {} && fb == T {})
+				continue;
+			// Unit direction from a to b.
+			const T inv_len = tr::one() / len;
+			const T nx = dx * inv_len, ny = dy * inv_len, nz = dz * inv_len;
+			const T excess = len - lrest_[l];
+			const T sa = excess * fa, sb = excess * fb;
+			px_[a] += nx * sa;
+			py_[a] += ny * sa;
+			pz_[a] += nz * sa;
+			refresh_bounds(a);
+			touch_triggers(a);
+			if (body_end) {
+				px_[b] -= nx * sb;
+				py_[b] -= ny * sb;
+				pz_[b] -= nz * sb;
+				refresh_bounds(b);
+				touch_triggers(b);
+			}
+			const T vbx = body_end ? vx_[b] : T {}, vby = body_end ? vy_[b] : T {}, vbz = body_end ? vz_[b] : T {};
+			const T separating = (vbx - vx_[a]) * nx + (vby - vy_[a]) * ny + (vbz - vz_[a]) * nz;
+			if (separating <= T {})
+				continue;
+			// The ends' velocities change by (1 + e)·separating, shared out the same way.
+			const T j = separating > micro_collision_threshold ? separating + separating : separating;
+			const T ja = j * fa, jb = j * fb;
+			vx_[a] += nx * ja;
+			vy_[a] += ny * ja;
+			vz_[a] += nz * ja;
+			if (body_end) {
+				vx_[b] -= nx * jb;
+				vy_[b] -= ny * jb;
+				vz_[b] -= nz * jb;
+			}
+		}
+	}
+
+	HOP_LITE_STEP void kick(T h) {
+		if constexpr (platform_steps<T>::enabled) {
+			const basic_kick_job<typename platform_steps<T>::raw> job { h.raw, { (gravity.x * h).raw, (gravity.y * h).raw, (gravity.z * h).raw },
+				                                                        { gravity.x.raw, gravity.y.raw, gravity.z.raw }, count_, body_static | body_trigger };
+			platform_steps<T>::kick(&job);
+			return;
+		}
+		const T gxh = gravity.x * h, gyh = gravity.y * h, gzh = gravity.z * h;
+		for (uint8_t i = 0; i < count_; ++i) {
+			HOP_LITE_ASSUME(i < MaxBodies);
+			if (flags_[i] & (body_static | body_trigger))
+				continue;
+			// Most components are zero, or gravity alone (no link pulling): skip their
+			// multiplies.
+			const T ax = ax_[i], ay = ay_[i], az = az_[i];
+			if (ax != T {})
+				vx_[i] += ax == gravity.x ? gxh : ax * h;
+			if (ay != T {})
+				vy_[i] += ay == gravity.y ? gyh : ay * h;
+			if (az != T {})
+				vz_[i] += az == gravity.z ? gzh : az * h;
+		}
+	}
+
+	// The box each body occupies, kept up to date as it moves, for the broadphase.
+	HOP_LITE_STEP void refresh_bounds(uint8_t i) {
+		HOP_LITE_ASSUME(i < MaxBodies);
+		if constexpr (platform_steps<T>::enabled) {
+			if (in_update_) { // only while update has the platform steps bound to this world
+				platform_steps<T>::refresh_bounds(i);
+				return;
+			}
+		}
+		lox_[i] = px_[i] - ex_[i];
+		hix_[i] = px_[i] + ex_[i];
+		loy_[i] = py_[i] - ey_[i];
+		hiy_[i] = py_[i] + ey_[i];
+		loz_[i] = pz_[i] - ez_[i];
+		hiz_[i] = pz_[i] + ez_[i];
+	}
+
+	// Move body i through this tick's displacement, bouncing off whatever it meets.
+	HOP_LITE_STEP void sweep_body(uint8_t i, T dt) {
+		HOP_LITE_ASSUME(i < MaxBodies);
+		T left = tr::one(); // fraction of the tick still to move
+		// Made once, not each pass or for each candidate (on the 6502 each is a memset
+		// call): narrowphase sets every field it reports, and best is read only once
+		// a hit has been copied into it.
+		sweep_hit<T> best, hit;
+		for (int pass = 0; pass < max_sweeps && left > T {}; ++pass) {
+			const T scale = pass == 0 ? dt : dt * left; // left is 1 on the first pass
+			const vec3<T> d(vx_[i] * scale, vy_[i] * scale, vz_[i] * scale);
+			uint8_t best_j = none;
+			uint8_t candidates[MaxBodies];
+			const uint8_t found = broadphase(i, d, candidates);
+			const uint8_t n = found & uint8_t(~near_trigger);
+			// No trigger's bounds meet the box this pass sweeps through: nowhere it stops
+			// in this pass overlaps one (unless a push out of a wall moves it).
+			const bool near = found & near_trigger;
+			HOP_LITE_ASSUME(n <= MaxBodies);
+			for (uint8_t k = 0; k < n; ++k) {
+				const uint8_t j = candidates[k];
+				if (narrowphase(i, j, d, hit) && (best_j == none || hit.time < best.time)) {
+					best = hit;
+					best_j = j;
+				}
+			}
+			if (best_j == none) {
+				px_[i] += d.x;
+				py_[i] += d.y;
+				pz_[i] += d.z;
+				if (near)
+					touch_triggers(i);
+				break;
+			}
+			const bool pushed = best.depth > T {};
+			if (pushed)
+				push_out(i, best_j, best);
+			px_[i] += d.x * best.time;
+			py_[i] += d.y * best.time;
+			pz_[i] += d.z * best.time;
+			if (near || pushed)
+				touch_triggers(i); // at the impact
+			left = left * (tr::one() - best.time);
+			// Blocked by a body that is already moving away: nothing to bounce off and
+			// no way past it this tick.
+			if (!respond(i, best_j, best.normal, (tr::one() - left) * dt, dt) && best.time == T {})
+				break;
+		}
+		refresh_bounds(i);
+	}
+
+	// The bodies whose bounds meet the box i sweeps through along d (grown by its own
+	// extent), into `out`; returns how many, plus near_trigger if a trigger's bounds
+	// meet it too. Triggers and i itself are left out of `out`.
+	HOP_LITE_STEP uint8_t broadphase(uint8_t i, const vec3<T> & d, uint8_t * out) const {
+		HOP_LITE_ASSUME(i < MaxBodies);
+		if constexpr (platform_steps<T>::enabled) {
+			const basic_broadphase_job<typename platform_steps<T>::raw> job { { d.x.raw, d.y.raw, d.z.raw }, out, count_, i, body_trigger };
+			return platform_steps<T>::broadphase(&job);
+		}
+		const T lox = (d.x < T {} ? px_[i] + d.x : px_[i]) - ex_[i], hix = (d.x < T {} ? px_[i] : px_[i] + d.x) + ex_[i];
+		const T loy = (d.y < T {} ? py_[i] + d.y : py_[i]) - ey_[i], hiy = (d.y < T {} ? py_[i] : py_[i] + d.y) + ey_[i];
+		const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];
+		const uint8_t n = count_;
+		HOP_LITE_ASSUME(n <= MaxBodies); // so j·sizeof(T) fits an 8-bit index register
+		uint8_t found = 0, near = 0;
+		for (uint8_t j = 0; j < n; ++j) {
+			if (j == i)
+				continue;
+			if (hix < lox_[j] || lox > hix_[j] || hiy < loy_[j] || loy > hiy_[j] || hiz < loz_[j] || loz > hiz_[j])
+				continue;
+			if (flags_[j] & body_trigger)
+				near = near_trigger;
+			else
+				out[found++] = j;
+		}
+		return uint8_t(found | near);
+	}
+
+	// The exact sweep of i along d against j, into `hit`. False if it misses, or if i
+	// starts in contact with j but is already leaving: i moves off j, or (if j has yet
+	// to move this tick) the two are separating, j faster than i follows; once j has
+	// moved, i must not follow it in.
+	HOP_LITE_STEP bool narrowphase(uint8_t i, uint8_t j, const vec3<T> & d, sweep_hit<T> & hit) {
+		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
+		// Relative to j's center; the Minkowski sum of the two colliders.
+		const T P[3] = { px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j] };
+		const T D[3] = { d.x, d.y, d.z };
+		const T H[3] = { hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j] };
+		hit.hit = false;
+		hit.depth = T {};
+		detail::sweep_rb(hit, P, D, H, r_[i] + r_[j]);
+		if (!hit.hit)
+			return false;
+		const bool j_moves_later = flip_ ? j < i : j > i;
+		if (hit.time == T {} &&
+		    (dot(d, hit.normal) >= T {} ||
+		     (j_moves_later &&
+		      (vx_[i] - vx_[j]) * hit.normal.x + (vy_[i] - vy_[j]) * hit.normal.y + (vz_[i] - vz_[j]) * hit.normal.z >= T {}))) {
+			if (hit.depth > T {})
+				push_out(i, j, hit);
+			return false;
+		}
+		return true;
+	}
+
+	// Move body i out of a static body it has sunk into (the walls; a rope's pull can
+	// leave it a little way in). Between two moving bodies an overlap is left to the
+	// velocity response, which parts them if they are closing: shoving them apart by
+	// position, with no velocity to pay for it, fed energy into the scene (it doubled
+	// in ten minutes at 100 ms).
+	HOP_LITE_STEP void push_out(uint8_t i, uint8_t j, const sweep_hit<T> & hit) {
+		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
+		if (!(flags_[j] & body_static))
+			return;
+		px_[i] += hit.normal.x * hit.depth;
+		py_[i] += hit.normal.y * hit.depth;
+		pz_[i] += hit.normal.z * hit.depth;
+	}
+
+	// Exchange the restitution impulse between i and j along n (out of j, toward i),
+	// `at` into a tick of length dt. False if they weren't closing.
+	HOP_LITE_STEP bool respond(uint8_t i, uint8_t j, const vec3<T> & n, T at, T dt) {
+		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
+		const T vn = (vx_[i] - vx_[j]) * n.x + (vy_[i] - vy_[j]) * n.y + (vz_[i] - vz_[j]) * n.z;
+		if (vn >= T {})
+			return false;
+		const T wi = inv_mass_[i], wj = inv_mass_[j], w = wi + wj;
+		// A slow contact settles instead of bouncing: closing at or below the micro
+		// collision threshold (as hop), or no faster than twice what one tick of the
+		// acceleration pressing the two together produces. The second matters at large
+		// steps: a body held against a wall by gravity or a spring arrives each tick at
+		// about |a·n|·dt, which at 150 ms passes the fixed threshold, and bouncing it
+		// elastically every tick fed energy in without bound. (The factor of two leaves
+		// room for a spring's acceleration being a tick stale.) At hop's usual 16 ms it
+		// changes nothing: twice a tick of gravity is 0.31 m/s.
+		T e {};
+		if (-vn > micro_collision_threshold) {
+			const T an = (ax_[i] - ax_[j]) * n.x + (ay_[i] - ay_[j]) * n.y + (az_[i] - az_[j]) * n.z;
+			const T pressed = an < T {} ? -(an + an) * dt : T {};
+			if (-vn > pressed)
+				e = tr::min_val(restitution_[i], restitution_[j]);
+		}
+		// The impulse reflects the velocity the sweep moves with, which leapfrog keeps
+		// at its mid-tick value: half a tick of gravity is in it however early or late
+		// in the tick the bounce really happened. A bounce at time τ·dt should have
+		// reflected τ·dt of it, so the result is off by (½ − τ)·dt·(1 + e)·(g·n) along n,
+		// a random-signed energy error (±13% of a bounce's height at 100 ms). Add it
+		// back. Gravity only: it is constant, so the correction is exact, where a
+		// spring's acceleration is stale by the time of impact and correcting for it
+		// fed energy into a linked scene. And only for a bounce: a resting contact is
+		// not one impact at τ.
+		T correction {};
+		const bool fi = falls(i), fj = falls(j);
+		if (e > T {} && fi != fj) {
+			T gn = gravity.x * n.x + gravity.y * n.y + gravity.z * n.z;
+			if (fj)
+				gn = -gn;
+			correction = (dt * tr::half() - at) * (tr::one() + e) * gn;
+		}
+		// The change in relative velocity along n, shared by inverse mass. Against
+		// something immovable all of it is i's: no divide.
+		const T dv = -(tr::one() + e) * vn + correction;
+		T ji = dv, jj {};
+		if (wj != T {}) {
+			const T jn = dv / w;
+			ji = jn * wi;
+			jj = jn * wj;
+		} else if (wi == T {})
+			return false;
+		vx_[i] += n.x * ji;
+		vy_[i] += n.y * ji;
+		vz_[i] += n.z * ji;
+		vx_[j] -= n.x * jj;
+		vy_[j] -= n.y * jj;
+		vz_[j] -= n.z * jj;
+		if (hit_cb_)
+			hit_cb_(hit_user_, i, j, -vn, n);
+		return true;
+	}
+
+	// Bodies, as a structure of arrays.
+	T px_[MaxBodies], py_[MaxBodies], pz_[MaxBodies];
+	T vx_[MaxBodies], vy_[MaxBodies], vz_[MaxBodies];
+	T ax_[MaxBodies], ay_[MaxBodies], az_[MaxBodies];
+	T hx_[MaxBodies], hy_[MaxBodies], hz_[MaxBodies], r_[MaxBodies];
+	T ex_[MaxBodies], ey_[MaxBodies], ez_[MaxBodies]; // half extent of the bounds: h + r
+	T lox_[MaxBodies], hix_[MaxBodies], loy_[MaxBodies], hiy_[MaxBodies], loz_[MaxBodies], hiz_[MaxBodies]; // the bounds
+	T inv_mass_[MaxBodies], restitution_[MaxBodies];
+	uint8_t flags_[MaxBodies];
+	body_set touched_[MaxBodies]; // the triggers each touched during the last update
+	uint8_t count_ = 0;
+	uint8_t trigger_count_ = 0;
+
+	// Links, likewise.
+	link_type ltype_[MaxLinks];
+	uint8_t la_[MaxLinks], lb_[MaxLinks];
+	T lax_[MaxLinks], lay_[MaxLinks], laz_[MaxLinks];
+	T lrest_[MaxLinks], lk_[MaxLinks], ldamp_[MaxLinks];
+	T lshare_a_[MaxLinks], lshare_b_[MaxLinks]; // each end's share of a rope correction
+	uint8_t link_count_ = 0;
+
+	bool flip_ = false;
+	bool accel_valid_ = false;
+	bool in_update_ = false; // platform steps are bound to this world's arrays
+	hit_callback<T> hit_cb_ = nullptr;
+	void * hit_user_ = nullptr;
+};
+
+} // namespace lite
+} // namespace hop

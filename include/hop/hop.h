@@ -3,6 +3,8 @@
 // Hop — Standalone swept-collision physics library
 // Extracted from the Toadlet Engine's hop module
 
+#include <hop/fixed8.h>
+#include <hop/fixed12.h>
 #include <hop/fixed16.h>
 #include <hop/fixed32.h>
 #include <hop/fwd.h>
