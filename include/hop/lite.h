@@ -21,12 +21,14 @@
 //     hard length limits. hop's rope is a stiff one-sided spring; at the large steps
 //     an 8-bit machine needs (100 ms), a stiff spring snapping taut while its body
 //     bounces off a wall pumps energy in without bound, and a hard limit can't.
-//   - Trigger bodies, which never collide but can be asked what they overlap.
+//   - Trigger bodies, which never collide but can be asked what they overlap, and
+//     what touched them anywhere a body stopped during the last update.
 //
 // It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
 // as a structure of arrays indexed by uint8_t, no heap, no virtual calls. On a
 // 64-bit host it is simply a small simulator; templated on the scalar type, it runs
-// in double, float, fixed16 or fixed12, and fixed12 gives the same bits everywhere.
+// in double, float, fixed16, fixed12 or fixed8, and the last two give the same bits
+// everywhere.
 
 #include <cstdint>
 #include <type_traits>

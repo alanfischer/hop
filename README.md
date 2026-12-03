@@ -4,6 +4,8 @@ A standalone, header-only C++17 physics library for swept-collision simulation. 
 
 Supports `float`, `double`, `fixed12`, `fixed16`, and `fixed32` scalar types via template parameterization, allowing deterministic fixed-point physics alongside standard floating-point in the same binary.
 
+For 8-bit machines there is also `hop::lite`, a small translation-only simulator built on the same swept-collision idea, and `fixed8`, a Q8.8 scalar for it. Their proof is a C64: [`examples/c64`](examples/c64/README.md) runs the bounce demo's room in `fixed8` on a 6502, bit-identical to the same scene on a PC, and [`docs/c64_log.md`](docs/c64_log.md) is the log of getting it there.
+
 ![demo_bounce — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce.gif)
 ![demo_bounce_fixed — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce_fixed16.gif)
 
@@ -42,7 +44,8 @@ See `docs/rotation_plan.md` for the full roadmap and the per-phase design notes.
 - **BVH spatial acceleration** — bounding volume hierarchy for broad-phase collision queries via `bvh_manager`
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
-- **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits, wrapping identically on every platform) for 8-bit targets
+- **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits) and `fixed8` (Q8.8 in 16 bits, for small scenes) for 8-bit targets, each wrapping identically on every platform, with hooks to swap in a platform's own multiply, divide and square root
+- **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one collider shape (a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
 - **JavaScript bindings** — WebAssembly build via Emscripten/embind for browser-based physics
 - **Zero external dependencies** — only the C++ standard library
 
@@ -317,7 +320,9 @@ Requires a C++17 compiler. Header-only — link against the `hop` CMake interfac
 ./headless_stress 600 --double
 ```
 
-The flags are `--float`, `--double`, `--fixed12`, `--fixed16`, `--fixed32` and `--fixed` (an alias for `--fixed16`). Most examples default to float; `demo_gib_floor` and `demo_pi_blocks` default to double. The parsing lives in `examples/example_common.h`. Not every scene holds up in fixed16, and that is deliberate: the flag exists to find where its range and resolution give out.
+The flags are `--float`, `--double`, `--fixed12`, `--fixed16`, `--fixed32` and `--fixed` (an alias for `--fixed16`). Most examples default to float; `demo_gib_floor` and `demo_pi_blocks` default to double. The parsing lives in `examples/example_common.h`. Not every scene holds up in fixed16, and that is deliberate: the flag exists to find where its range and resolution give out. (`fixed8` has no flag: its ±128 range is for `hop::lite`'s small scenes, not the full simulator's defaults.)
+
+`examples/c64` is built separately, with the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk): see [its README](examples/c64/README.md).
 
 ### Checking performance
 
@@ -336,9 +341,12 @@ Run it before merging anything that touches a hot path. The full_tick and stress
 ```
 include/hop/
   hop.h                  # umbrella header
+  fixed8.h               # 8.8 fixed-point type, for hop::lite on 8-bit targets
+  fixed12.h              # 12.12 fixed-point type (24 bits), for 8-bit targets
   fixed16.h              # 16.16 fixed-point type
   fixed32.h              # 32.32 fixed-point type
-  scalar_traits.h        # scalar_traits<float>, scalar_traits<double>, scalar_traits<fixed16>, scalar_traits<fixed32>
+  scalar_traits.h        # scalar_traits for float, double and each fixed-point type
+  lite.h                 # hop::lite, the translation-only simulator for 8-bit targets (not in hop.h)
   simulator.h            # physics simulation loop
   solid.h                # dynamic/static physics body
   shape.h                # collision geometry (box, sphere, capsule, convex)
