@@ -416,9 +416,9 @@ if __name__ == '__main__':
 		bad = [k for k, f in enumerate(frames[1:]) if f[3] + f[5] != host[FRAME * k:FRAME * (k + 1)]]
 		bad += ["colours"] if any(set(f[4]) != {0xE6} for f in frames) else []
 		if len(frames) > 3:
-			# the pace once running: whole ticks, from the second frame shown to the last
-			n = (len(frames) - 2) // 2 * 2
-			print("%d cycles a 200 ms tick, from the frames shown" % ((frames[1 + n][0] - frames[1][0]) * 2 // n))
+			# the pace once running, from the second frame shown to the last
+			per = (frames[-1][0] - frames[1][0]) / (len(frames) - 2)
+			print("%d cycles a frame, %.1f frames a second, from the frames shown" % (per, 985248 / per))
 		print("frames match the host preview's" if not bad else "frames DIFFER from the host preview's: %s" % bad)
 		sys.exit(1 if bad else 0)
 	else:

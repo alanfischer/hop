@@ -39,8 +39,9 @@ int main(int argc, char ** argv) {
 	for (int t = 0; t < ticks; ++t) {
 		s.world.update(hop::fixed12::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
+		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {
-			const c64r::scene_view v = c64r::between(before, now, k);
+			const c64r::scene_view v = frames.next();
 			c64r::line_list & l = shown[back];
 			c64r::draw_lines_ref(buf[back], l.v, l.n); // erase what this buffer showed
 			if (memcmp(buf[back], room, sizeof room)) {

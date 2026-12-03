@@ -88,7 +88,7 @@ template <typename Scene> scene_view project_scene(const Scene & s) {
 // How the demo runs: a physics tick of tick_milli, shown as frames_per_tick frames,
 // the last the tick itself and the others evenly between it and the one before.
 #ifndef FRAMES_PER_TICK
-#define FRAMES_PER_TICK 2
+#define FRAMES_PER_TICK 4
 #endif
 #ifndef TICK_MILLI
 #define TICK_MILLI 200
@@ -97,23 +97,41 @@ constexpr uint8_t frames_per_tick = FRAMES_PER_TICK;
 constexpr int tick_milli = TICK_MILLI;
 static_assert(frames_per_tick >= 1 && frames_per_tick <= 16, "1 to 16 frames a tick");
 
-// Frame k of a tick (1 to frames_per_tick) between the last tick's views a and this
-// one's b: each byte moved k/frames_per_tick of the way, by a weight out of 256 and a
-// multiply (no divide on the 6502), rounded; the last frame is b exactly.
-inline scene_view between(const scene_view & a, const scene_view & b, uint8_t k) {
-	if (k >= frames_per_tick) return b;
-	scene_view m;
-	static_assert(sizeof(view) == 3, "views are interpolated byte by byte");
-	const uint16_t w = uint16_t((256u * k + frames_per_tick / 2) / frames_per_tick);
-	const uint8_t * p = reinterpret_cast<const uint8_t *>(a.body), * q = reinterpret_cast<const uint8_t *>(b.body);
-	uint8_t * r = reinterpret_cast<uint8_t *>(m.body);
-	for (uint8_t i = 0; i < sizeof m.body; ++i) {
-		const int16_t d = int16_t(q[i] - p[i]); // -255 .. 255, times w (< 256): fits int16 only as unsigned math
-		const uint16_t step = uint16_t((uint16_t(d < 0 ? -d : d) * w + 128) >> 8);
-		r[i] = uint8_t(d < 0 ? p[i] - step : p[i] + step);
+// The frames between the last tick's views a and this one's b: each byte moved k/n of
+// the way at frame k of n, in 8.8 fixed point. The steps are worked out once a tick,
+// a multiply by a constant each; a frame only adds them (a general multiply is a slow
+// library call on the 6502). The last frame is b exactly.
+class between {
+public:
+	between(const scene_view & a, const scene_view & b) : b_(b) {
+		const uint8_t * p = bytes(a), * q = bytes(b);
+		for (uint8_t i = 0; i < n; ++i) {
+			step_[i] = int16_t((q[i] - p[i]) * weight); // |255 * 128| at most: frames_per_tick >= 2 here
+			at_[i] = uint16_t(p[i] * 256 + 128);       // the value in 8.8, plus a half for rounding
+		}
 	}
-	return m;
-}
+	// The next frame's views.
+	scene_view next() {
+		if (++k_ >= frames_per_tick) return b_;
+		scene_view m;
+		uint8_t * r = reinterpret_cast<uint8_t *>(m.body);
+		for (uint8_t i = 0; i < n; ++i) {
+			at_[i] = uint16_t(at_[i] + step_[i]); // stays between the ends: no overflow
+			r[i] = uint8_t(at_[i] >> 8);
+		}
+		return m;
+	}
+
+private:
+	static constexpr uint8_t n = sizeof(scene_view::body);
+	static_assert(sizeof(view) == 3, "views are interpolated byte by byte");
+	static constexpr int16_t weight = int16_t((256 + frames_per_tick / 2) / frames_per_tick); // 1/n, out of 256
+	static const uint8_t * bytes(const scene_view & v) { return reinterpret_cast<const uint8_t *>(v.body); }
+	const scene_view & b_;
+	int16_t step_[n];
+	uint16_t at_[n];
+	uint8_t k_ = 0;
+};
 
 // The bodies drawn as lines: the box alone; the rest are sprites (below).
 constexpr uint8_t n_line_bodies = 1;

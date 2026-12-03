@@ -148,6 +148,7 @@ int main() {
 		c_physics += CLOCK() - t;
 		t = CLOCK();
 		const c64r::scene_view now = c64r::project_scene(s);
+		c64r::between frames(before, now); // the steps between ticks: counted with the projection
 		c_project += CLOCK() - t;
 		for (uint8_t k = 1; k <= F; ++k) {
 			c64r::line_list & l = shown;
@@ -155,7 +156,7 @@ int main() {
 			draw(l.v, l.n);
 			c_erase += CLOCK() - t;
 			t = CLOCK();
-			const c64r::scene_view v = c64r::between(before, now, k);
+			const c64r::scene_view v = frames.next();
 			c64r::build_lines(l, v);
 			c_build += CLOCK() - t;
 			t = CLOCK();

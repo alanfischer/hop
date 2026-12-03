@@ -114,8 +114,9 @@ int main() {
 	for (;;) {
 		s.world.update(hop::fixed12::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
+		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {
-			const c64r::scene_view v = c64r::between(before, now, k);
+			const c64r::scene_view v = frames.next();
 			c64r::build_lines(*next, v);
 			c64r::sprite_view sv[c64r::n_sprites];
 			c64r::place_sprites(v, sv);

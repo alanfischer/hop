@@ -8,22 +8,38 @@ makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been ru
 
 ## The demo
 
-Each 200 ms physics tick is shown as two frames, the second halfway to the next tick,
-alternating between two bitmaps so nothing is seen half drawn. Measured with
-`./build.sh render` on the simulator:
+Each 200 ms physics tick is shown as four frames, the last the tick itself and the
+others evenly between it and the one before, alternating between two bitmaps so
+nothing is seen half drawn. Every moving body but the box is a sprite, so a frame
+draws only 16 lines. Measured with `./build.sh render` on the simulator:
 
 | per 200 ms tick | cycles |
 |---|---|
-| physics | 296,000 |
-| projecting the 7 moving bodies | 47,000 |
-| per frame: the line list (56 lines) | 16,000 |
-| per frame: erasing the last frame in this buffer | 38,000 |
-| per frame: drawing (~720 pixels) | 38,000 |
-| per frame: the three spheres' sprites | 5,000 |
-| **total, two frames** | **537,000**: 3.7 frames a second, the scene moving at 37% of real time |
+| physics | 295,000 |
+| projecting the 7 moving bodies, and the steps between ticks | 49,000 |
+| per frame: the line list (16 lines) | 5,000 |
+| per frame: erasing the last frame in this buffer | 18,000 |
+| per frame: drawing (~385 pixels) | 18,000 |
+| per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 8,000 |
+| **total, four frames** | **539,000**: 7.3 frames a second, the scene moving at 37% of real time |
 
-With the spheres drawn as lines too (92 lines a frame, before they became sprites):
-598,000, 3.3 frames a second.
+The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
+`TICK_MILLI` in `render.h`): a frame costs ~45,000-50,000 cycles, a tick ~345,000
+before its frames.
+
+| frames a tick | 200 ms ticks | 250 ms ticks |
+|---|---|---|
+| 2 | 4.5 frames a second, 45% of real time | 3.9, 49% |
+| 3 | 5.9, 40% | 5.3, 44% |
+| 4 | 7.3, 37% | 6.6, 41% |
+| 6 | 9.2, 31% | 8.4, 35% |
+
+Before (two frames a tick): with the three spheres alone as sprites, 56 lines a
+frame, 3.7 frames a second at 37%; with every body drawn as lines, 92 lines, 3.3 at
+33%. Two things were tried and dropped: caching the box's scaled outline between
+frames (its size changes too often for the cache to pay), and interpolating each
+frame with a multiply per byte (a library call on the 6502: 11,000 cycles a frame;
+now the steps are worked out once a tick, and a frame adds them).
 
 The simulator has no screen to wait for. On the C64, the raster interrupt switches
 buffers in the bottom border (`c64_start.s`), and the program builds the next frame's
@@ -56,25 +72,33 @@ How it's drawn (`render.h`):
 - The octahedron is drawn turned 70° about z: square-on, one corner falls on another
   edge from this camera and the XORed lines cancel. (It collides as a sphere, so its
   drawn orientation is free.)
-- The three spheres (the octahedron's partner and the bola) are the VIC's sprites 0-2,
-  each a circle: they cost no drawing or erasing, and the lines to them (a spring, a
-  rope) still are lines. A sprite is 24×21 pixels, so a circle of radius up to 10 is
-  drawn at full resolution; past that it is drawn at half the radius in a sprite
-  doubled both ways, which only the partner can need, in the room's nearest corner (it
-  hasn't happened in 3,000 frames). The 11 circles are drawn once at startup; a sprite
-  is given a new one, a 63-byte copy, only when its size changes. The VIC reads
-  sprites from the bank it shows, so each buffer has its own three, in the room after
-  its bitmap, and the raster interrupt moves the sprites as it switches buffers.
+- Every moving body but the box is drawn with the VIC's eight sprites: they cost no
+  drawing or erasing, and the lines to them (springs, ropes) still are lines. The box
+  would need a ninth.
+  - The three spheres (sprites 0-2) are circles. A sprite is 24×21 pixels, so a
+    circle of radius up to 10 is drawn at full resolution; past that it is drawn at
+    half the radius in a sprite doubled both ways, which only the partner can need,
+    in the room's nearest corner (it hasn't happened in 3,000 frames). The 11 circles
+    are drawn once at startup.
+  - The octahedron (3) is its silhouette; the pendulum (4-5) and the leash (6-7) are
+    too long for one sprite and take two each. Their outlines are drawn by
+    `gen_render_tables.py` into doubled sprites (a pixel 2×2) at 8 sizes, one for
+    each 16 steps of the outline scale, so they change size in steps of ~6%.
+  - A sprite is given new pixels, a 63-byte copy, only when its body's size changes.
+    The VIC reads sprites from the bank it shows, so each buffer has its own eight:
+    three in the room after its bitmap, five at `$8400` (bank 2) or in bss (bank 3).
+    The raster interrupt moves the sprites as it switches buffers.
 
 Memory, with the two bitmaps (`c64.ld`):
 
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8400–$9457` | the program (35 KB, `main` first; the rest spills past screen B) |
+| `$0801–$7FFF`, `$8540–$9E69` | the program (38 KB, `main` first; the rest spills past screen B) |
+| `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
-| `$E400–$FFF9` | the multiply's tables (filled at startup), bss, the soft stack |
+| `$E400–$FFF9` | the multiply's tables (filled at startup), bss (with bitmap A's sprites 3-7), the soft stack |
 
 The scene isn't built on the C64: building it is ~6 KB of code that runs once.
 `gen_scene_image.cpp` builds it on the simulator, with the same compiler and flags,
@@ -187,7 +211,7 @@ frame with the same loop run on the host.
 
 builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
 then runs it on `emu6502.py` until it has flipped buffers nine times and checks that
-each frame shown is the host preview's, bit for bit, sprites included; it prints the cycles a tick took
+each frame shown is the host preview's, bit for bit, sprites included; it prints the cycles a frame took
 between the frames shown, waiting for the screen included. To watch it without a C64:
 
 ```bash
@@ -226,7 +250,8 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 - `bounce_c64.cpp`, `c64.ld`, `c64_start.s` — the C64 program, its memory map, and the
   routine that takes the machine over from the KERNAL, with the raster interrupt that
   switches buffers and moves the sprites.
-- `gen_scene_image.cpp` — builds the scene on the simulator, as bytes for the program.
+- `gen_scene_image.cpp`, `scene_image_load.h` — builds the scene on the simulator, as
+  bytes for the programs, and loads them.
 - `render.h` — the renderer's portable part: projection, outlines, line lists, the
   sprites' circles and places, and the reference line drawer. `render_tables.h` is written by `gen_render_tables.py`.
 - `draw_6502.s` — the line drawer (Bresenham, XOR, an unrolled loop for each of the four
