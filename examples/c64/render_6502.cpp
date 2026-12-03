@@ -171,7 +171,7 @@ int main() {
 					memcpy(sprite_data[back][i], c64r::sprite_pixels(i, sv[i].shape, circles), c64r::sprite_bytes);
 					sprite_shape[back][i] = sv[i].shape;
 				}
-			const c64r::sprite_regs regs = c64r::sprite_registers(sv);
+			const c64r::sprite_regs regs = c64r::sprite_registers(sv, v.on_pad);
 			c_sprites += CLOCK() - t;
 			uint32_t sh = 2166136261u;
 			for (uint8_t i = 0; i < sizeof regs; ++i) sh = (sh ^ reinterpret_cast<const uint8_t *>(&regs)[i]) * 16777619u;

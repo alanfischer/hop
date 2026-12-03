@@ -131,7 +131,7 @@ int main() {
 					memcpy(sprite_at[back][i], c64r::sprite_pixels(i, sv[i].shape, circles), c64r::sprite_bytes);
 					sprite_shape[back][i] = sv[i].shape;
 				}
-			show(back, c64r::sprite_registers(sv));
+			show(back, c64r::sprite_registers(sv, v.on_pad));
 			back ^= 1;
 		}
 		before = now;

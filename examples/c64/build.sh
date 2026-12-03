@@ -62,8 +62,9 @@ if [ "$1" = c64 ]; then
 	echo "$OUT/bounce.prg: $(wc -c < "$OUT/bounce.prg") bytes"
 	# Run it on a small emulated C64 and compare what it shows with the host preview.
 	$CXX -std=c++17 -O2 -I../../include render_preview.cpp -o "$OUT/render_preview"
-	"$OUT/render_preview" "$OUT/preview.bin" 10 > /dev/null
-	python3 emu6502.py c64 "$OUT/bounce.prg" "$OUT/preview.bin"
+	# 40 ticks, 150 frames: past the first ones with a sprite on the trigger pad (frame 121).
+	"$OUT/render_preview" "$OUT/preview.bin" 40 > /dev/null
+	python3 emu6502.py c64 "$OUT/bounce.prg" "$OUT/preview.bin" 150
 	exit
 fi
 

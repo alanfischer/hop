@@ -13,6 +13,8 @@
 // room underneath intact. Each line leaves out its first pixel, so outlines whose
 // corners end an odd number of edges don't cancel themselves there.
 
+#include <type_traits>
+
 #include "bounce_scene.h"
 #include "render_tables.h"
 
@@ -79,15 +81,82 @@ enum : uint8_t { box, pendulum, leash, octa, partner, bola_a, bola_b, n_bodies }
 inline const outline * const body_outline[n_bodies] = { &box_outline, &pendulum_outline, &leash_outline, &octa_outline,
 	&partner_outline, &bola_outline, &bola_outline };
 
-// Where each moving body is on screen, worked out once a physics tick.
+// Whether a moving body touches the trigger pad: world::overlaps's test (does the
+// body's rounded box reach the pad's?), with the same result, on the raw numbers and
+// against each body's reach worked out at compile time. Each axis's gap first, which
+// rules out a body away from the pad with no multiply, then the sum of the gaps'
+// squares, each rounded as T's multiply rounds it, against the radii's. On the 6502,
+// overlaps itself in fixed8 is 1 KB of code (every add saturates) and calling it more,
+// past the room the C64 program has left; this is ~400 bytes.
+template <typename T> struct pad_reach {
+	using raw = decltype(T {}.raw);
+	raw at[3];                           // the pad's center
+	raw reach[n_bodies][3], r[n_bodies]; // the pad's and each body's half extents, and radii, added
+	static constexpr raw mm(int v) { return hop::scalar_traits<T>::from_milli(v).raw; }
+	constexpr pad_reach() : at { mm(bounce::pad_x), mm(bounce::pad_y), mm(bounce::pad_z) }, reach {}, r {} {
+		using bounce::size_mm;
+		const size_mm size[n_bodies] = { bounce::box_size, bounce::pendulum_size, bounce::leash_size, bounce::octa_size,
+			bounce::partner_size, bounce::bola_size, bounce::bola_size };
+		const size_mm & pad = bounce::pad_size;
+		for (uint8_t i = 0; i < n_bodies; ++i) { // added as lite adds them: in T
+			reach[i][0] = raw(mm(pad.hx) + mm(size[i].hx));
+			reach[i][1] = raw(mm(pad.hy) + mm(size[i].hy));
+			reach[i][2] = raw(mm(pad.hz) + mm(size[i].hz));
+			r[i] = raw(mm(pad.r) + mm(size[i].r));
+		}
+	}
+	// touches_pad squares gaps no bigger than these radii, plus a half for rounding, in
+	// an unsigned of raw's size: 255 raw at most in 16 bits.
+	constexpr bool squares_fit() const {
+		for (uint8_t i = 0; i < n_bodies; ++i)
+			if (r[i] > (sizeof(raw) == 2 ? 255 : 46340)) return false;
+		return true;
+	}
+};
+template <typename T> inline constexpr pad_reach<T> pad_reach_of {};
+
+template <typename T> bool touches_pad(const hop::vec3<T> & p, uint8_t body) {
+	static_assert(pad_reach_of<T>.squares_fit(), "the squared gaps fit their type");
+	using raw = typename pad_reach<T>::raw;
+	// The squares, of gaps no bigger than the radii: in fixed8, 16 bits hold them
+	// (squares_fit), and a 16-bit multiply is far less code on the 6502 than a 32-bit one.
+	using square = std::conditional_t<sizeof(raw) == 2, uint16_t, uint32_t>;
+	constexpr square one = square(hop::scalar_traits<T>::one().raw);
+	auto squared = [](square v) { return square((v * v + one / 2) / one); }; // T's multiply: to nearest, ties up
+	const pad_reach<T> & c = pad_reach_of<T>;
+	const raw r = c.r[body];
+	square gaps = 0;
+#ifdef __clang__
+#pragma clang loop unroll(disable)
+#endif
+	for (uint8_t k = 0; k < 3; ++k) {
+		raw d = raw(p[k].raw - c.at[k]);
+		if (d < 0) d = raw(-d);
+		const raw gap = raw(d - c.reach[body][k]);
+		if (gap > r) return false; // too far on this axis alone
+		if (gap > 0) gaps = square(gaps + squared(square(gap)));
+	}
+	return gaps <= squared(square(r));
+}
+
+// Where each moving body is on screen, worked out once a physics tick, and which touch
+// the trigger pad, a bit per body (on_pad), as the full demo asks each tick: their
+// sprites turn yellow, as the full demo tints its bodies. The box is a line body,
+// drawn in the bitmap's one colour, so it isn't asked.
 struct scene_view {
 	view body[n_bodies];
+	uint8_t on_pad;
 };
 
 template <typename Scene> scene_view project_scene(const Scene & s) {
 	const uint8_t index[n_bodies] = { s.box, s.pendulum, s.leash, s.octa, s.partner, s.bola_a, s.bola_b };
 	scene_view v;
-	for (uint8_t i = 0; i < n_bodies; ++i) v.body[i] = project(s.world.get_position(index[i]));
+	v.on_pad = 0;
+	for (uint8_t i = 0; i < n_bodies; ++i) {
+		const auto p = s.world.get_position(index[i]);
+		v.body[i] = project(p);
+		if (i != box && touches_pad(p, i)) v.on_pad |= uint8_t(1 << i);
+	}
 	return v;
 }
 
@@ -104,12 +173,12 @@ constexpr int tick_milli = TICK_MILLI;
 static_assert(frames_per_tick >= 1 && frames_per_tick <= 16, "1 to 16 frames a tick");
 
 // The frames between the last tick's views a and this one's b: each byte moved k/n of
-// the way at frame k of n, in 8.8 fixed point. The steps are worked out once a tick,
-// a multiply by a constant each; a frame only adds them (a general multiply is a slow
-// library call on the 6502). The last frame is b exactly.
+// the way at frame k of n, in 8.8 fixed point, and on_pad the nearer tick's. The steps
+// are worked out once a tick, a multiply by a constant each; a frame only adds them (a
+// general multiply is a slow library call on the 6502). The last frame is b exactly.
 class between {
 public:
-	between(const scene_view & a, const scene_view & b) : b_(b) {
+	between(const scene_view & a, const scene_view & b) : b_(b), on_pad_(a.on_pad) {
 		const uint8_t * p = bytes(a), * q = bytes(b);
 		for (uint8_t i = 0; i < n; ++i) {
 			step_[i] = int16_t((q[i] - p[i]) * weight); // |255 * 128| at most: frames_per_tick >= 2 here
@@ -120,6 +189,7 @@ public:
 	scene_view next() {
 		if (++k_ >= frames_per_tick) return b_;
 		scene_view m;
+		m.on_pad = 2 * k_ >= frames_per_tick ? b_.on_pad : on_pad_; // the nearer tick's
 		uint8_t * r = reinterpret_cast<uint8_t *>(m.body);
 		for (uint8_t i = 0; i < n; ++i) {
 			at_[i] = uint16_t(at_[i] + step_[i]); // stays between the ends: no overflow
@@ -136,6 +206,7 @@ private:
 	const scene_view & b_;
 	int16_t step_[n];
 	uint16_t at_[n];
+	uint8_t on_pad_;
 	uint8_t k_ = 0;
 };
 
@@ -247,19 +318,24 @@ inline const uint8_t * sprite_pixels(uint8_t i, uint8_t shape, const sprite_circ
 }
 
 // A frame's sprites, as the VIC's registers take them: x low bytes and y at $D000-
-// $D00F, x's ninth bits ($D010), and the doubled ones ($D017 and $D01D alike).
+// $D00F, x's ninth bits ($D010), the doubled ones ($D017 and $D01D alike), and their
+// colours ($D027-$D02E).
 struct sprite_regs {
-	uint8_t xy[2 * n_sprites], x_high, doubled;
+	uint8_t xy[2 * n_sprites], x_high, doubled, colour[n_sprites];
 };
-static_assert(sizeof(sprite_regs) == 18, "written to frame files as 18 bytes");
+static_assert(sizeof(sprite_regs) == 26, "written to frame files as 26 bytes");
 
-inline sprite_regs sprite_registers(const sprite_view (&s)[n_sprites]) {
+constexpr uint8_t sprite_colour = 14, sprite_colour_on_pad = 7; // light blue, yellow
+
+// The registers for a frame's sprites; on_pad: its scene_view's.
+inline sprite_regs sprite_registers(const sprite_view (&s)[n_sprites], uint8_t on_pad) {
 	sprite_regs r {};
 	for (uint8_t i = 0; i < n_sprites; ++i) {
 		r.xy[2 * i] = uint8_t(s[i].x);
 		r.xy[2 * i + 1] = s[i].y;
 		if (s[i].x & 0x100) r.x_high |= uint8_t(1 << i);
 		if (s[i].shape & sprite_doubled) r.doubled |= uint8_t(1 << i);
+		r.colour[i] = on_pad & (1 << sprite_defs[i].body) ? sprite_colour_on_pad : sprite_colour;
 	}
 	return r;
 }

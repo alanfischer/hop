@@ -11,18 +11,19 @@ makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been ru
 The physics runs in `fixed8`, ticks of 150 ms. Each tick is shown as four frames,
 the last the tick itself and the others evenly between it and the one before,
 alternating between two bitmaps so nothing is seen half drawn. Every moving body but
-the box is a sprite, so a frame draws only 16 lines. Measured with `./build.sh
-render` on the simulator:
+the box is a sprite, so a frame draws only 16 lines, and a sprite turns yellow while
+its body touches the trigger pad, as the full demo tints its bodies. Measured with
+`./build.sh render` on the simulator:
 
 | per 150 ms tick | cycles |
 |---|---|
 | physics | 135,000 |
-| projecting the 7 moving bodies, and the steps between ticks | 52,000 |
+| projecting the 7 moving bodies, the trigger pad test, and the steps between ticks | 53,000 |
 | per frame: the line list (16 lines) | 5,000 |
 | per frame: erasing the last frame in this buffer | 18,000 |
 | per frame: drawing (~385 pixels) | 18,000 |
 | per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 3,000 |
-| **total, four frames** | **365,000**: 10.8 frames a second, the scene moving at 40% of real time |
+| **total, four frames** | **364,000**: 10.8 frames a second, the scene moving at 41% of real time |
 
 The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
 `TICK_MILLI` in `render.h`; `fixed8` is stable for minutes at 150 ms and less, not
@@ -47,9 +48,9 @@ now the steps are worked out once a tick, and a frame adds them).
 The simulator has no screen to wait for. On the C64, the raster interrupt switches
 buffers in the bottom border (`c64_start.s`), and the program builds the next frame's
 lines before it waits for the last frame to be shown, by which time it has been:
-`emu6502.py` counts 12 cycles a tick spent waiting, and 1,300 in the interrupt. (The
-first version waited for the bottom border itself before each switch: 27,000 cycles
-a tick.) What the simulator doesn't count either: the VIC takes about 5% of the
+`emu6502.py` counts 12 cycles a tick spent waiting, and 1,300 in the interrupt, before
+the sprites' colours, which add 64 a buffer switch. (The first version waited for the
+bottom border itself before each switch: 27,000 cycles a tick.) What the simulator doesn't count either: the VIC takes about 5% of the
 cycles in bitmap mode, for its bad lines.
 
 The line drawer was rewritten once, from 64,500 cycles a frame to 50,500, found with
@@ -90,14 +91,25 @@ How it's drawn (`render.h`):
   - A sprite is given new pixels, a 63-byte copy, only when its body's size changes.
     The VIC reads sprites from the bank it shows, so each buffer has its own eight:
     three in the room after its bitmap, five at `$8400` (bank 2) or in bss (bank 3).
-    The raster interrupt moves the sprites as it switches buffers.
+    The raster interrupt moves the sprites, and sets their colours, as it switches
+    buffers.
+- The trigger pad: once a tick, each body drawn as a sprite is tested against it, and
+  its sprites are yellow while it touches it, light blue otherwise; the frames between
+  two ticks take the nearer tick's. The test is lite's `world::overlaps`, with the
+  same answers (`render_preview` checks every tick), but not its code: in `fixed8`
+  that is 1 KB of 6502 code (every add saturates), more than the program had left.
+  The renderer's works on the raw numbers, against each body's reach worked out at
+  compile time from the sizes `bounce_scene.h` names, rules out a body away from the
+  pad axis by axis with no multiply, and rounds its squares as `fixed8`'s multiply
+  does: ~400 bytes, ~700 cycles a tick. The box isn't tinted: it is drawn in the
+  bitmap, whose colours are per 8×8 cell and shared with the room's lines.
 
 Memory, with the two bitmaps (`c64.ld`):
 
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9BB4` | the program (37 KB, `main` first; the rest spills past screen B) |
+| `$0801–$7FFF`, `$8540–$9E89` | the program (38 KB, `main` first; the rest spills past screen B, 374 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -225,8 +237,9 @@ frame with the same loop run on the host.
 ```
 
 builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
-then runs it on `emu6502.py` until it has flipped buffers nine times and checks that
-each frame shown is the host preview's, bit for bit, sprites included; it prints the cycles a frame took
+then runs it on `emu6502.py` until it has flipped buffers 150 times (past the first
+frames with a sprite on the trigger pad) and checks that each frame shown is the host
+preview's, bit for bit, sprites and their colours included; it prints the cycles a frame took
 between the frames shown, waiting for the screen included. To watch it without a C64:
 
 ```bash
@@ -292,7 +305,8 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 - the octahedron collides as a sphere reaching its vertices: exact against the walls,
   slightly fat against other bodies (it will still be drawn as an octahedron);
 - ropes are hard length limits rather than stiff springs;
-- the trigger pad is an overlap test, as before.
+- the trigger pad is an overlap test, as before; the sprites it tints are yellow, and
+  the box, drawn in the bitmap, isn't tinted.
 
 ## Why C++ is slow on a 6502, and what helps
 
