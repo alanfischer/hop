@@ -332,7 +332,9 @@ template <typename T> static void setup_pile_scene(simulator<T> & sim, int per_s
 		auto b = std::make_shared<solid<T>>();
 		b->set_mass(tr::one());
 		b->set_inertia({ tr::from_milli(27), tr::from_milli(27), tr::from_milli(27) });
-		b->set_coefficient_of_restitution(T {});
+		auto b_mat = b->get_material();
+		b_mat.restitution = T {};
+		b->set_material(b_mat);
 		b->set_position({ tr::from_milli(410 * (i - per_side / 2)),
 		                  tr::from_milli(410 * (j - per_side / 2)),
 		                  tr::from_milli(210 + 430 * L) });

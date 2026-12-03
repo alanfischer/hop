@@ -42,7 +42,12 @@ template <typename T> struct material {
 	restitution_combine combine = restitution_combine::average;
 	T static_friction = scalar_traits<T>::half();
 	T dynamic_friction = scalar_traits<T>::half();
-	// Resistance to spin at a contact; see solid::set_coefficient_of_rolling_friction.
+	// Resistance to SPIN at a contact, for the shapes a manifold cannot help. A sphere
+	// resting on a floor touches at exactly one point and always will; no clipping
+	// scheme changes that, and that single point hands out a corner-lever impulse every
+	// tick. This is the standard treatment and the only thing that stops a ball rolling
+	// forever on flat ground: a torque opposing the relative spin at the contact, bounded
+	// by mu_roll*N*r and able only to REMOVE spin, never reverse it. Zero by default.
 	T rolling_friction = T {};
 };
 
@@ -338,25 +343,9 @@ public:
 	// Coefficients
 	void set_coefficient_of_gravity(T c) { coefficient_of_gravity_ = c; }
 	T get_coefficient_of_gravity() const { return coefficient_of_gravity_; }
-	// Surface response, all at once (see hop::material) or one field at a time below.
+	// Surface response: restitution and friction (see hop::material).
 	void set_material(const material<T> & m) { material_ = m; }
 	const material<T> & get_material() const { return material_; }
-	void set_coefficient_of_restitution(T c) { material_.restitution = c; }
-	T get_coefficient_of_restitution() const { return material_.restitution; }
-	void set_restitution_combine(restitution_combine m) { material_.combine = m; }
-	restitution_combine get_restitution_combine() const { return material_.combine; }
-	void set_coefficient_of_static_friction(T c) { material_.static_friction = c; }
-	T get_coefficient_of_static_friction() const { return material_.static_friction; }
-	void set_coefficient_of_dynamic_friction(T c) { material_.dynamic_friction = c; }
-	T get_coefficient_of_dynamic_friction() const { return material_.dynamic_friction; }
-	// Resistance to SPIN at a contact, for the shapes a manifold cannot help. A sphere
-	// resting on a floor touches at exactly one point and always will; no clipping
-	// scheme changes that, and that single point hands out a corner-lever impulse every
-	// tick. This is the standard treatment and the only thing that stops a ball rolling
-	// forever on flat ground: a torque opposing the relative spin at the contact, bounded
-	// by mu_roll*N*r and able only to REMOVE spin, never reverse it. Zero by default.
-	void set_coefficient_of_rolling_friction(T c) { material_.rolling_friction = c; }
-	T get_coefficient_of_rolling_friction() const { return material_.rolling_friction; }
 	void set_coefficient_of_effective_drag(T c) { coefficient_of_effective_drag_ = c; }
 	T get_coefficient_of_effective_drag() const { return coefficient_of_effective_drag_; }
 	// How fast free spin bleeds away, as the fraction of ω removed per second: ω is

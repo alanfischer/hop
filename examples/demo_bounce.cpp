@@ -123,7 +123,9 @@ std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	auto wall = std::make_shared<hop::solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
-	wall->set_coefficient_of_restitution(tr::one());
+	auto wall_mat = wall->get_material();
+	wall_mat.restitution = tr::one();
+	wall->set_material(wall_mat);
 	auto sh = std::make_shared<hop::shape<T>>(box);
 	wall->add_shape(sh);
 	wall->set_position(pos);
@@ -324,10 +326,12 @@ template <typename T> void run() {
 
 	auto set_common = [&](const std::shared_ptr<hop::solid<T>> & s) {
 		s->set_mass(tr::one());
-		s->set_coefficient_of_restitution(cor);
-		s->set_restitution_combine(hop::restitution_combine::minimum);
-		s->set_coefficient_of_static_friction(fric_zero);
-		s->set_coefficient_of_dynamic_friction(fric_zero);
+		auto s_mat = s->get_material();
+		s_mat.restitution = cor;
+		s_mat.combine = hop::restitution_combine::minimum;
+		s_mat.static_friction = fric_zero;
+		s_mat.dynamic_friction = fric_zero;
+		s->set_material(s_mat);
 		s->set_collide_with_scope(normal_channels);
 	};
 

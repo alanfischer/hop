@@ -368,17 +368,21 @@ template <typename Ground> static void slide_keeps_speed(const char * name, Grou
 		world->add_shape(std::make_shared<hop::shape<double>>(make_ground()));
 		world->set_collision_scope(1);
 		world->set_collide_with_scope(0);
-		world->set_coefficient_of_static_friction(0);
-		world->set_coefficient_of_dynamic_friction(0);
+		auto world_mat = world->get_material();
+		world_mat.static_friction = 0;
+		world_mat.dynamic_friction = 0;
+		world->set_material(world_mat);
 		sim.add_solid(world);
 
 		auto box = K::box(0.4, 0.4, 0.4);
 		box->set_mass(1);
 		box->set_inertia(V(0.1, 0.1, 0.1));
 		box->set_orientation(K::yaw(yaw));
-		box->set_coefficient_of_static_friction(0);
-		box->set_coefficient_of_dynamic_friction(0);
-		box->set_coefficient_of_restitution(0);
+		auto box_mat = box->get_material();
+		box_mat.static_friction = 0;
+		box_mat.dynamic_friction = 0;
+		box_mat.restitution = 0;
+		box->set_material(box_mat);
 		box->set_position(V(-6, 0.4, 0.13));
 		sim.add_solid(box);
 		box->set_contact_mode(hop::contact_mode::speculative);

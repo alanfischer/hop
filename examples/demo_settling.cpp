@@ -54,8 +54,10 @@ template <typename T> static void run() {
                 if (count >= 150) break;
                 auto s = std::make_shared<hop::solid<T>>();
                 s->set_mass(num<T>(1));
-                s->set_coefficient_of_restitution(num<T>(0.5));
-                s->set_restitution_combine(hop::restitution_combine::minimum);
+                auto s_mat = s->get_material();
+                s_mat.restitution = num<T>(0.5);
+                s_mat.combine = hop::restitution_combine::minimum;
+                s->set_material(s_mat);
                 s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(num<T>(0.4))));
                 s->set_position(vec<T>(x * 1.0f - 2.0f, y * 1.0f - 2.0f, 2.0f + z * 1.2f));
                 sim.add_solid(s);

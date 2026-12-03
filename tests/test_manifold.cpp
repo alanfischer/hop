@@ -717,9 +717,13 @@ static void test_rolling_resistance_stops_a_sphere() {
 		const T I = (T)(0.4 * 1.0 * 0.1 * 0.1);
 		ball->set_inertia(v(I, I, I));
 		ball->set_position(v(0, 0.1, 0));
-		ball->set_coefficient_of_rolling_friction(mu_roll);
+		auto ball_mat = ball->get_material();
+		ball_mat.rolling_friction = mu_roll;
+		ball->set_material(ball_mat);
 		w.drop(ball);
-		w.floor->set_coefficient_of_rolling_friction(mu_roll);
+		auto w_floor_mat = w.floor->get_material();
+		w_floor_mat.rolling_friction = mu_roll;
+		w.floor->set_material(w_floor_mat);
 		ball->set_angular_velocity(v(0, 0, -8));
 		ball->set_velocity(v(0.8, 0, 0));
 		double last = -8.0;

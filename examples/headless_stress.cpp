@@ -37,9 +37,11 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	auto w = std::make_shared<hop::solid<T>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
-	w->set_coefficient_of_restitution(hop::scalar_traits<T>::from_milli(500));  // COR 0.5, match demo_stress
-	w->set_coefficient_of_static_friction(ff<T>(WALL_FRICTION));
-	w->set_coefficient_of_dynamic_friction(ff<T>(WALL_FRICTION));
+	auto w_mat = w->get_material();
+	w_mat.restitution = hop::scalar_traits<T>::from_milli(500);  // COR 0.5, match demo_stress
+	w_mat.static_friction = ff<T>(WALL_FRICTION);
+	w_mat.dynamic_friction = ff<T>(WALL_FRICTION);
+	w->set_material(w_mat);
 	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
 	sim.add_solid(w);  // the bvh_manager registers it too, as static

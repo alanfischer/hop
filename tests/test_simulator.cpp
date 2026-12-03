@@ -157,7 +157,9 @@ template <typename T> static void test_speculative_manager_floor(const char * la
 	auto ball = std::make_shared<solid<T>>();
 	ball->set_mass(tr::one());
 	ball->set_position({ T {}, T {}, tr::from_int(5) });
-	ball->set_coefficient_of_restitution(T {});  // no bounce: settle quickly
+	auto ball_mat = ball->get_material();
+	ball_mat.restitution = T {};  // no bounce: settle quickly
+	ball->set_material(ball_mat);
 	ball->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::one() }));
 	sim->add_solid(ball);
 
@@ -199,11 +201,13 @@ template <typename T> static void test_bouncy_ball_settles(const char * label) {
 	auto ball = std::make_shared<solid<T>>();
 	ball->set_mass(tr::one());
 	ball->set_position({ T {}, T {}, tr::from_int(5) });
-	ball->set_coefficient_of_restitution(tr::from_milli(900));
+	auto ball_mat = ball->get_material();
+	ball_mat.restitution = tr::from_milli(900);
 	// max, not the default average: the manager floor has no owning solid, so the
 	// partner is the world anchor and its stock cor 0.5 would average this down to 0.7
 	// — under the fixed point, where the ball settles either way and proves nothing.
-	ball->set_restitution_combine(hop::restitution_combine::maximum);
+	ball_mat.combine = hop::restitution_combine::maximum;
+	ball->set_material(ball_mat);
 	ball->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::one() }));
 	sim->add_solid(ball);
 
@@ -268,7 +272,9 @@ template <typename T> static void test_resting_body_sleeps(const char * label, f
 	auto ball = std::make_shared<solid<T>>();
 	ball->set_mass(tr::one());
 	ball->set_position({ T {}, T {}, tr::one() + tr::from_milli((int)(start_gap * 1000.0f)) });
-	ball->set_coefficient_of_restitution(T {});
+	auto ball_mat = ball->get_material();
+	ball_mat.restitution = T {};
+	ball->set_material(ball_mat);
 	ball->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::one() }));
 	sim->add_solid(ball);
 
@@ -321,7 +327,9 @@ template <typename T> static void test_box_stack_sleeps(const char * label, cont
 				auto b = std::make_shared<solid<T>>();
 				b->set_mass(tr::one());
 				b->set_inertia({ tr::from_milli(27), tr::from_milli(27), tr::from_milli(27) });
-				b->set_coefficient_of_restitution(T {});
+				auto b_mat = b->get_material();
+				b_mat.restitution = T {};
+				b->set_material(b_mat);
 				b->set_position({ tr::from_milli(410 * i - 205), tr::from_milli(410 * j - 205),
 				                  tr::from_milli(210 + 430 * layer) });
 				b->add_shape(std::make_shared<shape<T>>(aa_box<T>(tr::from_milli(200))));
@@ -450,7 +458,9 @@ template <typename T> static void test_mixed_modes_push(const char * label) {
 	auto character = std::make_shared<solid<T>>();
 	character->set_mass(tr::one());
 	character->set_position({ T {}, T {}, T {} });
-	character->set_coefficient_of_restitution(T {});  // inelastic: clean momentum transfer
+	auto character_mat = character->get_material();
+	character_mat.restitution = T {};  // inelastic: clean momentum transfer
+	character->set_material(character_mat);
 	character->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::one() }));
 	sim->add_solid(character);
 	character->set_contact_mode(contact_mode::sweep_slide);
@@ -460,7 +470,9 @@ template <typename T> static void test_mixed_modes_push(const char * label) {
 	ball->set_mass(tr::one());
 	ball->set_position({ tr::from_int(-4), T {}, T {} });
 	ball->set_velocity({ tr::from_int(5), T {}, T {} });
-	ball->set_coefficient_of_restitution(T {});
+	auto ball_mat = ball->get_material();
+	ball_mat.restitution = T {};
+	ball->set_material(ball_mat);
 	ball->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::one() }));
 	sim->add_solid(ball);
 	ball->set_contact_mode(contact_mode::speculative);
@@ -503,9 +515,11 @@ template <typename T> static void test_angular_carry(const char * label) {
 		platform->set_infinite_mass();
 		platform->set_position({ T {}, T {}, -tr::from_int(40) });
 		platform->set_coefficient_of_gravity(T {});
-		platform->set_coefficient_of_restitution(T {});
-		platform->set_coefficient_of_static_friction(tr::half());
-		platform->set_coefficient_of_dynamic_friction(tr::half());
+		auto platform_mat = platform->get_material();
+		platform_mat.restitution = T {};
+		platform_mat.static_friction = tr::half();
+		platform_mat.dynamic_friction = tr::half();
+		platform->set_material(platform_mat);
 		platform->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::from_int(40) }));
 		platform->set_angular_velocity(omega);
 		sim->add_solid(platform);
@@ -515,9 +529,11 @@ template <typename T> static void test_angular_carry(const char * label) {
 		auto rider = std::make_shared<solid<T>>();
 		rider->set_mass(tr::one());
 		rider->set_position({ tr::from_int(3), T {}, tr::from_milli(600) });
-		rider->set_coefficient_of_restitution(T {});
-		rider->set_coefficient_of_static_friction(tr::half());
-		rider->set_coefficient_of_dynamic_friction(tr::half());
+		auto rider_mat = rider->get_material();
+		rider_mat.restitution = T {};
+		rider_mat.static_friction = tr::half();
+		rider_mat.dynamic_friction = tr::half();
+		rider->set_material(rider_mat);
 		rider->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::half() }));
 		sim->add_solid(rider);
 
@@ -566,9 +582,11 @@ template <typename T> static void test_angular_carry_box(const char * label) {
 		platform->set_infinite_mass();
 		platform->set_position({ T {}, T {}, -tr::from_int(10) });
 		platform->set_coefficient_of_gravity(T {});
-		platform->set_coefficient_of_restitution(T {});
-		platform->set_coefficient_of_static_friction(tr::half());
-		platform->set_coefficient_of_dynamic_friction(tr::half());
+		auto platform_mat = platform->get_material();
+		platform_mat.restitution = T {};
+		platform_mat.static_friction = tr::half();
+		platform_mat.dynamic_friction = tr::half();
+		platform->set_material(platform_mat);
 		platform->add_shape(std::make_shared<shape<T>>(
 		    aa_box<T>(-tr::from_int(40), -tr::from_int(40), -tr::from_int(10),
 		              tr::from_int(40), tr::from_int(40), tr::from_int(10))));
@@ -578,9 +596,11 @@ template <typename T> static void test_angular_carry_box(const char * label) {
 		auto rider = std::make_shared<solid<T>>();
 		rider->set_mass(tr::one());
 		rider->set_position({ tr::from_int(3), T {}, tr::from_milli(600) });
-		rider->set_coefficient_of_restitution(T {});
-		rider->set_coefficient_of_static_friction(tr::half());
-		rider->set_coefficient_of_dynamic_friction(tr::half());
+		auto rider_mat = rider->get_material();
+		rider_mat.restitution = T {};
+		rider_mat.static_friction = tr::half();
+		rider_mat.dynamic_friction = tr::half();
+		rider->set_material(rider_mat);
 		rider->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::half() }));
 		sim->add_solid(rider);
 
@@ -620,9 +640,11 @@ template <typename T> static void test_angular_carry_box_capsule(const char * la
 		platform->set_infinite_mass();
 		platform->set_position({ T {}, T {}, -tr::from_int(10) });
 		platform->set_coefficient_of_gravity(T {});
-		platform->set_coefficient_of_restitution(T {});
-		platform->set_coefficient_of_static_friction(tr::half());
-		platform->set_coefficient_of_dynamic_friction(tr::half());
+		auto platform_mat = platform->get_material();
+		platform_mat.restitution = T {};
+		platform_mat.static_friction = tr::half();
+		platform_mat.dynamic_friction = tr::half();
+		platform->set_material(platform_mat);
 		platform->add_shape(std::make_shared<shape<T>>(
 		    aa_box<T>(-tr::from_int(40), -tr::from_int(40), -tr::from_int(10),
 		              tr::from_int(40), tr::from_int(40), tr::from_int(10))));
@@ -633,9 +655,11 @@ template <typename T> static void test_angular_carry_box_capsule(const char * la
 		auto rider = std::make_shared<solid<T>>();
 		rider->set_mass(tr::one());
 		rider->set_position({ tr::from_int(3), T {}, tr::from_milli(600) });
-		rider->set_coefficient_of_restitution(T {});
-		rider->set_coefficient_of_static_friction(tr::half());
-		rider->set_coefficient_of_dynamic_friction(tr::half());
+		auto rider_mat = rider->get_material();
+		rider_mat.restitution = T {};
+		rider_mat.static_friction = tr::half();
+		rider_mat.dynamic_friction = tr::half();
+		rider->set_material(rider_mat);
 		capsule<T> c;
 		c.set({ T {}, T {}, T {} }, { T {}, T {}, tr::half() }, tr::from_milli(400));
 		rider->add_shape(std::make_shared<shape<T>>(c));
@@ -684,9 +708,11 @@ template <typename T> static void test_angular_carry_finite_inertia_rider(const 
 		platform->set_infinite_mass();
 		platform->set_position({ T {}, T {}, -tr::half() });
 		platform->set_coefficient_of_gravity(T {});
-		platform->set_coefficient_of_restitution(T {});
-		platform->set_coefficient_of_static_friction(tr::one());
-		platform->set_coefficient_of_dynamic_friction(tr::one());
+		auto platform_mat = platform->get_material();
+		platform_mat.restitution = T {};
+		platform_mat.static_friction = tr::one();
+		platform_mat.dynamic_friction = tr::one();
+		platform->set_material(platform_mat);
 		platform->add_shape(std::make_shared<shape<T>>(
 		    aa_box<T>(-tr::from_int(20), -tr::from_int(20), -tr::half(),
 		              tr::from_int(20), tr::from_int(20), tr::half())));
@@ -699,9 +725,11 @@ template <typename T> static void test_angular_carry_finite_inertia_rider(const 
 		rider->set_mass(tr::one());
 		rider->set_inertia({ tr::from_milli(167), tr::from_milli(167), tr::from_milli(167) });
 		rider->set_position({ tr::from_int(3), T {}, tr::half() + tr::from_milli(20) });
-		rider->set_coefficient_of_restitution(T {});
-		rider->set_coefficient_of_static_friction(tr::one());
-		rider->set_coefficient_of_dynamic_friction(tr::one());
+		auto rider_mat = rider->get_material();
+		rider_mat.restitution = T {};
+		rider_mat.static_friction = tr::one();
+		rider_mat.dynamic_friction = tr::one();
+		rider->set_material(rider_mat);
 		rider->add_shape(std::make_shared<shape<T>>(
 		    aa_box<T>(-tr::half(), -tr::half(), -tr::half(), tr::half(), tr::half(), tr::half())));
 		sim->add_solid(rider);
@@ -772,9 +800,11 @@ template <typename T> static void test_oriented_box_rest(const char * label) {
 	auto make_box = [&](T x, bool rotated) {
 		auto b = std::make_shared<solid<T>>();
 		b->set_mass(tr::one());
-		b->set_coefficient_of_restitution(T {});
-		b->set_coefficient_of_static_friction(tr::from_int(2));
-		b->set_coefficient_of_dynamic_friction(tr::from_int(2));
+		auto b_mat = b->get_material();
+		b_mat.restitution = T {};
+		b_mat.static_friction = tr::from_int(2);
+		b_mat.dynamic_friction = tr::from_int(2);
+		b->set_material(b_mat);
 		b->add_shape(std::make_shared<shape<T>>(
 		    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 		if (rotated)
@@ -953,13 +983,17 @@ template <typename T> static void test_angular_impulse(const char * label) {
 		auto A = std::make_shared<solid<T>>();
 		A->set_mass(tr::one());
 		A->set_inertia(vec3<T>(tr::one(), tr::one(), tr::one()));
-		A->set_coefficient_of_restitution(tr::half());
+		auto A_mat = A->get_material();
+		A_mat.restitution = tr::half();
+		A->set_material(A_mat);
 		A->add_shape(std::make_shared<shape<T>>(
 		    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 		sim->add_solid(A);
 		auto B = std::make_shared<solid<T>>(); // no inertia → B never spins
 		B->set_mass(tr::one());
-		B->set_coefficient_of_restitution(tr::half());
+		auto B_mat = B->get_material();
+		B_mat.restitution = tr::half();
+		B->set_material(B_mat);
 		B->add_shape(std::make_shared<shape<T>>(sphere<T>(vec3<T>(z, z, z), tr::from_milli(300))));
 		B->set_position(vec3<T>(-tr::two(), yoff, z));
 		B->set_velocity(vec3<T>(tr::from_int(8), z, z));
@@ -1124,17 +1158,21 @@ template <typename T> static void test_friction_rolling(const char * label) {
 	auto floor = std::make_shared<solid<T>>();
 	floor->set_infinite_mass();
 	floor->set_coefficient_of_gravity(T {});
-	floor->set_coefficient_of_static_friction(tr::one());
-	floor->set_coefficient_of_dynamic_friction(tr::one());
+	auto floor_mat = floor->get_material();
+	floor_mat.static_friction = tr::one();
+	floor_mat.dynamic_friction = tr::one();
+	floor->set_material(floor_mat);
 	floor->add_shape(std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(-tr::from_int(6), -tr::from_int(6), -tr::one()), vec3<T>(tr::from_int(6), tr::from_int(6), T {}))));
 	sim.add_solid(floor);
 	auto s = std::make_shared<solid<T>>();
 	s->set_mass(tr::one());
 	s->set_inertia(vec3<T>(tr::one(), tr::one(), tr::one()));
-	s->set_coefficient_of_restitution(T {});
-	s->set_coefficient_of_static_friction(tr::one());
-	s->set_coefficient_of_dynamic_friction(tr::one());
+	auto s_mat = s->get_material();
+	s_mat.restitution = T {};
+	s_mat.static_friction = tr::one();
+	s_mat.dynamic_friction = tr::one();
+	s->set_material(s_mat);
 	s->add_shape(std::make_shared<shape<T>>(
 	    aa_box<T>(vec3<T>(-tr::half(), -tr::half(), -tr::half()), vec3<T>(tr::half(), tr::half(), tr::half()))));
 	s->set_position(vec3<T>(T {}, T {}, tr::half()));
@@ -2100,7 +2138,9 @@ template <typename T> static void test_impact_reported_once(const char * label) 
 		auto make = [&](T x, T vx) {
 			auto s = std::make_shared<solid<T>>();
 			s->set_mass(tr::one());
-			s->set_coefficient_of_restitution(tr::one());
+			auto s_mat = s->get_material();
+			s_mat.restitution = tr::one();
+			s->set_material(s_mat);
 			s->add_shape(std::make_shared<shape<T>>(sphere<T>(vec3<T>(z, z, z), tr::half())));
 			s->set_position(vec3<T>(x, z, z));
 			s->set_velocity(vec3<T>(vx, z, z));
@@ -2145,9 +2185,11 @@ template <typename T> static void test_sweep_contact_left_behind(const char * la
 		else
 			s->set_infinite_mass();
 		s->set_coefficient_of_gravity(z);
-		s->set_coefficient_of_restitution(tr::one());
-		s->set_coefficient_of_static_friction(z);
-		s->set_coefficient_of_dynamic_friction(z);
+		auto s_mat = s->get_material();
+		s_mat.restitution = tr::one();
+		s_mat.static_friction = z;
+		s_mat.dynamic_friction = z;
+		s->set_material(s_mat);
 		s->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-half, -half, -half), vec3<T>(half, half, half))));
 		s->set_position(vec3<T>(x, z, z));
 		s->set_velocity(vec3<T>(vx, z, z));
@@ -2244,9 +2286,11 @@ template <typename T> static void test_mode_set_before_add_settles(const char * 
 	box->set_mass(tr::one());
 	const T i = tr::from_milli(60);  // (0.6 m)^2 / 6
 	box->set_inertia(vec3<T>(i, i, i));
-	box->set_coefficient_of_restitution(tr::from_milli(200));
-	box->set_coefficient_of_static_friction(tr::from_milli(600));
-	box->set_coefficient_of_dynamic_friction(tr::from_milli(450));
+	auto box_mat = box->get_material();
+	box_mat.restitution = tr::from_milli(200);
+	box_mat.static_friction = tr::from_milli(600);
+	box_mat.dynamic_friction = tr::from_milli(450);
+	box->set_material(box_mat);
 	const T h = tr::from_milli(300);
 	box->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-h, -h, -h), vec3<T>(h, h, h))));
 	box->set_position(vec3<T>(-tr::from_int(3), tr::from_int(3), tr::from_milli(2500)));
@@ -2280,15 +2324,19 @@ template <typename T> static void test_rested_body_still_slides(const char * lab
 	auto floor = std::make_shared<solid<T>>();
 	floor->set_infinite_mass();
 	floor->set_coefficient_of_gravity(T {});
-	floor->set_coefficient_of_static_friction(tr::half());
-	floor->set_coefficient_of_dynamic_friction(tr::half());
+	auto floor_mat = floor->get_material();
+	floor_mat.static_friction = tr::half();
+	floor_mat.dynamic_friction = tr::half();
+	floor->set_material(floor_mat);
 	floor->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-tr::from_int(20), -tr::from_int(20), -tr::one()), vec3<T>(tr::from_int(20), tr::from_int(20), T {}))));
 	sim.add_solid(floor);
 	auto s = std::make_shared<solid<T>>();
 	s->set_mass(tr::one());
-	s->set_coefficient_of_restitution(T {});
-	s->set_coefficient_of_static_friction(tr::half());
-	s->set_coefficient_of_dynamic_friction(tr::half());
+	auto s_mat = s->get_material();
+	s_mat.restitution = T {};
+	s_mat.static_friction = tr::half();
+	s_mat.dynamic_friction = tr::half();
+	s->set_material(s_mat);
 	s->add_shape(std::make_shared<shape<T>>(sphere<T>(tr::half())));
 	s->set_position(vec3<T>(T {}, T {}, tr::half()));
 	sim.add_solid(s);
@@ -2320,7 +2368,9 @@ template <typename T> static void test_landed_body_rests_on_surface(const char *
 	sim.add_solid(floor);
 	auto s = std::make_shared<solid<T>>();
 	s->set_mass(tr::one());
-	s->set_coefficient_of_restitution(T {});
+	auto s_mat = s->get_material();
+	s_mat.restitution = T {};
+	s->set_material(s_mat);
 	s->add_shape(std::make_shared<shape<T>>(sphere<T>(tr::half())));
 	s->set_position(vec3<T>(T {}, T {}, tr::one()));
 	sim.add_solid(s);
@@ -2345,17 +2395,21 @@ template <typename T> struct sleeper_scene {
 		auto floor = std::make_shared<solid<T>>();
 		floor->set_infinite_mass();
 		floor->set_coefficient_of_gravity(T {});
-		floor->set_coefficient_of_static_friction(tr::half());
-		floor->set_coefficient_of_dynamic_friction(tr::half());
+		auto floor_mat = floor->get_material();
+		floor_mat.static_friction = tr::half();
+		floor_mat.dynamic_friction = tr::half();
+		floor->set_material(floor_mat);
 		floor->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-tr::from_int(20), -tr::from_int(20), -tr::one()), vec3<T>(tr::from_int(20), tr::from_int(20), T {}))));
 		sim.add_solid(floor);
 	}
 	std::shared_ptr<solid<T>> ball(float x, float z) {
 		auto s = std::make_shared<solid<T>>();
 		s->set_mass(tr::one());
-		s->set_coefficient_of_restitution(T {});
-		s->set_coefficient_of_static_friction(tr::half());
-		s->set_coefficient_of_dynamic_friction(tr::half());
+		auto s_mat = s->get_material();
+		s_mat.restitution = T {};
+		s_mat.static_friction = tr::half();
+		s_mat.dynamic_friction = tr::half();
+		s->set_material(s_mat);
 		s->add_shape(std::make_shared<shape<T>>(sphere<T>(radius)));
 		T inertia = tr::from_milli(31);  // 2/5 m r^2
 		s->set_inertia(vec3<T>(inertia, inertia, inertia));
@@ -2455,8 +2509,10 @@ template <typename T> static void test_pile_comes_to_rest(const char * label) {
 		auto w = std::make_shared<solid<T>>();
 		w->set_infinite_mass();
 		w->set_coefficient_of_gravity(T {});
-		w->set_coefficient_of_static_friction(tr::half());
-		w->set_coefficient_of_dynamic_friction(tr::half());
+		auto w_mat = w->get_material();
+		w_mat.static_friction = tr::half();
+		w_mat.dynamic_friction = tr::half();
+		w->set_material(w_mat);
 		w->add_shape(std::make_shared<shape<T>>(aa_box<T>(
 		    vec3<T>(tr::from_milli((int)(x0 * 1000)), tr::from_milli((int)(y0 * 1000)), T {}),
 		    vec3<T>(tr::from_milli((int)(x1 * 1000)), tr::from_milli((int)(y1 * 1000)), tr::from_int(20)))));
@@ -2693,9 +2749,11 @@ template <typename T> static void test_commit_sweep_keeps_an_elastic_bounce(cons
 		else
 			s->set_infinite_mass();
 		s->set_coefficient_of_gravity(T {});
-		s->set_coefficient_of_restitution(tr::one());
-		s->set_coefficient_of_static_friction(T {});
-		s->set_coefficient_of_dynamic_friction(T {});
+		auto s_mat = s->get_material();
+		s_mat.restitution = tr::one();
+		s_mat.static_friction = T {};
+		s_mat.dynamic_friction = T {};
+		s->set_material(s_mat);
 		const T h = tr::from_milli(half_milli);
 		s->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-h, -h, -h), vec3<T>(h, h, h))));
 		s->set_position(vec3<T>(tr::from_milli(x_milli), T {}, T {}));
@@ -2832,7 +2890,9 @@ template <typename T> static void test_crowd_stays_out_of_manager_walls(const ch
 	for (int i = 0; i < 30; ++i) {
 		auto a = std::make_shared<solid<T>>();
 		a->set_mass(one);
-		a->set_coefficient_of_restitution(T {});
+		auto a_mat = a->get_material();
+		a_mat.restitution = T {};
+		a->set_material(a_mat);
 		a->set_contact_mode(contact_mode::speculative);
 		if (kind == 0)
 			a->add_shape(std::make_shared<shape<T>>(aa_box<T>({ -r, -r, T {} }, { r, r, tr::from_milli(1400) })));
@@ -2905,7 +2965,9 @@ static void test_crowd_stays_out_of_walls(const char * label, int kind, float li
 	for (int i = 0; i < 30; ++i) {
 		auto a = std::make_shared<solid<T>>();
 		a->set_mass(one);
-		a->set_coefficient_of_restitution(T {});
+		auto a_mat = a->get_material();
+		a_mat.restitution = T {};
+		a->set_material(a_mat);
 		a->set_collision_scope(ACTOR);
 		a->set_contact_mode(mode);
 		if (kind == 0)
@@ -2948,19 +3010,17 @@ static void test_crowd_stays_out_of_walls(const char * label, int kind, float li
 	assert(worst < limit);
 }
 
-// A material is the five surface coefficients as one value: a new solid's
-// material is the default one, set_material lands in every per-field getter, and
-// a scene built by sharing one material runs bit-identical to the same scene
-// built with the per-field setters.
+// A material is a body's five surface coefficients as one value: a new solid's
+// material is the default one, and set_material stores every field.
 template <typename T> static void test_material(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  material[%s]: ", label);
-	const material<T> defaults;
-	solid<T> fresh;
-	const material<T> & got = fresh.get_material();
-	assert(got.restitution == defaults.restitution && got.combine == defaults.combine &&
-	       got.static_friction == defaults.static_friction && got.dynamic_friction == defaults.dynamic_friction &&
-	       got.rolling_friction == defaults.rolling_friction);
+	auto same = [](const material<T> & x, const material<T> & y) {
+		return x.restitution == y.restitution && x.combine == y.combine && x.static_friction == y.static_friction &&
+		       x.dynamic_friction == y.dynamic_friction && x.rolling_friction == y.rolling_friction;
+	};
+	solid<T> body;
+	assert(same(body.get_material(), material<T> {}));
 
 	material<T> rubber;
 	rubber.restitution = tr::from_milli(800);
@@ -2968,58 +3028,9 @@ template <typename T> static void test_material(const char * label) {
 	rubber.static_friction = tr::from_milli(900);
 	rubber.dynamic_friction = tr::from_milli(700);
 	rubber.rolling_friction = tr::from_milli(50);
-	fresh.set_material(rubber);
-	assert(fresh.get_coefficient_of_restitution() == rubber.restitution);
-	assert(fresh.get_restitution_combine() == rubber.combine);
-	assert(fresh.get_coefficient_of_static_friction() == rubber.static_friction);
-	assert(fresh.get_coefficient_of_dynamic_friction() == rubber.dynamic_friction);
-	assert(fresh.get_coefficient_of_rolling_friction() == rubber.rolling_friction);
-
-	auto run = [&](bool shared) {
-		auto dress = [&](solid<T> & s) {
-			if (shared) {
-				s.set_material(rubber);
-				return;
-			}
-			s.set_coefficient_of_restitution(rubber.restitution);
-			s.set_restitution_combine(rubber.combine);
-			s.set_coefficient_of_static_friction(rubber.static_friction);
-			s.set_coefficient_of_dynamic_friction(rubber.dynamic_friction);
-			s.set_coefficient_of_rolling_friction(rubber.rolling_friction);
-		};
-		simulator<T> sim;
-		auto floor = std::make_shared<solid<T>>();
-		floor->set_infinite_mass();
-		floor->set_coefficient_of_gravity(T {});
-		floor->add_shape(std::make_shared<shape<T>>(
-		    aa_box<T>(vec3<T>(-tr::from_int(10), -tr::from_int(10), -tr::one()), vec3<T>(tr::from_int(10), tr::from_int(10), T {}))));
-		dress(*floor);
-		std::vector<std::shared_ptr<solid<T>>> balls;
-		sim.add_solid(floor);
-		for (int i = 0; i < 3; ++i) {
-			auto b = std::make_shared<solid<T>>();
-			b->set_mass(tr::one());
-			b->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::from_milli(250))));
-			b->set_position(vec3<T>(tr::from_int(i) - tr::one(), T {}, tr::from_int(1 + i)));
-			b->set_velocity(vec3<T>(tr::from_int(2), tr::one(), T {}));
-			dress(*b);
-			sim.add_solid(b);
-			balls.push_back(b);
-		}
-		for (int t = 0; t < 120; ++t)
-			sim.update(tr::from_milli(16));
-		std::vector<T> out;
-		for (auto & b : balls)
-			for (const vec3<T> * v : { &b->get_position(), &b->get_velocity() }) {
-				out.push_back(v->x);
-				out.push_back(v->y);
-				out.push_back(v->z);
-			}
-		return out;
-	};
-	const auto a = run(false), b = run(true);
-	assert(a == b);
-	printf("shared material matches per-field setters OK\n");
+	body.set_material(rubber);
+	assert(same(body.get_material(), rubber));
+	printf("OK\n");
 }
 
 int main() {
