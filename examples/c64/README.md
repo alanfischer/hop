@@ -2,10 +2,61 @@
 
 `demo_bounce`'s room, simulated on a 6502 with [`hop::lite`](../../include/hop/lite.h) in
 [`fixed12`](../../include/hop/fixed12.h), built with the [llvm-mos](https://llvm-mos.org)
-C++ compiler. So far this directory holds the physics and the tools to measure it on the
-llvm-mos 6502 simulator; the C64 renderer comes next.
+C++ compiler, and drawn as a wireframe in the C64's hi-res bitmap: `./build.sh c64`
+makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been run on
+`emu6502.py`, a small 6502 and C64 emulator written to check it (see Building).
 
-## Where it stands
+## The demo
+
+Each 200 ms physics tick is shown as two frames, the second halfway to the next tick,
+alternating between two bitmaps so nothing is seen half drawn. Measured with
+`./build.sh render` on the simulator:
+
+| per 200 ms tick | cycles |
+|---|---|
+| physics | 326,000 |
+| projecting the 7 moving bodies | 47,000 |
+| per frame: the line list (~90 lines) | 29,000 |
+| per frame: erasing the last frame in this buffer | 64,000 |
+| per frame: drawing (~840 pixels) | 64,000 |
+| **total, two frames** | **687,000**: 2.9 frames a second, the scene moving at 29% of real time |
+
+One frame a tick (`-DFRAMES_PER_TICK=1`) would come to about 37% of real time, at 1.9
+frames a second.
+
+How it's drawn (`render.h`):
+
+- The camera is fixed, so the room and the trigger pad are drawn into both bitmaps once.
+- Lite bodies only translate, so each body's outline is a constant 2D shape that only
+  changes size with depth: an 8×8-bit scale per vertex, after projecting one point per
+  body (a few multiplies, and a table lookup for the divide by depth).
+  `gen_render_tables.py` works out the camera, the outlines and the room's lines in
+  floating point once.
+- Lines are XORed into the bitmap, so drawing a frame's list again erases it and leaves
+  the room underneath intact. A line leaves out its first pixel, and every outline's
+  corners end an odd number of edges, so outlines don't cancel themselves at corners.
+- The octahedron is drawn turned 70° about z: square-on, one corner falls on another
+  edge from this camera and the XORed lines cancel. (It collides as a sphere, so its
+  drawn orientation is free.)
+
+Memory, with the two bitmaps (`c64.ld`):
+
+| | |
+|---|---|
+| `$0200–$07FF` | the compiler's static stack |
+| `$0801–$7FFF`, `$8400–$9AE0` | the program (37 KB, `main` first; the rest spills past screen B) |
+| `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2 |
+| `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3 |
+| `$E400–$FFF9` | the multiply's tables (filled at startup), bss, the soft stack |
+
+The program runs with all 64 KB as RAM (`$01 = $34`) and maps the I/O registers in only
+to touch them. Bitmap A sits under them, and the RAM under the KERNAL holds data, so
+`c64_start.s` turns interrupts off and maps the ROMs out at the start of `main`. That
+has to wait for `main`: the C runtime's own startup calls the KERNAL (to pick the
+character set). The first version mapped the ROMs out in an earlier startup hook, and
+`emu6502.py` caught the program jumping into RAM where the KERNAL had been.
+
+## The physics
 
 Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 50 ticks of
 200 ms (the C64's step: hop's swept collision takes big ones, and the scene stays
@@ -66,7 +117,31 @@ Get the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk/releases) and pu
 
 That builds `bench_6502.cpp` for the simulator and for the host, runs both, and checks
 they agree. `./build.sh check` tests the assembly arithmetic on the simulator: the
-multiply against its C twin, the divide and square root against hop's own code.
+multiply against its C twin, the divide and square root against hop's own code (twice:
+the second time with the multiply's tables filled at startup, as on the C64).
+
+```bash
+./build.sh render
+```
+
+checks the renderer's assembly against its C++ on the simulator (random lines and
+outlines), then runs the C64's frame loop there, printing cycles, and compares every
+frame with the same loop run on the host.
+
+```bash
+./build.sh c64
+```
+
+builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
+then runs it on `emu6502.py` until it has flipped buffers nine times and checks that
+each frame shown is the host preview's, bit for bit. To watch it without a C64:
+
+```bash
+c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
+./render_preview frames.bin 75 && python3 preview.py frames.bin bounce.gif 350
+```
+
+(350 ms a frame is the C64's pace; `preview.py` needs Pillow.)
 
 ## Files
 
@@ -92,6 +167,18 @@ multiply against its C twin, the divide and square root against hop's own code.
   `{px+1}`-style placeholders into patch sites and writes the table `fast_lite_bind`
   walks; edit the templates there and rerun it.
 - `compat/cmath` — the llvm-mos SDK has no `<cmath>`; hop only needs the declarations.
+- `bounce_c64.cpp`, `c64.ld`, `c64_start.s` — the C64 program, its memory map, and the
+  routine that takes the machine over from the KERNAL.
+- `render.h` — the renderer's portable part: projection, outlines, line lists, and the
+  reference line drawer. `render_tables.h` is written by `gen_render_tables.py`.
+- `draw_6502.s` — the line drawer (Bresenham, XOR, one loop for each of the four
+  octant pairs) and the outline placement, in assembly; the same pixels as `render.h`.
+- `render_6502.cpp` — the frame loop on the simulator or the host, for `./build.sh render`.
+- `render_preview.cpp`, `preview.py` — the frame loop on the host, as C64 bitmaps; and
+  those as a GIF or PNG.
+- `emu6502.py` — a small 6502 with just enough C64 (memory banking, a raster counter,
+  the VIC's bank and bitmap) to run `bounce.prg`; it also runs mos-sim images, and
+  reproduces mos-sim's output on the physics benchmark.
 
 ## How the scene differs from the full demo
 

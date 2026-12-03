@@ -278,15 +278,61 @@ That last one came from counting operands: 99% of the simulation's multiplies ha
 both magnitudes below 2^16 raw (16.0 in fixed12). For those, the 24×24 product
 collapses to 16×16, and its rounding and final shift get one byte shorter too.
 
+## 11. The renderer
+
+The plan fell out of what lite can't do. Bodies don't rotate, so each one's outline
+(a box, an octahedron, a circle for a sphere, a stadium for a capsule) is a fixed 2D
+shape from a fixed camera, changing only in size with depth. Per body, per tick, one
+point is projected; per vertex, an 8×8-bit scale. A Python script works out the camera,
+the outlines and the room's lines in floating point once.
+
+Lines are XORed into the bitmap. Drawing a frame's list again erases it, and the room
+underneath survives without being redrawn. XOR has two traps. Two lines sharing a
+corner cancel at that pixel, so every line leaves out its first pixel, and the script
+directs each outline's edges so that every corner ends an odd number of them. And
+nearly collinear lines cancel each other along their whole length. Square-on, from
+this camera, one corner of the octahedron sat on another edge, and the octahedron
+dissolved into noise. It collides as a sphere, so it's now drawn turned 70° about z,
+an angle the script searched for.
+
+Every piece has a reference. The 6502 line drawer matches a C++ one pixel for pixel on
+random and edge-case lines. The frame loop prints a hash per frame on the simulator,
+matching the host's. A host preview runs the C64's exact double-buffered loop, checks
+that each erase leaves only the room, and writes GIFs.
+
+The first measurement: building the line list in C++ cost more than drawing it (104k
+cycles a frame, an `int16` multiply per vertex coordinate). The same work in assembly,
+reusing the fixed12 multiply's quarter-square routine, took 27k.
+
+Then memory. With two 8 KB bitmaps and their colour screens, the 37 KB program doesn't
+fit in one piece. The C64's linker script was rewritten:
+
+- the program is split around screen B, with lld's non-contiguous regions;
+- `main` (20 KB) goes first, or it doesn't pack;
+- the multiply's tables (2.5 KB) are computed at startup into RAM under the KERNAL;
+- bitmap A sits in the RAM under the I/O registers, with the CPU running all-RAM.
+
+There's no VICE here, so a small 6502 emulator in Python checks the real binary. It
+models the CPU port's banking, failing on any read from a ROM it doesn't have, plus a
+raster counter and the VIC's bank and bitmap registers. Before trusting it with the
+C64 binary, it reproduced mos-sim's output on the physics benchmark. Its first run
+found a real bug: the C runtime's startup calls the KERNAL after the early hook had
+mapped it out, which on a C64 jumps into RAM. Taking over at the top of `main` fixed
+that. Since then, the frames the `.prg` shows match the host preview's bit for bit.
+
+Where the time goes, per 200 ms tick, showing two frames (the second halfway to the
+next tick): physics 326k, projection 47k, and per frame 29k for the line list, 64k to
+erase and 64k to draw. That's 687k cycles: 2.9 frames a second, the scene moving at
+29% of real time.
+
 ## Where it stands
 
 | | |
 |---|---|
-| program size | 39 KB at `-Oz` (whole program, with `printf`) |
-| physics | 1.75M cycles per simulated second at 200 ms steps: 56% of real time on a PAL C64 (62% at `-O2`) |
-| correctness | positions bit-identical to a PC run, every tick |
+| the C64 program | `bounce.prg`, 37 KB; run on an emulated C64, not yet on VICE or hardware |
+| physics alone | 1.75M cycles per simulated second at 200 ms steps: 56% of real time on a PAL C64 (62% at `-O2`) |
+| with the wireframe, two frames a tick | 687k cycles a tick: 2.9 frames a second, 29% of real time |
+| correctness | positions bit-identical to a PC run, every tick; frames bit-identical to the host preview |
 | vs. full hop | ~230 KB of executed code and an estimated 3–6 s per tick |
 
-Next comes the C64 renderer: a double-buffered hi-res wireframe, drawing frames
-interpolated between physics ticks. The code is in `include/hop/lite.h`,
-`include/hop/fixed12.h` and `examples/c64/`.
+The code is in `include/hop/lite.h`, `include/hop/fixed12.h` and `examples/c64/`.

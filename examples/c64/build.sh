@@ -6,6 +6,10 @@
 #   ./build.sh          the bounce scene on the 6502 simulator: cycles per tick, and
 #                       a bit-for-bit comparison with the same scene run on the host
 #   ./build.sh check    the assembly arithmetic against its references, on the simulator
+#   ./build.sh render   the renderer on the simulator: its assembly against its C++,
+#                       cycles per frame, and every frame compared with the host's
+#   ./build.sh c64      bounce.prg, the demo for a C64 (or an emulator such as VICE),
+#                       checked on emu6502.py against the host preview
 set -e
 cd "$(dirname "$0")"
 [ -n "$LLVM_MOS" ] && PATH="$LLVM_MOS/bin:$PATH"
@@ -27,6 +31,37 @@ if [ "$1" = check ]; then
 	"$OUT/test_fast_fixed12"
 	mos-sim-clang++ -std=c++17 -Os -I. -Icompat -I../../include test_fast_fixed12_6502.cpp fast_fixed12_6502.s -o "$OUT/test_fast_fixed12_6502.sim"
 	mos-sim "$OUT/test_fast_fixed12_6502.sim"
+	echo "again, with the multiply's tables worked out at startup (as on the C64):"
+	mos-sim-clang++ -std=c++17 -Os -I. -Icompat -I../../include -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 test_fast_fixed12_6502.cpp fast_fixed12_6502.s -o "$OUT/test_fast_fixed12_6502_rt.sim"
+	mos-sim "$OUT/test_fast_fixed12_6502_rt.sim"
+	exit
+fi
+
+if [ "$1" = c64 ]; then
+	# The multiply's tables are filled at startup, into RAM under the KERNAL; c64.ld
+	# lays out memory around the two bitmaps.
+	mos-c64-clang++ $MOS_FLAGS -DC64R_ASM -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 bounce_c64.cpp $MOS_SRC draw_6502.s c64_start.s \
+		-Tc64.ld -Wl,--enable-non-contiguous-regions -Wl,-Map,"$OUT/bounce.map" -o "$OUT/bounce.prg"
+	echo "$OUT/bounce.prg: $(wc -c < "$OUT/bounce.prg") bytes"
+	# Run it on a small emulated C64 and compare what it shows with the host preview.
+	$CXX -std=c++17 -O2 -I../../include render_preview.cpp -o "$OUT/render_preview"
+	"$OUT/render_preview" "$OUT/preview.bin" 10 > /dev/null
+	python3 emu6502.py c64 "$OUT/bounce.prg" "$OUT/preview.bin"
+	exit
+fi
+
+if [ "$1" = render ]; then
+	mos-sim-clang++ $MOS_FLAGS -DC64R_ASM render_6502.cpp $MOS_SRC draw_6502.s -o "$OUT/render_6502.sim"
+	$CXX -std=c++17 -O2 -I../../include render_6502.cpp -o "$OUT/render_host"
+	mos-sim "$OUT/render_6502.sim" > "$OUT/render_6502.txt" || { cat "$OUT/render_6502.txt"; exit 1; }
+	"$OUT/render_host" > "$OUT/render_host.txt"
+	grep -v '^frame' "$OUT/render_6502.txt"
+	if [ "$(grep '^frame' "$OUT/render_6502.txt")" = "$(grep '^frame' "$OUT/render_host.txt")" ]; then
+		echo "frames match the host's bit for bit"
+	else
+		echo "frames DIFFER from the host's" >&2
+		exit 1
+	fi
 	exit
 fi
 
