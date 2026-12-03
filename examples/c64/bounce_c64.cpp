@@ -97,7 +97,10 @@ int main() {
 	io_out();
 	draw_lines_init();
 	c64r::make_sprite_circles(circles);
-	for (uint8_t b = 0; b < 2; ++b) draw_lines(c64r::static_lines, c64r::n_static_lines, bitmap_page[b]);
+	for (uint8_t b = 0; b < 2; ++b) {
+		draw_lines(c64r::static_lines, c64r::n_static_lines, bitmap_page[b]);
+		c64r::draw_label(reinterpret_cast<uint8_t *>(uint16_t(bitmap_page[b]) << 8));
+	}
 
 	scene_t & s = load_scene_image(scene_storage); // built already: see gen_scene_image.cpp
 

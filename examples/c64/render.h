@@ -293,6 +293,27 @@ inline sprite_regs sprite_registers(const sprite_view (&s)[n_sprites], uint8_t o
 constexpr uint16_t bitmap_bytes = 8000;
 inline uint16_t pixel_byte(uint8_t x, uint8_t y) { return uint16_t((y >> 3) * 320 + (y & 7) + ((x >> 3) + 4) * 8); }
 
+// The number type's name, top left, as the other demos show theirs: in the C64's font
+// (its lower-case set), a cell each from cell (1, 1), written into a bitmap once, like
+// the room. Lines are XOR-drawn, so one crossing it leaves it as it was.
+struct glyph {
+	char c;
+	uint8_t rows[8];
+};
+inline constexpr glyph label_font[] = {
+	{ 'd', { 0x00, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x3E, 0x00 } }, { 'e', { 0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00 } },
+	{ 'f', { 0x00, 0x0E, 0x18, 0x3E, 0x18, 0x18, 0x18, 0x00 } }, { 'i', { 0x00, 0x18, 0x00, 0x38, 0x18, 0x18, 0x3C, 0x00 } },
+	{ 'x', { 0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00 } }, { '1', { 0x18, 0x18, 0x38, 0x18, 0x18, 0x18, 0x7E, 0x00 } },
+	{ '2', { 0x3C, 0x66, 0x06, 0x0C, 0x30, 0x60, 0x7E, 0x00 } }, { '8', { 0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00 } },
+};
+inline void draw_label(uint8_t * bitmap) {
+	uint8_t * cell = bitmap + 320 + 8; // row 1, column 1
+	for (const char * s = bounce::demo_scalar_name; *s; ++s, cell += 8)
+		for (const glyph & g : label_font)
+			if (g.c == *s)
+				for (uint8_t r = 0; r < 8; ++r) cell[r] = g.rows[r];
+}
+
 // The reference line drawer; the 6502 one must XOR exactly these pixels. Bresenham
 // along the longer axis, stepping from the lower end (leftmost, or topmost for a
 // steep line) with the error starting at half the long side; the line's first pixel

@@ -133,6 +133,7 @@ int main() {
 #endif
 	memset(buf, 0, sizeof buf);
 	draw(c64r::static_lines, c64r::n_static_lines);
+	c64r::draw_label(buf);
 	static c64r::line_list shown;
 	static uint8_t sprite_data[2][c64r::n_sprites][c64r::sprite_bytes]; // each buffer's, as on the C64
 	static uint8_t sprite_shape[2][c64r::n_sprites];

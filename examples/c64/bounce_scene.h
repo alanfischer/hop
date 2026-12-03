@@ -23,13 +23,15 @@ namespace bounce {
 #if defined(BOUNCE_FIXED12)
 using demo_scalar = hop::fixed12;
 constexpr int demo_tick_milli = 200;
+constexpr char demo_scalar_name[] = "fixed12";
 #else
 using demo_scalar = hop::fixed8;
 constexpr int demo_tick_milli = 150;
+constexpr char demo_scalar_name[] = "fixed8";
 #endif
 
 // The moving bodies' and the pad's sizes in millimetres: half extents and radius, as
-// lite's colliders take them. The C64 renderer's pad test uses them too (render.h).
+// lite's colliders take them.
 struct size_mm {
 	int16_t hx, hy, hz, r;
 };

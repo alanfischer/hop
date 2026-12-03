@@ -28,6 +28,7 @@ int main(int argc, char ** argv) {
 
 	static uint8_t room[c64r::bitmap_bytes], buf[2][c64r::bitmap_bytes];
 	c64r::draw_lines_ref(room, c64r::static_lines, c64r::n_static_lines);
+	c64r::draw_label(room);
 	memcpy(buf[0], room, sizeof room);
 	memcpy(buf[1], room, sizeof room);
 	static c64r::line_list shown[2];
