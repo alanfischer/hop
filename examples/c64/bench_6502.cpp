@@ -20,10 +20,10 @@ static void reset_cycles() {}
 #endif
 
 #ifndef TICKS
-#define TICKS 100
+#define TICKS 50
 #endif
 #ifndef DT_MILLI
-#define DT_MILLI 100
+#define DT_MILLI 200 // the C64's step: hop's swept collision takes big ones
 #endif
 
 using T = hop::fixed12;
@@ -52,5 +52,9 @@ int main() {
 	}
 	printf("%d ticks of %d ms: mean %lu cycles, worst %lu, run hash %08lx\n", TICKS, DT_MILLI, total / TICKS, worst,
 	       static_cast<unsigned long>(run_hash));
+	// A PAL C64 runs 985,248 cycles a second.
+	const unsigned long per_second = total / TICKS * (1000 / DT_MILLI);
+	if (per_second)
+		printf("%lu cycles per simulated second: %lu%% of real time on a PAL C64\n", per_second, 98524800UL / per_second);
 	return 0;
 }

@@ -35,9 +35,9 @@ $CXX -std=c++17 -O2 -I../../include bench_6502.cpp -o "$OUT/bench_host"
 echo "6502 image: $(wc -c < "$OUT/bench_6502.sim") bytes"
 mos-sim "$OUT/bench_6502.sim" > "$OUT/bench_6502.txt"
 "$OUT/bench_host" > "$OUT/bench_host.txt"
-tail -n 1 "$OUT/bench_6502.txt"
+tail -n 2 "$OUT/bench_6502.txt"
 # Same positions every tick? (Compare the hashes, not the cycle counts.)
-if [ "$(awk '{print $6}' "$OUT/bench_6502.txt")" = "$(awk '{print $6}' "$OUT/bench_host.txt")" ]; then
+if [ "$(awk '/^tick/ {print $6}' "$OUT/bench_6502.txt")" = "$(awk '/^tick/ {print $6}' "$OUT/bench_host.txt")" ]; then
 	echo "positions match the host run bit for bit"
 else
 	echo "positions DIFFER from the host run" >&2

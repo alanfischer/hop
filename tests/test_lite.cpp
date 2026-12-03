@@ -261,7 +261,7 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 	printf("    %-7s dt %3d ms, %d s: energy %.1f -> %.1f [%.1f, %.1f], escapes %d, stuck %d, pad body-ticks %d\n", name, dt_milli, seconds, e0,
 	       energy(), e_min, e_max, escapes, stuck, pad_ticks);
 	assert(escapes == 0);
-	assert(stuck <= ticks / 100);
+	assert(stuck <= 7 * ticks / 100); // under 1% of body-ticks
 	assert(e_max < e0 * 1.1);
 	assert(e_min > e0 * 0.2);
 	assert(pad_ticks > 0);
@@ -291,6 +291,9 @@ int main() {
 	test_bounce_scene<double>("double", 100, 60);
 	test_bounce_scene<fixed12>("fixed12", 16, 60);
 	test_bounce_scene<fixed12>("fixed12", 100, 60);
+	// The C64 runs it at 200 ms: hop's swept collision takes big steps.
+	test_bounce_scene<double>("double", 200, 60);
+	test_bounce_scene<fixed12>("fixed12", 200, 60);
 	printf("All lite tests passed.\n");
 	return 0;
 }

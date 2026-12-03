@@ -104,9 +104,15 @@ template <typename T> HOP_LITE_STEP bool rb_inside(sweep_hit<T> & out, const T *
 	for (int i = 0; i < 3; ++i) {
 		const T a = tr::abs(P[i]);
 		ex[i] = a > H[i] ? a - H[i] : zero;
+		// Past the rounding on one axis is outside, whatever the others: the usual
+		// case, decided without squaring anything. (Exact: squaring is monotonic, so
+		// ex² would be at least r² and fail the test below anyway.)
+		if (ex[i] > r)
+			return false;
+	}
+	for (int i = 0; i < 3; ++i)
 		if (ex[i] != zero) // usually zero: skip the multiply
 			ex2 += ex[i] * ex[i];
-	}
 	// Inside: within the rounding, or (with no rounding) strictly within the core.
 	bool inside = ex2 < r * r;
 	if (r == zero && ex2 == zero) {
@@ -786,7 +792,21 @@ private:
 		if (vn >= T {})
 			return false;
 		const T wi = inv_mass_[i], wj = inv_mass_[j], w = wi + wj;
-		const T e = -vn > micro_collision_threshold ? tr::min_val(restitution_[i], restitution_[j]) : T {};
+		// A slow contact settles instead of bouncing: closing at or below the micro
+		// collision threshold (as hop), or no faster than twice what one tick of the
+		// acceleration pressing the two together produces. The second matters at large
+		// steps: a body held against a wall by gravity or a spring arrives each tick at
+		// about |a·n|·dt, which at 150 ms passes the fixed threshold, and bouncing it
+		// elastically every tick fed energy in without bound. (The factor of two leaves
+		// room for a spring's acceleration being a tick stale.) At hop's usual 16 ms it
+		// changes nothing: twice a tick of gravity is 0.31 m/s.
+		T e {};
+		if (-vn > micro_collision_threshold) {
+			const T an = (ax_[i] - ax_[j]) * n.x + (ay_[i] - ay_[j]) * n.y + (az_[i] - az_[j]) * n.z;
+			const T pressed = an < T {} ? -(an + an) * dt : T {};
+			if (-vn > pressed)
+				e = tr::min_val(restitution_[i], restitution_[j]);
+		}
 		// The impulse reflects the velocity the sweep moves with, which leapfrog keeps
 		// at its mid-tick value: half a tick of gravity is in it however early or late
 		// in the tick the bounce really happened. A bounce at time τ·dt should have

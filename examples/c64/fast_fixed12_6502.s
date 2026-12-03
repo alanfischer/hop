@@ -42,6 +42,81 @@ fast_mul12_6502:
 	ora mos8(__rc6)
 	ora mos8(__rc7)
 	beq .Lzero
+; So is multiplying by exactly +1 or -1 (raw $001000 or $FFF000; face normals are
+; unit axes): a*1 = a and a*-1 = -a exactly, rounding included.
+	lda mos8(__rc4)
+	bne .Lb_not_unit
+	lda mos8(__rc5)
+	cmp #$10
+	bne .Lb_try_minus
+	lda mos8(__rc6)
+	ora mos8(__rc7)
+	bne .Lb_not_unit
+	lda mos8(__rc8)		; b = +1: a, whose top bytes are still in __rc2, __rc3
+	ldx mos8(__rc9)
+	rts
+.Lb_try_minus:
+	cmp #$f0
+	bne .Lb_not_unit
+	lda mos8(__rc6)
+	and mos8(__rc7)
+	cmp #$ff
+	bne .Lb_not_unit
+	lda mos8(__rc8)		; b = -1: -a
+	sta mos8(__rc12)
+	lda mos8(__rc9)
+	sta mos8(__rc13)
+	lda mos8(__rc2)
+	sta mos8(__rc14)
+	jmp .Lunit_negate
+.Lb_not_unit:
+	lda mos8(__rc8)
+	bne .La_not_unit
+	lda mos8(__rc9)
+	cmp #$10
+	bne .La_try_minus
+	lda mos8(__rc2)
+	ora mos8(__rc3)
+	bne .La_not_unit
+	lda mos8(__rc6)		; a = +1: b
+	sta mos8(__rc2)
+	lda mos8(__rc7)
+	sta mos8(__rc3)
+	ldx mos8(__rc5)
+	lda mos8(__rc4)
+	rts
+.La_try_minus:
+	cmp #$f0
+	bne .La_not_unit
+	lda mos8(__rc2)
+	and mos8(__rc3)
+	cmp #$ff
+	bne .La_not_unit
+	lda mos8(__rc4)		; a = -1: -b
+	sta mos8(__rc12)
+	lda mos8(__rc5)
+	sta mos8(__rc13)
+	lda mos8(__rc6)
+	sta mos8(__rc14)
+.Lunit_negate:			; -(__rc12..__rc14), wrapped to 24 bits and sign-extended
+	sec
+	lda #0
+	sbc mos8(__rc12)
+	sta mos8(__rc12)
+	lda #0
+	sbc mos8(__rc13)
+	tax
+	lda #0
+	sbc mos8(__rc14)
+	sta mos8(__rc2)
+	cmp #$80
+	lda #0
+	adc #$ff
+	eor #$ff
+	sta mos8(__rc3)
+	lda mos8(__rc12)
+	rts
+.La_not_unit:
 	lda mos8(__rc2)
 	sta mos8(__rc10)
 	lda mos8(__rc3)		; sign of the product: bit 7 of (a ^ b)
