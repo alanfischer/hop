@@ -139,7 +139,20 @@ public:
 	}
 	const vec3<T> & get_gravity() const { return gravity_; }
 
-	void set_manager(manager<T> * m) { manager_ = m; }
+	// Attaching a manager tells it about every solid already added (manager::solid_added),
+	// and detaching one tells it they are gone, so the order of set_manager and
+	// add_solid doesn't matter.
+	void set_manager(manager<T> * m) {
+		if (m == manager_)
+			return;
+		if (manager_)
+			for (auto & s : solids_)
+				manager_->solid_removed(s.get());
+		manager_ = m;
+		if (manager_)
+			for (auto & s : solids_)
+				manager_->solid_added(s.get());
+	}
 	manager<T> * get_manager() const { return manager_; }
 
 	// Solid management
@@ -156,6 +169,8 @@ public:
 		s->activate();
 		spacial_collection_.resize(solids_.size());
 		pushout_collection_.resize(solids_.size());
+		if (manager_)
+			manager_->solid_added(s.get());
 	}
 
 	void remove_solid(std::shared_ptr<solid<T>> s) {
@@ -191,6 +206,8 @@ public:
 			}
 		}
 
+		if (manager_)
+			manager_->solid_removed(s.get());
 		s->internal_set_simulator(nullptr);
 		solids_.erase(std::remove(solids_.begin(), solids_.end(), s), solids_.end());
 	}

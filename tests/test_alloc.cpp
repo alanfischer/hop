@@ -62,8 +62,7 @@ static long warm_allocations(contact_mode mode, int count, bool spheres, int tic
 	floor->add_shape(std::make_shared<shape<T>>(aa_box<T>(v(-50, -1, -50), v(50, 0, 50))));
 	floor->set_infinite_mass();
 	floor->set_coefficient_of_gravity(T {});
-	sim.add_solid(floor);
-	bvh.add_solid(floor.get(), true);
+	sim.add_solid(floor);  // registered with bvh by the simulator, as static
 
 	std::vector<std::shared_ptr<solid<T>>> bodies;
 	for (int i = 0; i < count; ++i) {
@@ -74,7 +73,6 @@ static long warm_allocations(contact_mode mode, int count, bool spheres, int tic
 		s->set_position(v((i % 8) * .8 - 2.8, .5 + (i / 64) * .8, ((i / 8) % 8) * .8 - 2.8));
 		s->set_angular_velocity(v(i % 3, 1, i % 5));
 		sim.add_solid(s);
-		bvh.add_solid(s.get(), false);
 		if (i % 4) {
 			auto c = std::make_shared<constraint<T>>(bodies.back(), s);
 			c->set_type(constraint<T>::type::rigid);

@@ -6,6 +6,7 @@
 #include <hop/solid.h>
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,13 +21,20 @@ namespace hop {
 //
 // Usage:
 //   bvh_manager<float> mgr;
-//   mgr.add_solid(static_wall, true);
-//   mgr.add_solid(player, false);
 //   simulator.set_manager(&mgr);
+//   simulator.add_solid(wall);    // registered here too, as static (infinite mass)
+//   simulator.add_solid(player);  // ...and as dynamic
 //
-// Static BVH: call rebuild() after adding/removing static solids, or it
-// rebuilds lazily on the next query. If a "static" solid's world_bound
-// changes — e.g., the caller moves it or reshapes it — call mark_dirty().
+// The simulator registers every solid it holds (manager::solid_added) and drops
+// the ones it removes, so nothing is added twice. A solid with infinite mass at the
+// time it is added goes in the static tree, anything else in the dynamic one;
+// add_solid(s, is_static) moves a solid to the other tree, for an infinite-mass
+// body the game moves every tick (a lift, a door) or a finite-mass one that never
+// moves.
+//
+// Static BVH: rebuilt lazily on the next query after a static add/remove. A static
+// solid whose world_bound changes is noticed at the start of the next tick and the
+// tree rebuilt then; call mark_dirty() to have a query between ticks see it.
 //
 // Dynamic BVH: refit happens automatically in pre_update(dt), so as
 // long as the simulator drives the tick the dynamic tree is always fresh
@@ -37,7 +45,18 @@ namespace hop {
 
 template <typename T> class bvh_manager : public manager<T> {
 public:
+	// Register `s` in the static or the dynamic tree. The simulator does this itself
+	// for every solid it holds (see solid_added), classifying by mass; call it to put a
+	// solid in the other tree. Registering a solid already in the asked-for tree does
+	// nothing, and one in the other tree moves.
 	void add_solid(solid<T> * s, bool is_static) {
+		auto found = tree_of_.find(s);
+		if (found != tree_of_.end()) {
+			if (found->second == is_static)
+				return;
+			remove_solid(s);
+		}
+		tree_of_[s] = is_static;
 		if (is_static) {
 			static_solids_.push_back(s);
 			dirty_ = true;
@@ -50,7 +69,10 @@ public:
 		order_dirty_ = true;
 	}
 
+	// Called by the simulator; calling it again for a solid already gone is harmless.
 	void remove_solid(solid<T> * s) {
+		if (tree_of_.erase(s) == 0)
+			return;
 		auto it_s = std::find(static_solids_.begin(), static_solids_.end(), s);
 		if (it_s != static_solids_.end()) {
 			static_solids_.erase(it_s);
@@ -82,7 +104,10 @@ public:
 
 	void rebuild() {
 		entries_.clear();
-		for (auto * s : static_solids_) {
+		static_bounds_.resize(static_solids_.size());
+		for (size_t i = 0; i < static_solids_.size(); ++i) {
+			auto * s = static_solids_[i];
+			static_bounds_[i] = s->get_world_bound();
 			if (s->get_shapes().empty())
 				continue;
 			entries_.push_back({ s->get_world_bound(), s });
@@ -253,6 +278,18 @@ public:
 	// dynamic_rebuild_period ticks to recover from drift; otherwise refit.
 	// Below threshold the linear scan is faster, so we skip the BVH work.
 	void pre_update(T dt) override {
+		// A static solid that moved since the static tree was built (a body the game
+		// moves while it has infinite mass) would be missed where it now is.
+		if (!dirty_ && static_cast<int>(static_solids_.size()) >= linear_scan_threshold) {
+			for (size_t i = 0; i < static_solids_.size(); ++i) {
+				const aa_box<T> & now = static_solids_[i]->get_world_bound();
+				const aa_box<T> & then = static_bounds_[i];
+				if (!(now.mins == then.mins) || !(now.maxs == then.maxs)) {
+					dirty_ = true;
+					break;
+				}
+			}
+		}
 		if (static_cast<int>(dynamic_solids_.size()) < linear_scan_threshold)
 			return;
 		// The order follows adds and removes and nothing else, so it is
@@ -276,6 +313,14 @@ public:
 	}
 	void post_update(solid<T> * s, T dt) override {}
 
+	// The simulator's membership notifications (manager.h): register by mass, unless
+	// the caller already chose a tree for this solid.
+	void solid_added(solid<T> * s) override {
+		if (tree_of_.count(s) == 0)
+			add_solid(s, s->has_infinite_mass());
+	}
+	void solid_removed(solid<T> * s) override { remove_solid(s); }
+
 	// Spatial-locality iteration order. Returned when the dynamic BVH is in
 	// active use — below that threshold the linear-scan fallback wouldn't
 	// have a meaningful order to suggest.
@@ -290,6 +335,8 @@ private:
 	std::vector<solid<T> *> dynamic_solids_;
 	std::vector<solid<T> *> iteration_order_;
 	std::vector<std::pair<aa_box<T>, solid<T> *>> entries_; // rebuild scratch
+	std::unordered_map<solid<T> *, bool> tree_of_;  // every registered solid -> is it in the static tree
+	std::vector<aa_box<T>> static_bounds_;  // static_solids_' world bounds when the static tree was built
 	bvh<T, solid<T> *> bvh_;
 	bvh<T, solid<T> *> dynamic_bvh_;
 	bool dirty_ = false;

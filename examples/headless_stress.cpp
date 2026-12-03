@@ -32,7 +32,6 @@ template <typename T> static float fl(T v) { return (float)ex::dbl(v); }
 
 template <typename T>
 static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
-                                                hop::bvh_manager<T> & bvh,
                                                 hop::aa_box<T> box,
                                                 hop::vec3<T> pos) {
 	auto w = std::make_shared<hop::solid<T>>();
@@ -43,8 +42,7 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	w->set_coefficient_of_dynamic_friction(ff<T>(WALL_FRICTION));
 	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
-	sim.add_solid(w);
-	bvh.add_solid(w.get(), true);
+	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
@@ -91,12 +89,12 @@ template <typename T> static int run(int argc, char ** argv) {
 	T half = fi(ROOM_HALF), hgt = fi(ROOM_HEIGHT), thick = fi(1), zero = T{};
 	T outer = half + thick;
 
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)), hop::vec3<T>());
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, zero), hop::vec3<T>(outer, outer, thick)), hop::vec3<T>(zero, zero, hgt));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)), hop::vec3<T>(-half, zero, zero));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)), hop::vec3<T>(half, zero, zero));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)), hop::vec3<T>(zero, -half, zero));
-	make_wall(sim, bvh, hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)), hop::vec3<T>(zero, half, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)), hop::vec3<T>());
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-outer, -outer, zero), hop::vec3<T>(outer, outer, thick)), hop::vec3<T>(zero, zero, hgt));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)), hop::vec3<T>(-half, zero, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)), hop::vec3<T>(half, zero, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)), hop::vec3<T>(zero, -half, zero));
+	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)), hop::vec3<T>(zero, half, zero));
 	bvh.rebuild();
 
 	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
@@ -120,7 +118,6 @@ template <typename T> static int run(int argc, char ** argv) {
 		s->set_velocity(hop::vec3<T>(ff(vx), ff(vy), ff(vz)));
 		s->activate();
 		sim.add_solid(s);
-		bvh.add_solid(s.get(), false);
 		spheres.push_back(std::move(s));
 	}
 

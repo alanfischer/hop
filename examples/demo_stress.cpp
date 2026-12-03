@@ -43,7 +43,6 @@ static Color heat_color(float speed) {
 
 template <typename T>
 static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
-                                                 hop::bvh_manager<T> & bvh,
                                                  hop::aa_box<T> box,
                                                  hop::vec3<T> pos) {
 	auto w = std::make_shared<hop::solid<T>>();
@@ -64,8 +63,7 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	w->set_coefficient_of_dynamic_friction(ff<T>(0.5f));
 	w->add_shape(std::make_shared<hop::shape<T>>(box));
 	w->set_position(pos);
-	sim.add_solid(w);
-	bvh.add_solid(w.get(), true);
+	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
@@ -107,22 +105,22 @@ template <typename T> static void run(bool headless, int steps) {
 	// sphere a sideways impulse that doesn't resolve the floor overlap.
 	T outer = half + thick;
 
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-outer, -outer, -thick), hop::vec3<T>(outer, outer, zero)),
 	    hop::vec3<T>());                                                         // floor
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-outer, -outer, zero), hop::vec3<T>(outer, outer, thick)),
 	    hop::vec3<T>(zero, zero, hgt));                                          // ceiling
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-thick, -half, zero), hop::vec3<T>(zero, half, hgt)),
 	    hop::vec3<T>(-half, zero, zero));                                        // -X
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(zero, -half, zero), hop::vec3<T>(thick, half, hgt)),
 	    hop::vec3<T>(half, zero, zero));                                         // +X
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, -thick, zero), hop::vec3<T>(half, zero, hgt)),
 	    hop::vec3<T>(zero, -half, zero));                                        // -Y
-	make_wall(sim, bvh,
+	make_wall(sim,
 	    hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)),
 	    hop::vec3<T>(zero, half, zero));                                         // +Y
 	bvh.rebuild();
@@ -169,7 +167,6 @@ template <typename T> static void run(bool headless, int steps) {
 		s->set_velocity(hop::vec3<T>(ff<T>(vx), ff<T>(vy), ff<T>(vz)));
 		s->activate();
 		sim.add_solid(s);
-		bvh.add_solid(s.get(), false);
 		spheres.push_back(std::move(s));
 	}
 
