@@ -1,8 +1,8 @@
 # hop on a Commodore 64: a log
 
-How hop's bounce demo went from "could this run on a C64?" to a 37 KB 6502 program
-that simulates the room at a third of real time, bit-identical to the same code on a
-PC. Every number here was measured on llvm-mos's cycle-counting 6502 simulator
+How hop's bounce demo went from "could this run on a C64?" to a 38 KB 6502 program
+that shows the room at 15 frames a second, moving at 57% of real time, bit-identical
+to the same code on a PC. Every number here was measured on llvm-mos's cycle-counting 6502 simulator
 (`mos-sim`), or with host-side instrumentation; where something was estimated, it says
 so. The wrong turns are kept in, because they were the instructive part.
 
@@ -67,7 +67,8 @@ The other cause: truncating multiplies bias every `v·dt` toward −∞, and a p
 elastic ball lost 0.5% of its height per bounce in Q12.12, 5% in Q8.8. Round-to-nearest
 fixed Q12.12 exactly. Q8.8 with rounding instead *gained* energy and let the octahedron
 sink into the floor: its 1/√3 face normals are too coarse at 8 fraction bits. Q8.8 was
-dropped.
+dropped. (It came back for `hop::lite`, which has neither rotation nor those normals:
+section 13.)
 
 A small C++ trap cost an hour here: `const bool rnd = !std::is_constant_evaluated() &&
 flag;` is always false. Initializing a `const bool` is itself a manifestly
@@ -325,14 +326,147 @@ next tick): physics 326k, projection 47k, and per frame 29k for the line list, 6
 erase and 64k to draw. That's 687k cycles: 2.9 frames a second, the scene moving at
 29% of real time.
 
+## 12. Faster frames
+
+At 2.9 frames a second the picture, not the physics, was the bottleneck: 2 × 128k of
+the 687k a tick went on erasing and drawing lines. In order:
+
+- **The line drawer, rewritten** from a `mos-sim --profile` that said 35% of its time
+  went on setting up each line (244 cycles, for lines ~9 pixels long). The pixel loops
+  are now unrolled by bit along x and by row along y, so they test where they are only
+  at a cell's edge, and keep the carry set so the error's step needs no `sec`. Each
+  line's setup jumps straight to its loop by the signs of dx and dy. Draw and erase
+  each went from 64,500 to 50,500 cycles a frame, the same pixels bit for bit.
+- **Buffers switched by the raster interrupt.** The loop used to wait for the bottom
+  border before each switch: 27,000 cycles a tick. Now it builds the next frame's
+  lines, then hands the switch to the interrupt, and by then the last frame has been
+  shown: 12 cycles a tick spent waiting, 1,300 in the interrupt. That took a third line
+  list: two say what each buffer shows, the third holds the next frame.
+- **`memcpy` and `memset` in assembly.** The compiler zeroes and copies small arrays and
+  vectors in the sweeps by calling them, ~88 times a tick, and the SDK's take ~35 cycles
+  a byte: 10% of the physics. Replacements at 11 and 16 cycles a byte took the physics
+  from 349,500 to 325,000 cycles a tick.
+- **Fixed point left unset by default, like `float`.** Most of that zeroing wasn't needed
+  at all: `fixed12`, `fixed16` and `fixed32` zeroed themselves when default-constructed,
+  so every scratch array in the sweeps was cleared before being written, a `memset` call
+  each, ~40 a tick. Now `T x;` is unset and `T x {}` is zero, which hop's generic code
+  already had to allow for, since it also runs in `float`. Physics 325,000 to 315,000; on
+  a PC, nothing measurable.
+- **Sprites.** The VIC's eight hardware sprites cost nothing to draw or erase. The three
+  spheres went first, as circles drawn once at startup (92 lines a frame to 56: 3.7
+  frames a second). Then the octahedron and the two capsules, drawn by the Python
+  script into doubled sprites at 8 sizes and copied in only when a body changes size.
+  The capsules were too long for one sprite and took two each, which used up all eight;
+  the box stayed as lines (16 lines a frame). Each buffer needs its own eight, since
+  the VIC reads sprites from the bank it shows. The interrupt moves them as it switches
+  buffers.
+- **The scene shipped built.** Building the world on the C64 was ~6 KB of code that ran
+  once. The simulator builds it now and writes its non-zero bytes (932) for the program
+  to copy in: 38,460 bytes to 35,928.
+- **Several frames a tick.** Frames between two ticks are interpolated; at first that
+  was a multiply per byte per frame, a library call on the 6502, 11,000 cycles a frame.
+  Worked out once a tick as steps that each frame adds, it costs next to nothing. Four
+  frames per 200 ms tick: 7.3 frames a second, the scene at 37% of real time.
+
+Tried and dropped: the bounce response in assembly (bit-exact, 313,000 cycles a tick
+against the C's 314,000: its multiplies were already assembly, and the glue around them
+is mostly operands moving in and out, which the assembly paid too), and caching the
+box's scaled outline between frames (its size changes too often for a cache to pay).
+
+## 13. fixed8, for the frame rate
+
+At 7.3 frames a second the physics was the bulk of a tick again: 1.57M cycles per
+simulated second in `fixed12`, about 314,000 of the 539,000 a 200 ms tick cost. The
+goal was a higher frame rate, so the next lever was the size of every number. Section 2
+had dropped Q8.8 for the full simulator, for two reasons: rotation overflowed it, and
+the octahedron's 1/√3 face normals were too coarse. `hop::lite` has neither: nothing
+rotates, every face is axis-aligned, and the octahedron collides as a sphere. The same
+table had shown Q8.8 with no multiply overflows at all once rotation was off.
+
+`hop::fixed8` is `fixed12`'s design at half the bytes: an `int16_t` raw value wrapped to
+16 bits by every operation, ±128 m at 3.9 mm, a multiply rounded to nearest (ties up), a
+divide that truncates and saturates on zero, an exact square root, none needing more
+than 32 bits. Two things in lite had to change. Its edge sweep scales a short move up
+by 2^k to keep precision when squaring it, and 2^10 overflows ±128, so in `fixed8` it
+stops at 2^6. And the test's "stuck" check counted a body resting on the floor as stuck,
+because leapfrog leaves half a tick of gravity in a resting body's velocity. That had
+been wrong for `fixed12` and `double` too, and only long runs that came to rest showed it.
+
+The first result was worse, not better: in plain C, `fixed8` took 2.81M cycles per
+simulated second against `fixed12`'s 1.57M. Partly that's the step: `fixed8` is stable
+for minutes at 150 ms, but at 200 ms the scene ran away after ~200 s, so it needs a
+third more ticks. Mostly it was llvm-mos's general 32-bit multiply. With `fixed8`'s
+multiply (at most four 8×8 quarter-square products, ~400 cycles), divide and square
+root in assembly, it came to 1.07M. With lite's broadphase, kick and bounds refresh in
+16-bit assembly (the Python generator, now parametrized by value width), 0.86M. The
+smaller code left room for `-O2`: 0.83M, the physics alone at 118% of real time.
+
+The demo, four frames per 150 ms tick: 365,000 cycles a tick, 10.8 frames a second,
+the scene at 40% of real time. `-DBOUNCE_FIXED12` still builds the `fixed12` version.
+
+## 14. The trigger pad, on the C64
+
+The full demo tints a body yellow while it touches the trigger pad; the C64 version
+didn't, because nothing asked. The sprites' colours were set once at startup.
+
+lite has the test, `world::overlaps`. Calling it once a tick for each body went over
+memory by 319 bytes: in `fixed8` it is 1 KB of 6502 code, because every add and
+subtract saturates through 32 bits, and its loop another 400. The obvious rewrites were
+worse: the same arithmetic in the renderer came to 2 KB, and on raw integers still
+1.5 KB, most of it copying the bodies' indices to the stack and reaching each world
+field through a pointer, all for colliders that never change. What fitted was
+different: the bodies' sizes, named once in `bounce_scene.h` and used by both the scene
+and the renderer, so each body's reach is worked out at compile time. The test runs
+inside the projection, which reads the positions anyway, rejects a body away from the
+pad axis by axis with no multiply, and squares in 16 bits: 380 bytes.
+
+It also had to give lite's answers exactly. The first version, with exact squares,
+disagreed at tick 110: lite rounds each product to 1/256. Adding the millimetre sizes
+before converting them could round differently from lite's sum of converted ones,
+too. Both now follow lite. The host preview checks every tick against
+`world::overlaps`. The colours travel with the sprites' positions, and the interrupt
+writes them at the same switch.
+
+One more lesson: the emulator check ran 9 frames, and no sprite's body touches the pad
+before frame 121, so a check that passed said nothing about the colours. It runs 150 frames
+now.
+
+## 15. Every body a sprite
+
+That left the box as the one body without a highlight: it was drawn as lines into the
+bitmap, where colour is per 8×8 cell and shared with the room's lines, and all eight
+sprites were taken. A doubled sprite is at most 48×42 screen pixels. Over 20 minutes
+of running, the largest each body got was: box 37×39, leash 52×22, pendulum 22×59. So
+the room is now drawn at 90% of the size that fills the screen. The leash fits one
+sprite, the box takes the one that frees, and the pendulum keeps two.
+
+The table script works out how near the camera each body can get, from the walls and,
+for the leash, its 3 m rope (a hard limit in lite). A sprite image need only fit sizes
+its body can reach. The box fits everywhere, the room's nearest corner included. The
+leash fits up to the largest size seen in those 20 minutes; nearer, at the end of its
+rope, it would be drawn up to 12% small. Fitting it everywhere would mean drawing the
+whole room at 78%.
+
+The box joining the pad test found a bug in it. The early-out rejected any gap larger
+than the radii, but in `fixed8` a gap of up to 11/256 m squares to zero, and the box
+and the pad both have radius 0, so lite counts the box as touching from 4 cm away. The
+cutoff is now worked out from the rounded squares. 2 million random positions per
+number type agree with `world::overlaps`.
+
+With every body a sprite, a frame draws only the four springs and ropes, 4 lines
+instead of 16, and a frame went from ~44,000 cycles to ~18,000. Four frames per 150 ms
+tick: 261,000 cycles a tick, 15.1 frames a second, the scene at 57% of real time. Six
+frames a tick give 19.5 frames a second, with the scene at 49%.
+
 ## Where it stands
 
 | | |
 |---|---|
-| the C64 program | `bounce.prg`, 37 KB; run on an emulated C64, not yet on VICE or hardware |
-| physics alone | 1.75M cycles per simulated second at 200 ms steps: 56% of real time on a PAL C64 (62% at `-O2`) |
-| with the wireframe, two frames a tick | 687k cycles a tick: 2.9 frames a second, 29% of real time |
-| correctness | positions bit-identical to a PC run, every tick; frames bit-identical to the host preview |
+| the C64 program | `bounce.prg`, 38 KB (413 bytes left); run on an emulated C64, not yet on VICE or hardware |
+| physics alone | `fixed8` at 150 ms steps: 0.83M cycles per simulated second, 118% of real time on a PAL C64 |
+| with the picture, four frames a tick | 261k cycles a tick: 15.1 frames a second, 57% of real time |
+| correctness | positions bit-identical to a PC run, every tick; frames, sprites and colours bit-identical to the host preview; the pad test identical to lite's |
 | vs. full hop | ~230 KB of executed code and an estimated 3–6 s per tick |
 
-The code is in `include/hop/lite.h`, `include/hop/fixed12.h` and `examples/c64/`.
+The code is in `include/hop/lite.h`, `include/hop/fixed8.h`, `include/hop/fixed12.h` and
+`examples/c64/`.
