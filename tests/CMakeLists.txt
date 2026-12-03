@@ -19,6 +19,16 @@ add_executable(test_fixed12 test_fixed12.cpp)
 target_link_libraries(test_fixed12 PRIVATE hop)
 add_test(NAME test_fixed12 COMMAND test_fixed12)
 
+# fixed12 with a platform multiply plugged in through HOP_FIXED12_MUL_RAW: the C64
+# example's table multiply (whose 6502 assembly twin it checks on the simulator). The
+# fixed12 suite must pass unchanged on it, and it must match mul_raw bit for bit.
+add_executable(test_fixed12_hooked test_fixed12_hooked.cpp)
+target_link_libraries(test_fixed12_hooked PRIVATE hop)
+add_test(NAME test_fixed12_hooked COMMAND test_fixed12_hooked)
+add_executable(test_fast_mul12 ${CMAKE_SOURCE_DIR}/examples/c64/test_fast_mul12.cpp)
+target_link_libraries(test_fast_mul12 PRIVATE hop)
+add_test(NAME test_fast_mul12 COMMAND test_fast_mul12)
+
 add_executable(test_lite test_lite.cpp)
 target_link_libraries(test_lite PRIVATE hop)
 add_test(NAME test_lite COMMAND test_lite)

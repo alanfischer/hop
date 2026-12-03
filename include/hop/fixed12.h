@@ -52,7 +52,16 @@ struct fixed12 {
 	constexpr float to_float() const { return static_cast<float>(raw) / static_cast<float>(one_raw); }
 
 	// a·b / 2^12, rounded to nearest (ties toward +∞).
+	//
+	// An 8-bit target can supply a faster routine with the same result by defining
+	// HOP_FIXED12_MUL_RAW as its name (declared before this header): a 64-bit multiply
+	// costs llvm-mos ~5,700 cycles, a table multiply under a thousand. See
+	// examples/c64/fast_mul12.h.
 	static constexpr int32_t mul_raw(int32_t a, int32_t b) {
+#if defined(HOP_FIXED12_MUL_RAW)
+		if (!__builtin_is_constant_evaluated())
+			return HOP_FIXED12_MUL_RAW(a, b);
+#endif
 		return wrap64((static_cast<int64_t>(a) * b + (int64_t(1) << (bits - 1))) >> bits);
 	}
 	// a·2^12 / b, truncated toward zero; division by zero saturates.

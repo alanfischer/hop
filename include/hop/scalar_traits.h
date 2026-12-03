@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <type_traits>
 #include <hop/fixed12.h>
 #include <hop/fixed16.h>
 #include <hop/fixed32.h>
