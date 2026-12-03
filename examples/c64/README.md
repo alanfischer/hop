@@ -14,14 +14,14 @@ alternating between two bitmaps so nothing is seen half drawn. Measured with
 
 | per 200 ms tick | cycles |
 |---|---|
-| physics | 324,000 |
+| physics | 302,000 |
 | projecting the 7 moving bodies | 47,000 |
-| per frame: the line list (92 lines) | 29,000 |
+| per frame: the line list (92 lines) | 28,000 |
 | per frame: erasing the last frame in this buffer | 50,000 |
 | per frame: drawing (~840 pixels) | 50,000 |
-| **total, two frames** | **629,000**: 3.1 frames a second, the scene moving at 31% of real time |
+| **total, two frames** | **606,000**: 3.3 frames a second, the scene moving at 33% of real time |
 
-One frame a tick (`-DFRAMES_PER_TICK=1`) comes to 39% of real time, at 2.0 frames a
+One frame a tick (`-DFRAMES_PER_TICK=1`) comes to 41% of real time, at 2.1 frames a
 second.
 
 The simulator has no screen to wait for. On the C64, the raster interrupt switches
@@ -83,8 +83,8 @@ stable up to 250 ms):
 | | |
 |---|---|
 | code + data (whole program, with `printf`) | 39 KB at `-Oz` |
-| cycles per tick, mean / worst | 350,000 / 732,000 |
-| cycles per simulated second | 1.75 million: the physics runs at 56% of real time on a PAL C64 (~985,000 cycles a second) |
+| cycles per tick, mean / worst | 325,000 / 670,000 |
+| cycles per simulated second | 1.63 million: the physics runs at 60% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 The first version took 532,000 cycles a tick. What halved it, found with
@@ -116,8 +116,15 @@ acceleration settles instead of bouncing (without that the scene blew up past
 | divide and square root a byte of radicand or dividend at a time | 1,849,000 |
 | the narrowphase sweeps arrays directly, without copying vectors or returning a hit | 1,835,000 |
 | multiply takes four products, not nine, when both operands are under 16 in magnitude (99% of them) | 1,748,000 |
+| `memcpy` and `memset` in assembly, fast for under 129 bytes (`mem_6502.s`) | 1,625,000 |
 
-`-O2` makes it 62% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
+The compiler zeroes and copies small arrays and vectors (a `fixed12` starts at zero)
+by calling `memset` and `memcpy`, ~66 and ~22 times a tick, from the sweeps. The
+SDK's take ~35 cycles a byte; they came to 10% of the physics' cycles. Their
+replacements take 11 and 16 cycles a byte, and 4% (12,000 and 3,000 cycles a tick):
+what's left is zeroing and copying that `lite.h`'s arrays don't need.
+
+`-O2` makes it 63% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
 than it looked in a profile with every step forced out of line, and the assembly
 version came out slower.
 
@@ -136,7 +143,8 @@ Get the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk/releases) and pu
 That builds `bench_6502.cpp` for the simulator and for the host, runs both, and checks
 they agree. `./build.sh check` tests the assembly arithmetic on the simulator: the
 multiply against its C twin, the divide and square root against hop's own code (twice:
-the second time with the multiply's tables filled at startup, as on the C64).
+the second time with the multiply's tables filled at startup, as on the C64); and
+`memcpy` and `memset` against byte loops.
 
 ```bash
 ./build.sh render
@@ -186,6 +194,8 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
   `{px+1}`-style placeholders into patch sites and writes the table `fast_lite_bind`
   walks; edit the templates there and rerun it.
 - `compat/cmath` — the llvm-mos SDK has no `<cmath>`; hop only needs the declarations.
+- `mem_6502.s` — `memcpy` and `memset` in assembly, in place of the SDK's (which are
+  weak symbols); `test_mem_6502.cpp` checks them against byte loops.
 - `bounce_c64.cpp`, `c64.ld`, `c64_start.s` — the C64 program, its memory map, and the
   routine that takes the machine over from the KERNAL, with the raster interrupt that
   switches buffers.

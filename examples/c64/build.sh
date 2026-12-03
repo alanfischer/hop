@@ -5,7 +5,8 @@
 #
 #   ./build.sh          the bounce scene on the 6502 simulator: cycles per tick, and
 #                       a bit-for-bit comparison with the same scene run on the host
-#   ./build.sh check    the assembly arithmetic against its references, on the simulator
+#   ./build.sh check    the assembly arithmetic against its references, and memcpy and
+#                       memset against byte loops, on the simulator
 #   ./build.sh render   the renderer on the simulator: its assembly against its C++,
 #                       cycles per frame, and every frame compared with the host's
 #   ./build.sh c64      bounce.prg, the demo for a C64 (or an emulator such as VICE),
@@ -24,7 +25,7 @@ MOS_FLAGS="$MOS_FLAGS -DHOP_FIXED12_MUL_RAW=fast_mul12 -DHOP_FIXED12_DIV_RAW=fas
 # hop::lite's broadphase, kick and bounds refresh in 6502 assembly, likewise.
 MOS_FLAGS="$MOS_FLAGS -include fast_lite.h -DHOP_LITE_BIND=fast_lite_bind -DHOP_LITE_BROADPHASE=fast_broadphase_6502"
 MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK=fast_kick_6502 -DHOP_LITE_REFRESH_BOUNDS=fast_refresh_bounds_6502"
-MOS_SRC="fast_fixed12_6502.s fast_lite_6502.s"
+MOS_SRC="fast_fixed12_6502.s fast_lite_6502.s mem_6502.s"
 
 if [ "$1" = check ]; then
 	$CXX -std=c++17 -O2 -I../../include test_fast_fixed12.cpp -o "$OUT/test_fast_fixed12"
@@ -34,6 +35,8 @@ if [ "$1" = check ]; then
 	echo "again, with the multiply's tables worked out at startup (as on the C64):"
 	mos-sim-clang++ -std=c++17 -Os -I. -Icompat -I../../include -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 test_fast_fixed12_6502.cpp fast_fixed12_6502.s -o "$OUT/test_fast_fixed12_6502_rt.sim"
 	mos-sim "$OUT/test_fast_fixed12_6502_rt.sim"
+	mos-sim-clang++ -std=c++17 -Os test_mem_6502.cpp mem_6502.s -o "$OUT/test_mem_6502.sim"
+	mos-sim "$OUT/test_mem_6502.sim"
 	exit
 fi
 
