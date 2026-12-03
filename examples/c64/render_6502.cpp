@@ -122,10 +122,10 @@ int main() {
 	if (bad || bad_outlines) return 1;
 #endif
 #ifdef __mos__
-	alignas(bounce::scene<hop::fixed12>) static uint8_t storage[sizeof(bounce::scene<hop::fixed12>)];
+	alignas(built_scene) static uint8_t storage[sizeof(built_scene)];
 	auto & s = load_scene_image(storage);
 #else
-	static bounce::scene<hop::fixed12> s;
+	static bounce::scene<bounce::demo_scalar> s;
 	bounce::build(s);
 #endif
 	memset(buf, 0, sizeof buf);
@@ -144,7 +144,7 @@ int main() {
 	c64r::scene_view before = c64r::project_scene(s);
 	for (int tick = 0; tick < TICKS; ++tick) {
 		t = CLOCK();
-		s.world.update(hop::fixed12::from_milli(c64r::tick_milli));
+		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		c_physics += CLOCK() - t;
 		t = CLOCK();
 		const c64r::scene_view now = c64r::project_scene(s);

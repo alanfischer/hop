@@ -18,6 +18,16 @@
 
 namespace bounce {
 
+// The C64 demo's number type and physics step: fixed8, which needs steps of 150 ms or
+// less to stay stable for minutes, or (with -DBOUNCE_FIXED12) fixed12 at 200 ms.
+#if defined(BOUNCE_FIXED12)
+using demo_scalar = hop::fixed12;
+constexpr int demo_tick_milli = 200;
+#else
+using demo_scalar = hop::fixed8;
+constexpr int demo_tick_milli = 150;
+#endif
+
 template <typename T> struct scene {
 	using world_t = hop::lite::world<T, 16, 8>;
 	world_t world;

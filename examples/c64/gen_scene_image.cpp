@@ -15,7 +15,7 @@
 
 #include "bounce_scene.h"
 
-using scene_t = bounce::scene<hop::fixed12>;
+using scene_t = bounce::scene<bounce::demo_scalar>;
 alignas(scene_t) static uint8_t storage[sizeof(scene_t)];
 
 int main() {

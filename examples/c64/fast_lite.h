@@ -4,6 +4,9 @@
 // plugged in through lite's hooks. Include this header first and compile with
 //   -DHOP_LITE_BIND=fast_lite_bind -DHOP_LITE_BROADPHASE=fast_broadphase_6502
 //   -DHOP_LITE_KICK=fast_kick_6502 -DHOP_LITE_REFRESH_BOUNDS=fast_refresh_bounds_6502
+// and for a fixed8 world (fast_lite8_6502.s), -DHOP_LITE_BIND8=fast_lite_bind8,
+//   -DHOP_LITE_BROADPHASE8=fast_broadphase8_6502 -DHOP_LITE_KICK8=fast_kick8_6502
+//   -DHOP_LITE_REFRESH_BOUNDS8=fast_refresh_bounds8_6502
 // Each step gives exactly the same results as lite's own C++.
 
 #include <stddef.h>
@@ -15,12 +18,20 @@ namespace lite {
 struct world_arrays;
 struct broadphase_job;
 struct kick_job;
+struct world_arrays8;
+struct broadphase_job8;
+struct kick_job8;
 } // namespace lite
 } // namespace hop
 extern "C" void fast_lite_bind(const hop::lite::world_arrays * arrays);
 extern "C" uint8_t fast_broadphase_6502(const hop::lite::broadphase_job * job);
 extern "C" void fast_kick_6502(const hop::lite::kick_job * job);
 extern "C" void fast_refresh_bounds_6502(uint8_t i);
+// The same for a fixed8 world (fast_lite8_6502.s).
+extern "C" void fast_lite_bind8(const hop::lite::world_arrays8 * arrays);
+extern "C" uint8_t fast_broadphase8_6502(const hop::lite::broadphase_job8 * job);
+extern "C" void fast_kick8_6502(const hop::lite::kick_job8 * job);
+extern "C" void fast_refresh_bounds8_6502(uint8_t i);
 
 #include <hop/lite.h>
 
@@ -32,4 +43,9 @@ static_assert(offsetof(hop::lite::broadphase_job, out) == 12, "broadphase_job la
 static_assert(offsetof(hop::lite::broadphase_job, trigger_flag) == 16, "broadphase_job layout");
 static_assert(offsetof(hop::lite::kick_job, g) == 16, "kick_job layout");
 static_assert(offsetof(hop::lite::kick_job, skip) == 29, "kick_job layout");
+static_assert(offsetof(hop::lite::world_arrays8, flags) == 36, "world_arrays8 layout");
+static_assert(offsetof(hop::lite::broadphase_job8, out) == 6, "broadphase_job8 layout");
+static_assert(offsetof(hop::lite::broadphase_job8, trigger_flag) == 10, "broadphase_job8 layout");
+static_assert(offsetof(hop::lite::kick_job8, g) == 8, "kick_job8 layout");
+static_assert(offsetof(hop::lite::kick_job8, skip) == 15, "kick_job8 layout");
 #endif

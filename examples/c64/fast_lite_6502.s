@@ -122,7 +122,7 @@ fast_broadphase_6502:
 	lda bp_self
 	asl
 	asl
-	tax			; X = 4*self
+	tax			; X = self's offset
 ; axis z: the body p and e, and the sweep d, into scratch
 fl_site_0:
 	lda $ffff,x

@@ -20,12 +20,16 @@ OUT=${OUT:-build}
 mkdir -p "$OUT"
 
 # fixed12's multiply, divide and square root in 6502 assembly, plugged in through its hooks.
-MOS_FLAGS="-std=c++17 -Oz -Icompat -I../../include -include fast_fixed12.h"
+MOS_FLAGS="-std=c++17 -O2 -Icompat -I../../include -include fast_fixed12.h"
 MOS_FLAGS="$MOS_FLAGS -DHOP_FIXED12_MUL_RAW=fast_mul12 -DHOP_FIXED12_DIV_RAW=fast_div12 -DHOP_FIXED12_SQRT_RAW=fast_sqrt12"
+# fixed8's likewise (the demo's number type: see bounce_scene.h).
+MOS_FLAGS="$MOS_FLAGS -include fast_fixed8.h -DHOP_FIXED8_MUL_RAW=fast_mul8 -DHOP_FIXED8_DIV_RAW=fast_div8 -DHOP_FIXED8_SQRT_RAW=fast_sqrt8"
 # hop::lite's broadphase, kick and bounds refresh in 6502 assembly, likewise.
 MOS_FLAGS="$MOS_FLAGS -include fast_lite.h -DHOP_LITE_BIND=fast_lite_bind -DHOP_LITE_BROADPHASE=fast_broadphase_6502"
 MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK=fast_kick_6502 -DHOP_LITE_REFRESH_BOUNDS=fast_refresh_bounds_6502"
-MOS_SRC="fast_fixed12_6502.s fast_lite_6502.s mem_6502.s"
+MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_BIND8=fast_lite_bind8 -DHOP_LITE_BROADPHASE8=fast_broadphase8_6502"
+MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK8=fast_kick8_6502 -DHOP_LITE_REFRESH_BOUNDS8=fast_refresh_bounds8_6502"
+MOS_SRC="fast_fixed12_6502.s fast_fixed8_6502.s fast_lite_6502.s fast_lite8_6502.s mem_6502.s"
 
 if [ "$1" = check ]; then
 	$CXX -std=c++17 -O2 -I../../include test_fast_fixed12.cpp -o "$OUT/test_fast_fixed12"
@@ -35,6 +39,8 @@ if [ "$1" = check ]; then
 	echo "again, with the multiply's tables worked out at startup (as on the C64):"
 	mos-sim-clang++ -std=c++17 -Os -I. -Icompat -I../../include -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 test_fast_fixed12_6502.cpp fast_fixed12_6502.s -o "$OUT/test_fast_fixed12_6502_rt.sim"
 	mos-sim "$OUT/test_fast_fixed12_6502_rt.sim"
+	mos-sim-clang++ -std=c++17 -Os -I. -Icompat -I../../include test_fast_fixed8_6502.cpp fast_fixed8_6502.s fast_fixed12_6502.s -o "$OUT/test_fast_fixed8_6502.sim"
+	mos-sim "$OUT/test_fast_fixed8_6502.sim"
 	mos-sim-clang++ -std=c++17 -Os test_mem_6502.cpp mem_6502.s -o "$OUT/test_mem_6502.sim"
 	mos-sim "$OUT/test_mem_6502.sim"
 	exit

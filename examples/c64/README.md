@@ -1,42 +1,45 @@
 # hop on the Commodore 64
 
 `demo_bounce`'s room, simulated on a 6502 with [`hop::lite`](../../include/hop/lite.h) in
-[`fixed12`](../../include/hop/fixed12.h), built with the [llvm-mos](https://llvm-mos.org)
+[`fixed8`](../../include/hop/fixed8.h) (or [`fixed12`](../../include/hop/fixed12.h)), built with the [llvm-mos](https://llvm-mos.org)
 C++ compiler, and drawn as a wireframe in the C64's hi-res bitmap: `./build.sh c64`
 makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been run on
 `emu6502.py`, a small 6502 and C64 emulator written to check it (see Building).
 
 ## The demo
 
-Each 200 ms physics tick is shown as four frames, the last the tick itself and the
-others evenly between it and the one before, alternating between two bitmaps so
-nothing is seen half drawn. Every moving body but the box is a sprite, so a frame
-draws only 16 lines. Measured with `./build.sh render` on the simulator:
+The physics runs in `fixed8`, ticks of 150 ms. Each tick is shown as four frames,
+the last the tick itself and the others evenly between it and the one before,
+alternating between two bitmaps so nothing is seen half drawn. Every moving body but
+the box is a sprite, so a frame draws only 16 lines. Measured with `./build.sh
+render` on the simulator:
 
-| per 200 ms tick | cycles |
+| per 150 ms tick | cycles |
 |---|---|
-| physics | 295,000 |
-| projecting the 7 moving bodies, and the steps between ticks | 49,000 |
+| physics | 135,000 |
+| projecting the 7 moving bodies, and the steps between ticks | 52,000 |
 | per frame: the line list (16 lines) | 5,000 |
 | per frame: erasing the last frame in this buffer | 18,000 |
 | per frame: drawing (~385 pixels) | 18,000 |
-| per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 8,000 |
-| **total, four frames** | **539,000**: 7.3 frames a second, the scene moving at 37% of real time |
+| per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 3,000 |
+| **total, four frames** | **365,000**: 10.8 frames a second, the scene moving at 40% of real time |
 
 The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
-`TICK_MILLI` in `render.h`): a frame costs ~45,000-50,000 cycles, a tick ~345,000
-before its frames.
+`TICK_MILLI` in `render.h`; `fixed8` is stable for minutes at 150 ms and less, not
+at 200). A frame costs ~45,000-50,000 cycles, a tick ~190,000 before its frames
+(these at `-Oz`, the table above at `-O2`):
 
-| frames a tick | 200 ms ticks | 250 ms ticks |
+| frames a tick | 150 ms ticks | 100 ms ticks |
 |---|---|---|
-| 2 | 4.5 frames a second, 45% of real time | 3.9, 49% |
-| 3 | 5.9, 40% | 5.3, 44% |
-| 4 | 7.3, 37% | 6.6, 41% |
-| 6 | 9.2, 31% | 8.4, 35% |
+| 2 | 6.8 frames a second, 51% of real time | 7.1, 36% |
+| 3 | 8.6, 43% | 9.0, 30% |
+| 4 | 10.2, 38% | 10.7, 27% |
+| 6 | 12.1, 30% | 12.6, 21% |
 
-Before (two frames a tick): with the three spheres alone as sprites, 56 lines a
-frame, 3.7 frames a second at 37%; with every body drawn as lines, 92 lines, 3.3 at
-33%. Two things were tried and dropped: caching the box's scaled outline between
+Before, in `fixed12` at 200 ms ticks (still there with `-DBOUNCE_FIXED12`): 7.3 frames
+a second at 37% with four frames a tick; with two frames a tick and the three
+spheres alone as sprites, 56 lines a frame, 3.7 at 37%; with every body drawn as
+lines, 92 lines, 3.3 at 33%. Two things were tried and dropped: caching the box's scaled outline between
 frames (its size changes too often for the cache to pay), and interpolating each
 frame with a multiply per byte (a library call on the 6502: 11,000 cycles a frame;
 now the steps are worked out once a tick, and a frame adds them).
@@ -94,7 +97,7 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9E69` | the program (38 KB, `main` first; the rest spills past screen B) |
+| `$0801–$7FFF`, `$8540–$9BB4` | the program (37 KB, `main` first; the rest spills past screen B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -102,7 +105,7 @@ Memory, with the two bitmaps (`c64.ld`):
 
 The scene isn't built on the C64: building it is ~6 KB of code that runs once.
 `gen_scene_image.cpp` builds it on the simulator, with the same compiler and flags,
-and writes its bytes (932 of them: the non-zero runs) for the program to copy in.
+and writes its bytes (719 of them in `fixed8`: the non-zero runs) for the program to copy in.
 
 The program runs with all 64 KB as RAM (`$01 = $34`) and maps the I/O registers in only
 to touch them. Bitmap A sits under them, and the RAM under the KERNAL holds data, so
@@ -115,17 +118,28 @@ character set). The first version mapped the ROMs out in an earlier startup hook
 ## The physics
 
 Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 50 ticks of
-200 ms (the C64's step: hop's swept collision takes big ones, and the scene stays
-stable up to 250 ms):
+150 ms in `fixed8` (the C64's step: hop's swept collision takes big ones):
 
 | | |
 |---|---|
-| code + data (whole program, with `printf`) | 39 KB at `-Oz` |
-| cycles per tick, mean / worst | 315,000 / 640,000 |
-| cycles per simulated second | 1.57 million: the physics runs at 62% of real time on a PAL C64 (~985,000 cycles a second) |
+| code + data (whole program, with `printf`) | 34 KB at `-O2` |
+| cycles per tick, mean / worst | 138,000 / 324,000 |
+| cycles per simulated second | 830,000: the physics runs at 118% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
-The first version took 532,000 cycles a tick. What halved it, found with
+`fixed8` ([`hop::fixed8`](../../include/hop/fixed8.h)) is Q8.8 in 16 bits: ±128 m at
+3.9 mm, ample for a 6 m room, and every value half the bytes of `fixed12`'s to move,
+add and compare. Its multiply (`fast_fixed8_6502.s`) is at most four 8×8 products
+and keeps only 16 bits; lite's broadphase, kick and bounds refresh have `fixed8`
+versions too (`fast_lite8_6502.s`). Against `fixed12` at 200 ms (`-Oz`, as before):
+1.57 million cycles per simulated second; `fixed8` at 150 ms in plain C (llvm-mos's
+32-bit multiply): 2.81 million; with its arithmetic in assembly: 1.07 million; with
+lite's steps too: 0.86 million; at `-O2`: 0.83 million. The price: `fixed8` needs
+steps of 150 ms or less to stay stable for minutes (at 200 ms the scene ran away
+after ~200 s), and its edge sweep scales a short move up by at most 2^6, not 2^10.
+
+The history below is `fixed12`'s, at 200 ms ticks. The first version took 532,000
+cycles a tick. What halved it, found with
 `mos-sim --profile` (cycles per instruction address, mapped to functions and to the
 `lite.h` lines they were inlined from):
 
@@ -168,7 +182,7 @@ measurable: `hop_bench` in `float` and `fixed16` moves within its noise, ±4%. (
 swap of the two hits by index, rather than copying the best, was tried and dropped:
 llvm-mos reaches every field through a pointer then, 3% slower and 1.3 KB bigger.)
 
-`-O2` makes it 65% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
+`-O2` made `fixed12` 65% of real time for 6.4 KB more code, which the C64 couldn't spare then; `fixed8`'s smaller code leaves room for it. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
 than it looked in a profile with every step forced out of line, and the assembly
 version came out slower. So was the bounce response (`respond`), written in assembly
 from a generator like `fast_lite_6502.s`'s and bit-exact: 313,000 cycles a tick
@@ -194,8 +208,9 @@ Get the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk/releases) and pu
 That builds `bench_6502.cpp` for the simulator and for the host, runs both, and checks
 they agree. `./build.sh check` tests the assembly arithmetic on the simulator: the
 multiply against its C twin, the divide and square root against hop's own code (twice:
-the second time with the multiply's tables filled at startup, as on the C64); and
-`memcpy` and `memset` against byte loops.
+the second time with the multiply's tables filled at startup, as on the C64); `fixed8`'s
+multiply, divide and square root against hop's own; and `memcpy` and `memset` against
+byte loops.
 
 ```bash
 ./build.sh render
@@ -223,8 +238,9 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 
 ## Files
 
-- `bounce_scene.h` — the room and its bodies as a `hop::lite` world. The tests in
-  `tests/test_lite.cpp` run the same scene.
+- `bounce_scene.h` — the room and its bodies as a `hop::lite` world, and the demo's
+  number type and step (`fixed8` at 150 ms; `-DBOUNCE_FIXED12`: `fixed12` at 200 ms).
+  The tests in `tests/test_lite.cpp` run the same scene.
 - `bench_6502.cpp` — runs the scene, printing cycles and a position hash per tick.
 - `fast_fixed12.h`, `fast_fixed12_6502.s` — `fixed12` arithmetic in 6502 assembly,
   plugged in through `fixed12`'s `HOP_FIXED12_MUL_RAW`, `_DIV_RAW` and `_SQRT_RAW`
@@ -237,11 +253,16 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
   - square root: digit by digit a radicand byte at a time, keeping 2·root so each
     step's trial is a subtract with the carry clear, ~1,800 (hop's C version on the
     6502: ~5,300).
-- `fast_lite.h`, `fast_lite_6502.s` — `hop::lite`'s broadphase, kick and bounds refresh
-  in 6502 assembly, plugged in through lite's `HOP_LITE_*` hooks, giving the same
-  results as its C++. They address the world's arrays with absolute indexed loads
+- `fast_fixed8.h`, `fast_fixed8_6502.s` — `fixed8` arithmetic in 6502 assembly, through
+  its `HOP_FIXED8_*` hooks, the same bits as hop's own: multiply (at most four 8×8
+  products, ~400 cycles), divide (~1,400) and square root (~1,500).
+  `test_fast_fixed8_6502.cpp` checks them on the simulator against hop's C++.
+- `fast_lite.h`, `fast_lite_6502.s`, `fast_lite8_6502.s` — `hop::lite`'s broadphase,
+  kick and bounds refresh in 6502 assembly, for `fixed12` and `fixed8` worlds, plugged
+  in through lite's `HOP_LITE_*` and `HOP_LITE_*8` hooks, giving the same results as
+  its C++. They address the world's arrays with absolute indexed loads
   (`lda px+1,y`), whose operands `fast_lite_bind` patches with the arrays' addresses
-  when the world updates. The `.s` is generated by `gen_fast_lite.py`, which turns
+  when the world updates. Both `.s` files are generated by `gen_fast_lite.py`, which turns
   `{px+1}`-style placeholders into patch sites and writes the table `fast_lite_bind`
   walks; edit the templates there and rerun it.
 - `compat/cmath` — the llvm-mos SDK has no `<cmath>`; hop only needs the declarations.

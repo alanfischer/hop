@@ -23,10 +23,10 @@ static void reset_cycles() {}
 #define TICKS 50
 #endif
 #ifndef DT_MILLI
-#define DT_MILLI 200 // the C64's step: hop's swept collision takes big ones
+#define DT_MILLI bounce::demo_tick_milli // the C64's step: hop's swept collision takes big ones
 #endif
 
-using T = hop::fixed12;
+using T = bounce::demo_scalar;
 
 int main() {
 	static bounce::scene<T> s; // static: the 6502's stack is small

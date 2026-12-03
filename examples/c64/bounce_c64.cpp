@@ -53,7 +53,7 @@ void wait_shown() {
 	while (c64_flip) {}
 }
 
-using scene_t = bounce::scene<hop::fixed12>;
+using scene_t = bounce::scene<bounce::demo_scalar>;
 alignas(scene_t) uint8_t scene_storage[sizeof(scene_t)]; // in bss: not part of the .prg
 c64r::line_list lists[3];
 
@@ -112,7 +112,7 @@ int main() {
 	c64r::scene_view before = c64r::project_scene(s);
 	uint8_t back = 1;
 	for (;;) {
-		s.world.update(hop::fixed12::from_milli(c64r::tick_milli));
+		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
 		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {

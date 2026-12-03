@@ -8,7 +8,7 @@
 #include "bounce_scene.h"
 #include "scene_image.h" // written by gen_scene_image.cpp
 
-using built_scene = bounce::scene<hop::fixed12>;
+using built_scene = bounce::scene<bounce::demo_scalar>;
 static_assert(scene_image_size == sizeof(built_scene), "scene_image.h is this build's scene");
 
 inline built_scene & load_scene_image(uint8_t * storage) {

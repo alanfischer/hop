@@ -27,6 +27,12 @@ constexpr uint8_t width = 255, height = 199; // largest coordinates
 inline uint8_t clamp_to(int16_t v, uint8_t hi) { return v < 0 ? 0 : v > hi ? hi : uint8_t(v); }
 inline uint8_t clamp_to(int32_t v, uint8_t hi) { return v < 0 ? 0 : v > hi ? hi : uint8_t(v); }
 
+inline view project(const hop::vec3<fixed12> & p);
+// A fixed8 position as fixed12, exactly: 4 more fraction bits.
+inline view project(const hop::vec3<hop::fixed8> & p) {
+	auto widen = [](hop::fixed8 v) { return fixed12::from_raw(int32_t(uint32_t(int32_t(v.raw)) << 4)); };
+	return project(hop::vec3<fixed12>(widen(p.x), widen(p.y), widen(p.z)));
+}
 inline view project(const hop::vec3<fixed12> & p) {
 	const fixed12 dx = fixed12::from_raw(p.x.raw - target_x), dy = fixed12::from_raw(p.y.raw - target_y), dz = fixed12::from_raw(p.z.raw - target_z);
 	const fixed12 X = dx * fixed12::from_raw(right_x) + dy * fixed12::from_raw(right_y);
@@ -91,7 +97,7 @@ template <typename Scene> scene_view project_scene(const Scene & s) {
 #define FRAMES_PER_TICK 4
 #endif
 #ifndef TICK_MILLI
-#define TICK_MILLI 200
+#define TICK_MILLI bounce::demo_tick_milli
 #endif
 constexpr uint8_t frames_per_tick = FRAMES_PER_TICK;
 constexpr int tick_milli = TICK_MILLI;

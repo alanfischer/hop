@@ -12,6 +12,16 @@ Run it after editing the templates below: python3 gen_fast_lite.py
 """
 import re
 
+# The two variants: fixed12 worlds (4-byte array slots holding 24-bit values, the
+# fourth byte only sign extension) and fixed8 worlds (2-byte slots, 16-bit values).
+VARIANTS = {
+    'fixed12': dict(file='fast_lite_6502.s', suffix='', w=3, stride=4, ext=True,
+                    bp_out=12, kick_size=30, kick_gh=4, kick_g=16, kick_count=28, mul='fast_mul12_6502'),
+    'fixed8': dict(file='fast_lite8_6502.s', suffix='8', w=2, stride=2, ext=False,
+                   bp_out=6, kick_size=16, kick_gh=2, kick_g=8, kick_count=14, mul='fast_mul8_6502'),
+}
+V = VARIANTS['fixed12']  # the one being written
+
 # hop::lite::world_arrays: pointer offsets in the struct (2 bytes each on the 6502).
 VIEW = ['px', 'py', 'pz', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'ex', 'ey', 'ez',
         'lox', 'hix', 'loy', 'hiy', 'loz', 'hiz', 'flags']
@@ -127,7 +137,7 @@ BROADPHASE = '''\
 	.section .text.fast_broadphase_6502,"ax",@progbits
 	.globl fast_broadphase_6502
 fast_broadphase_6502:
-	ldy #12
+	ldy #{bp_out}
 	lda (__rc2),y
 	sta mos8(__rc4)
 	iny
@@ -143,9 +153,8 @@ fast_broadphase_6502:
 	lda (__rc2),y
 	sta bp_trig
 	lda bp_self
-	asl
-	asl
-	tax			; X = 4*self
+{index_shift}
+	tax			; X = self's offset
 {box_code}
 	lda #0
 	sta bp_found
@@ -161,8 +170,7 @@ fast_broadphase_6502:
 	jmp .Lbp_next
 .Lbp_solid:
 	txa
-	asl
-	asl
+{index_shift}
 	tay
 {test_code}
 	ldy bp_found		; a candidate
@@ -180,13 +188,13 @@ fast_broadphase_6502:
 
 	.section .bss.fast_broadphase_6502,"aw",@nobits
 bp_box:			; per axis z, x, y: hi (3 bytes) then lo (3 bytes)
-	.zero 18
+	.zero {box_size}
 bp_p:
-	.zero 3
+	.zero {w}
 bp_e:
-	.zero 3
+	.zero {w}
 bp_d:
-	.zero 3
+	.zero {w}
 bp_count:
 	.zero 1
 bp_self:
@@ -217,29 +225,28 @@ fast_kick_6502:
 	lda (__rc2),y
 	sta kk_job,y
 	iny
-	cpy #30
+	cpy #{kick_size}
 	bne .Lk_copy
 	lda #0
 	sta kk_i
-	lda kk_job+28
+	lda kk_job+{kick_count}
 	bne .Lk_loop
 	rts
 .Lk_loop:
 	ldx kk_i
 	lda {{flags}},x
-	and kk_job+29
+	and kk_job+{kick_skip}
 	beq .Lk_body
 	jmp .Lk_next
 .Lk_body:
 	txa
-	asl
-	asl
+{index_shift}
 	sta kk_off
 {axes}
 .Lk_next:
 	inc kk_i
 	lda kk_i
-	cmp kk_job+28
+	cmp kk_job+{kick_count}
 	beq .Lk_done
 	jmp .Lk_loop
 .Lk_done:
@@ -247,15 +254,15 @@ fast_kick_6502:
 
 	.section .bss.fast_kick_6502,"aw",@nobits
 kk_job:
-	.zero 30
+	.zero {kick_size}
 kk_i:
 	.zero 1
 kk_off:
 	.zero 1
 kk_a:
-	.zero 4
+	.zero {stride}
 kk_dv:
-	.zero 3
+	.zero {w}
 '''
 
 REFRESH = '''\
@@ -269,8 +276,7 @@ REFRESH = '''\
 	.section .text.fast_refresh_bounds_6502,"ax",@progbits
 	.globl fast_refresh_bounds_6502
 fast_refresh_bounds_6502:
-	asl
-	asl
+{index_shift}
 	tax
 {axes}
 	rts
@@ -278,53 +284,66 @@ fast_refresh_bounds_6502:
 
 
 def sign_extend_into(dest):
-    # A holds byte 2: byte 3 = $ff if its bit 7 is set, else 0.
+    # A holds byte 2: byte 3 = $ff if its bit 7 is set, else 0. (fixed8 has no byte 3.)
+    if not V['ext']:
+        return []
     return ['\tcmp #$80', '\tlda #0', '\tadc #$ff', '\teor #$ff', f'\tsta {dest}']
+
+
+def index_shift():
+    # body index to byte offset: times the slot size
+    return '\n'.join(['\tasl'] * (V['stride'] // 2))
 
 
 def kick_axes():
     out = []
+    w, st = V['w'], V['stride']
     for k, axis in enumerate('xyz'):
         a, v = 'a' + axis, 'v' + axis
-        g, gh = 16 + 4 * k, 4 + 4 * k
+        g, gh = V['kick_g'] + st * k, V['kick_gh'] + st * k
         out.append(f'; axis {axis}: a into kk_a')
         out.append('\tldy kk_off')
-        for b in range(4):
+        for b in range(st):
             out.append(f'\tlda {{{a}+{b}}},y')
             out.append(f'\tsta kk_a+{b}')
-        out.append('\tora kk_a+1')
-        out.append('\tora kk_a+2')
-        out.append('\tora kk_a')
+        # A holds the last byte copied: or in the others (fixed12's byte 3 is only sign)
+        out += [f'\tora kk_a+{b}' for b in range(1, st - 1)] + ['\tora kk_a']
         out.append(f'\tbne .Lk_{axis}_nz')
         out.append(f'\tjmp .Lk_{axis}_done')
         out.append(f'.Lk_{axis}_nz:\t\t; exactly gravity? then the precomputed g*h')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda kk_a+{b}')
             out.append(f'\tcmp kk_job+{g + b}')
             out.append(f'\tbne .Lk_{axis}_mul')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda kk_job+{gh + b}')
             out.append(f'\tsta kk_dv+{b}')
         out.append(f'\tjmp .Lk_{axis}_add')
         out.append(f'.Lk_{axis}_mul:\t\t; a*h')
-        for b in range(4):
-            out.append(f'\tlda kk_job+{b}')
-            out.append(f'\tsta mos8(__rc{4 + b})')
-        out.append('\tlda kk_a+2')
-        out.append('\tsta mos8(__rc2)')
-        out.append('\tlda kk_a+3')
-        out.append('\tsta mos8(__rc3)')
+        if V['ext']:  # fast_mul12_6502: a in A, X, __rc2, __rc3; h in __rc4 .. __rc7
+            for b in range(4):
+                out.append(f'\tlda kk_job+{b}')
+                out.append(f'\tsta mos8(__rc{4 + b})')
+            out.append('\tlda kk_a+2')
+            out.append('\tsta mos8(__rc2)')
+            out.append('\tlda kk_a+3')
+            out.append('\tsta mos8(__rc3)')
+        else:  # fast_mul8_6502: a in A, X; h in __rc2, __rc3
+            for b in range(2):
+                out.append(f'\tlda kk_job+{b}')
+                out.append(f'\tsta mos8(__rc{2 + b})')
         out.append('\tldx kk_a+1')
         out.append('\tlda kk_a')
-        out.append('\tjsr fast_mul12_6502')
+        out.append(f'\tjsr {V["mul"]}')
         out.append('\tsta kk_dv')
         out.append('\tstx kk_dv+1')
-        out.append('\tlda mos8(__rc2)')
-        out.append('\tsta kk_dv+2')
+        if V['ext']:
+            out.append('\tlda mos8(__rc2)')
+            out.append('\tsta kk_dv+2')
         out.append(f'.Lk_{axis}_add:\t\t; v += dv')
         out.append('\tldy kk_off')
         out.append('\tclc')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda {{{v}+{b}}},y')
             out.append(f'\tadc kk_dv+{b}')
             out.append(f'\tsta {{{v}+{b}}},y')
@@ -335,18 +354,19 @@ def kick_axes():
 
 def refresh_axes():
     out = []
+    w = V['w']
     for axis in 'xyz':
         p, e, lo, hi = 'p' + axis, 'e' + axis, 'lo' + axis, 'hi' + axis
         out.append(f'; axis {axis}: lo = p - e')
         out.append('\tsec')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda {{{p}+{b}}},x')
             out.append(f'\tsbc {{{e}+{b}}},x')
             out.append(f'\tsta {{{lo}+{b}}},x')
         out += sign_extend_into(f'{{{lo}+3}},x')
         out.append(f'; hi = p + e')
         out.append('\tclc')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda {{{p}+{b}}},x')
             out.append(f'\tadc {{{e}+{b}}},x')
             out.append(f'\tsta {{{hi}+{b}}},x')
@@ -356,54 +376,55 @@ def refresh_axes():
 
 def box_code():
     out = []
-    for k, (axis, doff) in enumerate((('z', 8), ('x', 0), ('y', 4))):
-        hi, lo = 6 * k, 6 * k + 3
+    w, st = V['w'], V['stride']
+    for k, (axis, doff) in enumerate((('z', 2 * st), ('x', 0), ('y', st))):
+        hi, lo = 2 * w * k, 2 * w * k + w
         p, e = 'p' + axis, 'e' + axis
         out.append(f'; axis {axis}: the body p and e, and the sweep d, into scratch')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda {{{p}+{b}}},x')
             out.append(f'\tsta bp_p+{b}')
             out.append(f'\tlda {{{e}+{b}}},x')
             out.append(f'\tsta bp_e+{b}')
         out.append(f'\tldy #{doff}')
-        for b in range(3):
+        for b in range(w):
             out.append('\tlda (__rc2),y')
             out.append(f'\tsta bp_d+{b}')
-            if b < 2:
+            if b < w - 1:
                 out.append('\tiny')
         # lo = (d < 0 ? p + d : p) - e;  hi = (d < 0 ? p : p + d) + e
-        out.append('\tlda bp_d+2')
+        out.append(f'\tlda bp_d+{w - 1}')
         out.append(f'\tbmi .Lbp_{axis}_neg')
         out.append('; d >= 0: lo = p - e, hi = p + d + e')
         out.append('\tsec')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda bp_p+{b}')
             out.append(f'\tsbc bp_e+{b}')
             out.append(f'\tsta bp_box+{lo + b}')
         out.append('\tclc')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda bp_p+{b}')
             out.append(f'\tadc bp_d+{b}')
             out.append(f'\tsta bp_box+{hi + b}')
         out.append('\tclc')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda bp_box+{hi + b}')
             out.append(f'\tadc bp_e+{b}')
             out.append(f'\tsta bp_box+{hi + b}')
         out.append(f'\tjmp .Lbp_{axis}_done')
         out.append(f'.Lbp_{axis}_neg:\t\t; d < 0: lo = p + d - e, hi = p + e')
         out.append('\tclc')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda bp_p+{b}')
             out.append(f'\tadc bp_d+{b}')
             out.append(f'\tsta bp_box+{lo + b}')
         out.append('\tsec')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda bp_box+{lo + b}')
             out.append(f'\tsbc bp_e+{b}')
             out.append(f'\tsta bp_box+{lo + b}')
         out.append('\tclc')
-        for b in range(3):
+        for b in range(w):
             out.append(f'\tlda bp_p+{b}')
             out.append(f'\tadc bp_e+{b}')
             out.append(f'\tsta bp_box+{hi + b}')
@@ -413,15 +434,13 @@ def box_code():
 
 def test_code():
     out = []
+    w = V['w']
     for k, axis in enumerate('zxy'):
-        hi, lo = 6 * k, 6 * k + 3
+        hi, lo = 2 * w * k, 2 * w * k + w
         out.append(f'; reject if the box ends below body j on {axis}: box hi < j lo')
-        out.append(f'\tlda bp_box+{hi}')
-        out.append(f'\tcmp {{lo{axis}+0}},y')
-        out.append(f'\tlda bp_box+{hi + 1}')
-        out.append(f'\tsbc {{lo{axis}+1}},y')
-        out.append(f'\tlda bp_box+{hi + 2}')
-        out.append(f'\tsbc {{lo{axis}+2}},y')
+        for b in range(w):
+            out.append(f'\tlda bp_box+{hi + b}')
+            out.append(f'\t{"cmp" if b == 0 else "sbc"} {{lo{axis}+{b}}},y')
         out.append(f'\tbvc .Lbp_{axis}a')
         out.append('\teor #$80')
         out.append(f'.Lbp_{axis}a:')
@@ -429,12 +448,9 @@ def test_code():
         out.append('\tjmp .Lbp_next')
         out.append(f'.Lbp_{axis}a_ok:')
         out.append(f'; or starts above it: j hi < box lo')
-        out.append(f'\tlda {{hi{axis}+0}},y')
-        out.append(f'\tcmp bp_box+{lo}')
-        out.append(f'\tlda {{hi{axis}+1}},y')
-        out.append(f'\tsbc bp_box+{lo + 1}')
-        out.append(f'\tlda {{hi{axis}+2}},y')
-        out.append(f'\tsbc bp_box+{lo + 2}')
+        for b in range(w):
+            out.append(f'\tlda {{hi{axis}+{b}}},y')
+            out.append(f'\t{"cmp" if b == 0 else "sbc"} bp_box+{lo + b}')
         out.append(f'\tbvc .Lbp_{axis}b')
         out.append('\teor #$80')
         out.append(f'.Lbp_{axis}b:')
@@ -444,9 +460,34 @@ def test_code():
     return '\n'.join(out)
 
 
-def main():
-    body = (BROADPHASE.format(box_code=box_code(), test_code=test_code()) + '\n' +
-            KICK.format(axes=kick_axes()) + '\n' + REFRESH.format(axes=refresh_axes()))
+# What changes in the fixed8 file besides the code: the exported names, and the words.
+FIXED8_RENAMES = [
+    ('fast_broadphase_6502', 'fast_broadphase8_6502'), ('fast_kick_6502', 'fast_kick8_6502'),
+    ('fast_refresh_bounds_6502', 'fast_refresh_bounds8_6502'), ('fast_lite_bind', 'fast_lite_bind8'),
+    ('fast_lite_sites', 'fast_lite8_sites'), ('a fixed12 world', 'a fixed8 world'),
+    ('hop::lite::broadphase_job', 'hop::lite::broadphase_job8'), ('hop::lite::kick_job', 'hop::lite::kick_job8'),
+    ('hop::lite::world_arrays', 'hop::lite::world_arrays8'),
+    ('broadphase_job: 0..11 d[3] (int32), 12 out, 14 count, 15 self, 16 trigger_flag.',
+     'broadphase_job8: 0..5 d[3] (int16), 6 out, 8 count, 9 self, 10 trigger_flag.'),
+    ('in 3-byte arithmetic (the values are 24\n; bits)', 'in 2-byte arithmetic (the values are 16\n; bits)'),
+    ('each is a 3-byte signed\n; subtract. X holds j, Y holds 4*j.', 'each is a 2-byte signed\n; subtract. X holds j, Y holds 2*j.'),
+    ('kick_job: 0 h, 4 gh[3], 16 g[3] (int32), 28 count, 29 skip.', 'kick_job8: 0 h, 2 gh[3], 8 g[3] (int16), 14 count, 15 skip.'),
+    ('call to fast_mul12_6502', 'call to fast_mul8_6502'),
+    ('hi (3 bytes) then lo (3 bytes)', 'hi (2 bytes) then lo (2 bytes)'),
+    ('each written as a full 4-byte\n; fixed12 (the fourth byte the sign extension, as fixed12\'s wrap leaves it).',
+     'each a 2-byte fixed8.'),
+    ("Arrays hold fixed12 values, 4 bytes each (the fourth only sign extension), so body\n; j's value is at 4*j.",
+     "Arrays hold fixed8 values, 2 bytes each, so body j's value is at 2*j."),
+]
+
+
+def write(variant):
+    global V
+    V = VARIANTS[variant]
+    fields = dict(index_shift=index_shift(), w=V['w'], stride=V['stride'], box_size=6 * V['w'], bp_out=V['bp_out'],
+                  kick_size=V['kick_size'], kick_count=V['kick_count'], kick_skip=V['kick_count'] + 1)
+    body = (BROADPHASE.format(box_code=box_code(), test_code=test_code(), **fields) + '\n' +
+            KICK.format(axes=kick_axes(), **fields) + '\n' + REFRESH.format(axes=refresh_axes(), **fields))
     sites = []
 
     def site(m):
@@ -469,8 +510,17 @@ def main():
         table.append(f'\t.byte {view_off}, {off}')
     table.append('fl_sites_end:')
     text = HEADER + '\n' + BIND + '\n' + body + '\n' + '\n'.join(table) + '\n'
-    open('fast_lite_6502.s', 'w').write(text)
-    print(f'fast_lite_6502.s: {len(sites)} patch sites')
+    if variant == 'fixed8':
+        for a, b in FIXED8_RENAMES:
+            assert a in text, a
+            text = text.replace(a, b)
+    open(V['file'], 'w').write(text)
+    print(f'{V["file"]}: {len(sites)} patch sites')
+
+
+def main():
+    write('fixed12')
+    write('fixed8')
 
 
 if __name__ == '__main__':

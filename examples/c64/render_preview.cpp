@@ -22,7 +22,7 @@ int main(int argc, char ** argv) {
 	FILE * f = fopen(argv[1], "wb");
 	if (!f) return 1;
 
-	static bounce::scene<hop::fixed12> s;
+	static bounce::scene<bounce::demo_scalar> s;
 	bounce::build(s);
 
 	static uint8_t room[c64r::bitmap_bytes], buf[2][c64r::bitmap_bytes];
@@ -37,7 +37,7 @@ int main(int argc, char ** argv) {
 	uint8_t back = 0;
 	long max_lines = 0;
 	for (int t = 0; t < ticks; ++t) {
-		s.world.update(hop::fixed12::from_milli(c64r::tick_milli));
+		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
 		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {
