@@ -23,7 +23,9 @@ namespace hop {
 struct fixed12 {
 	struct raw_tag {};
 
-	int32_t raw = 0;
+	// Like float: `T x;` is left unset and `T x {}` is zero. Scratch arrays (T n[3])
+	// then cost nothing until written, where zeroing each cost a memset on the 6502.
+	int32_t raw;
 
 	static constexpr int bits = 12;
 	static constexpr int32_t one_raw = int32_t(1) << bits;
@@ -35,7 +37,7 @@ struct fixed12 {
 	static constexpr int32_t wrap(int32_t r) { return static_cast<int32_t>(static_cast<uint32_t>(r) << 8) >> 8; }
 	static constexpr int32_t wrap64(int64_t r) { return wrap(static_cast<int32_t>(static_cast<uint32_t>(r))); }
 
-	constexpr fixed12() = default;
+	fixed12() = default;
 	constexpr explicit fixed12(int32_t r, raw_tag) : raw(r) {}
 
 	static constexpr fixed12 from_raw(int32_t r) { return fixed12(wrap(r), raw_tag {}); }

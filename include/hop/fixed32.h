@@ -96,12 +96,14 @@ namespace detail {
 struct fixed32 {
 	struct raw_tag {};
 
-	int64_t raw = 0;
+	// Like float: `T x;` is left unset and `T x {}` is zero. Scratch arrays (T n[3])
+	// then cost nothing until written, where zeroing each cost a memset on the 6502.
+	int64_t raw;
 
 	static constexpr int bits = 32;
 	static constexpr int64_t one_raw = 1LL << bits;
 
-	constexpr fixed32() = default;
+	fixed32() = default;
 	constexpr explicit fixed32(int64_t r, raw_tag) : raw(r) {}
 
 	static constexpr fixed32 from_raw(int64_t r) { return fixed32(r, raw_tag {}); }

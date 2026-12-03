@@ -14,14 +14,14 @@ alternating between two bitmaps so nothing is seen half drawn. Measured with
 
 | per 200 ms tick | cycles |
 |---|---|
-| physics | 302,000 |
+| physics | 294,000 |
 | projecting the 7 moving bodies | 47,000 |
 | per frame: the line list (92 lines) | 28,000 |
 | per frame: erasing the last frame in this buffer | 50,000 |
 | per frame: drawing (~840 pixels) | 50,000 |
-| **total, two frames** | **606,000**: 3.3 frames a second, the scene moving at 33% of real time |
+| **total, two frames** | **598,000**: 3.3 frames a second, the scene moving at 33% of real time |
 
-One frame a tick (`-DFRAMES_PER_TICK=1`) comes to 41% of real time, at 2.1 frames a
+One frame a tick (`-DFRAMES_PER_TICK=1`) comes to 42% of real time, at 2.1 frames a
 second.
 
 The simulator has no screen to wait for. On the C64, the raster interrupt switches
@@ -83,8 +83,8 @@ stable up to 250 ms):
 | | |
 |---|---|
 | code + data (whole program, with `printf`) | 39 KB at `-Oz` |
-| cycles per tick, mean / worst | 325,000 / 670,000 |
-| cycles per simulated second | 1.63 million: the physics runs at 60% of real time on a PAL C64 (~985,000 cycles a second) |
+| cycles per tick, mean / worst | 315,000 / 640,000 |
+| cycles per simulated second | 1.57 million: the physics runs at 62% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 The first version took 532,000 cycles a tick. What halved it, found with
@@ -117,14 +117,20 @@ acceleration settles instead of bouncing (without that the scene blew up past
 | the narrowphase sweeps arrays directly, without copying vectors or returning a hit | 1,835,000 |
 | multiply takes four products, not nine, when both operands are under 16 in magnitude (99% of them) | 1,748,000 |
 | `memcpy` and `memset` in assembly, fast for under 129 bytes (`mem_6502.s`) | 1,625,000 |
+| `fixed12` left unset by its default constructor, like `float`; a sweep's two hits made once a body, not once a candidate | 1,574,000 |
 
-The compiler zeroes and copies small arrays and vectors (a `fixed12` starts at zero)
-by calling `memset` and `memcpy`, ~66 and ~22 times a tick, from the sweeps. The
-SDK's take ~35 cycles a byte; they came to 10% of the physics' cycles. Their
-replacements take 11 and 16 cycles a byte, and 4% (12,000 and 3,000 cycles a tick):
-what's left is zeroing and copying that `lite.h`'s arrays don't need.
+The compiler zeroes and copies small arrays and vectors by calling `memset` and
+`memcpy`, from the sweeps: ~66 and ~22 times a tick. The SDK's take ~35 cycles a
+byte; they came to 10% of the physics' cycles. Their replacements take 11 and 16
+cycles a byte. Most of the zeroing wasn't needed at all: `fixed12` (and `fixed16`,
+`fixed32`) zeroed itself when default-constructed, so every scratch array (`T n[3]`)
+was cleared before being written. Now `T x;` is unset and `T x {}` zero, as for
+`float`, which hop's code already had to allow for. On a PC this changes nothing
+measurable: `hop_bench` in `float` and `fixed16` moves within its noise, ±4%. (A
+swap of the two hits by index, rather than copying the best, was tried and dropped:
+llvm-mos reaches every field through a pointer then, 3% slower and 1.3 KB bigger.)
 
-`-O2` makes it 63% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
+`-O2` makes it 65% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
 than it looked in a profile with every step forced out of line, and the assembly
 version came out slower.
 

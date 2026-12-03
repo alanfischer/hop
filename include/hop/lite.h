@@ -692,18 +692,19 @@ private:
 	HOP_LITE_STEP void sweep_body(uint8_t i, T dt) {
 		HOP_LITE_ASSUME(i < MaxBodies);
 		T left = tr::one(); // fraction of the tick still to move
+		// Made once, not each pass or for each candidate (on the 6502 each is a memset
+		// call): narrowphase sets every field it reports, and best is read only once
+		// a hit has been copied into it.
+		sweep_hit<T> best, hit;
 		for (int pass = 0; pass < max_sweeps && left > T {}; ++pass) {
 			const T scale = pass == 0 ? dt : dt * left; // left is 1 on the first pass
 			const vec3<T> d(vx_[i] * scale, vy_[i] * scale, vz_[i] * scale);
-			sweep_hit<T> best;
-			best.time = tr::one();
 			uint8_t best_j = none;
 			uint8_t candidates[MaxBodies];
 			const uint8_t n = broadphase(i, d, candidates);
 			HOP_LITE_ASSUME(n <= MaxBodies);
 			for (uint8_t k = 0; k < n; ++k) {
 				const uint8_t j = candidates[k];
-				sweep_hit<T> hit;
 				if (narrowphase(i, j, d, hit) && (best_j == none || hit.time < best.time)) {
 					best = hit;
 					best_j = j;
