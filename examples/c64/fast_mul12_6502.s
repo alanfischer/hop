@@ -19,9 +19,26 @@
 
 	.section .text.fast_mul12_6502,"ax",@progbits
 	.globl fast_mul12_6502
+; (Placed before the entry point so the early-out branches reach it.)
+.Lzero:
+	lda #0
+	tax
+	sta mos8(__rc2)
+	sta mos8(__rc3)
+	rts
 fast_mul12_6502:
 	sta mos8(__rc8)
 	stx mos8(__rc9)
+; Zero operands are common (axis-aligned normals, gravity along z): return 0 at once.
+	ora mos8(__rc9)
+	ora mos8(__rc2)
+	ora mos8(__rc3)
+	beq .Lzero
+	lda mos8(__rc4)
+	ora mos8(__rc5)
+	ora mos8(__rc6)
+	ora mos8(__rc7)
+	beq .Lzero
 	lda mos8(__rc2)
 	sta mos8(__rc10)
 	lda mos8(__rc3)		; sign of the product: bit 7 of (a ^ b)

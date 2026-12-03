@@ -571,25 +571,29 @@ template <> struct scalar_traits<fixed12> {
 
 	static constexpr fixed12 abs(fixed12 v) { return v.raw < 0 ? -v : v; }
 
-	// Exact floor(sqrt(raw · 2^12)), bit by bit: no multiply or divide, which is
-	// what an 8-bit CPU wants. raw < 2^23, so the radicand needs 35 bits.
+	// Exact floor(sqrt(raw · 2^12)), digit by digit: no multiply or divide, which is
+	// what an 8-bit CPU wants, and no 64-bit math either. The radicand raw·2^12 is 35
+	// bits, but its low 12 are zero, so it is fed in two bits at a time from raw and
+	// then six pairs of zeros; the root stays under 2^18 and the remainder under
+	// 2^19, so everything fits a uint32_t.
 	static fixed12 sqrt(fixed12 v) {
 		if (v.raw <= 0)
 			return zero();
-		uint64_t n = static_cast<uint64_t>(v.raw) << fixed12::bits;
-		uint64_t res = 0;
-		uint64_t bit = uint64_t(1) << 34;
-		while (bit > n)
-			bit >>= 2;
-		while (bit) {
-			if (n >= res + bit) {
-				n -= res + bit;
-				res = (res >> 1) + bit;
-			} else
-				res >>= 1;
-			bit >>= 2;
+		// raw's 23 bits at the top of n, so its next pair is always n >> 30: constant
+		// shifts only (a variable one is a library call on the 6502).
+		uint32_t n = static_cast<uint32_t>(v.raw) << 8;
+		uint32_t root = 0, rem = 0;
+		for (int pair = 0; pair < 18; ++pair) { // 12 pairs from raw, then 6 of zeros
+			rem = (rem << 2) | (n >> 30);
+			n <<= 2;
+			root <<= 1;
+			const uint32_t trial = (root << 1) | 1u;
+			if (rem >= trial) {
+				rem -= trial;
+				root |= 1u;
+			}
 		}
-		return fixed12::from_raw(static_cast<int32_t>(res));
+		return fixed12::from_raw(static_cast<int32_t>(root));
 	}
 
 	// Trig through fixed16's polynomials: Q12.12 → Q16.16 is a 4-bit shift each way.

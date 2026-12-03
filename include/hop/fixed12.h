@@ -64,8 +64,13 @@ struct fixed12 {
 #endif
 		return wrap64((static_cast<int64_t>(a) * b + (int64_t(1) << (bits - 1))) >> bits);
 	}
-	// a·2^12 / b, truncated toward zero; division by zero saturates.
+	// a·2^12 / b, truncated toward zero; division by zero saturates. A platform can
+	// supply its own through HOP_FIXED12_DIV_RAW, as for the multiply.
 	static constexpr int32_t div_raw(int32_t a, int32_t b) {
+#if defined(HOP_FIXED12_DIV_RAW)
+		if (!__builtin_is_constant_evaluated())
+			return HOP_FIXED12_DIV_RAW(a, b);
+#endif
 		if (b == 0)
 			return a >= 0 ? max_raw : min_raw;
 		return wrap64(static_cast<int64_t>(a) * one_raw / b);

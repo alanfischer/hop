@@ -32,6 +32,15 @@
 #include <hop/math/vec3.h>
 #include <hop/scalar_traits.h>
 
+// Tells the compiler a body or link index stays within capacity: on the 6502 that
+// lets an array of 4-byte values be read with one indexed load instead of pointer
+// arithmetic per element.
+#if defined(__clang__)
+#define HOP_LITE_ASSUME(c) __builtin_assume(c)
+#else
+#define HOP_LITE_ASSUME(c) ((void)0)
+#endif
+
 namespace hop {
 namespace lite {
 
@@ -90,7 +99,8 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	for (int i = 0; i < 3; ++i) {
 		const T a = tr::abs(P[i]);
 		ex[i] = a > H[i] ? a - H[i] : zero;
-		ex2 += ex[i] * ex[i];
+		if (ex[i] != zero) // usually zero: skip the multiply
+			ex2 += ex[i] * ex[i];
 	}
 	// Inside: within the rounding, or (with no rounding) strictly within the core.
 	bool inside = ex2 < r * r;
@@ -121,9 +131,10 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 			out.depth = best_gap + r;
 		} else {
 			const T len = tr::sqrt(ex2);
+			const T inv_len = tr::one() / len; // one divide, then multiplies
 			T n[3];
 			for (int i = 0; i < 3; ++i)
-				n[i] = P[i] < zero ? -(ex[i] / len) : ex[i] / len;
+				n[i] = P[i] < zero ? -(ex[i] * inv_len) : ex[i] * inv_len;
 			out.normal = vec3<T>(n[0], n[1], n[2]);
 			out.depth = r - len;
 		}
@@ -161,7 +172,8 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	T Q[3];
 	bool in_core_shadow = true; // within the core on every axis but the entry one
 	for (int i = 0; i < 3; ++i) {
-		Q[i] = enter_axis < 0 ? P[i] : P[i] + D[i] * t_enter;
+		// On the entry axis only Q's sign is used below, and it is P's.
+		Q[i] = enter_axis < 0 || i == enter_axis ? P[i] : P[i] + D[i] * t_enter;
 		if (i != enter_axis && tr::abs(Q[i]) > H[i])
 			in_core_shadow = false;
 		if (i != enter_axis && tr::abs(Q[i]) > H[i] + r)
@@ -196,19 +208,28 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		T m = tr::max_val(tr::abs(s[0]), tr::max_val(tr::abs(s[1]), tr::abs(s[2])));
 		while (m < tr::half() && shift < 10 && m > zero) {
 			for (int i = 0; i < 3; ++i)
-				s[i] = s[i] * 2;
-			m = m * 2;
+				s[i] = s[i] + s[i];
+			m = m + m;
 			++shift;
 		}
 	}
-	T scale = tr::one();
-	for (int i = 0; i < shift; ++i)
-		scale = scale * 2;
-	const T end = tr::one() / scale; // exact: a power of two
+	T scale = tr::one(), end = tr::one(); // 2^shift and 2^-shift, both exact
+	for (int i = 0; i < shift; ++i) {
+		scale = scale + scale;
+		end = end * tr::half();
+	}
 
 	T best_t = end + end;  // in scaled time; anything past `end` is a miss
 	int best_feature = -2;         // -1: corner sphere, 0..2: edge along that axis
 	const T rr = r * r;
+	// Each feature's quadratic sums the same per-axis products, less its own axis.
+	T ss[3], rs[3], rel2[3];
+	for (int i = 0; i < 3; ++i) {
+		const T rel = P[i] - C[i];
+		ss[i] = s[i] * s[i];
+		rs[i] = rel * s[i];
+		rel2[i] = rel * rel;
+	}
 	// Sphere at the corner, then cylinders along each axis (skipping the axis' own
 	// coordinate), each as a quadratic a·t² + 2b·t + c = 0 for its earliest root.
 	for (int f = -1; f < 3; ++f) {
@@ -218,10 +239,9 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 		for (int i = 0; i < 3; ++i) {
 			if (i == f)
 				continue;
-			const T rel = P[i] - C[i];
-			a += s[i] * s[i];
-			b += rel * s[i];
-			c += rel * rel;
+			a += ss[i];
+			b += rs[i];
+			c += rel2[i];
 		}
 		if (b >= zero || a == zero)
 			continue; // not closing on this feature
@@ -247,9 +267,10 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	out.hit = true;
 	out.time = best_t * scale;
 	// The normal is (point − nearest feature point) / r: no sqrt needed.
+	const T inv_r = tr::one() / r;
 	T n[3];
 	for (int i = 0; i < 3; ++i)
-		n[i] = i == best_feature ? zero : (P[i] + s[i] * best_t - C[i]) / r;
+		n[i] = i == best_feature ? zero : (P[i] + s[i] * best_t - C[i]) * inv_r;
 	out.normal = vec3<T>(n[0], n[1], n[2]);
 	return out;
 }
@@ -288,6 +309,10 @@ public:
 		hy_[i] = c.half.y;
 		hz_[i] = c.half.z;
 		r_[i] = c.radius;
+		ex_[i] = c.half.x + c.radius;
+		ey_[i] = c.half.y + c.radius;
+		ez_[i] = c.half.z + c.radius;
+		refresh_bounds(i);
 		if (mass <= T {})
 			flags |= body_static;
 		inv_mass_[i] = (flags & body_static) ? T {} : tr::one() / mass;
@@ -314,6 +339,7 @@ public:
 		px_[i] = p.x;
 		py_[i] = p.y;
 		pz_[i] = p.z;
+		refresh_bounds(i);
 	}
 	void set_velocity(uint8_t i, const vec3<T> & v) {
 		vx_[i] = v.x;
@@ -370,6 +396,7 @@ public:
 		flip_ = !flip_;
 		for (uint8_t k = 0; k < count_; ++k) {
 			const uint8_t i = flip_ ? static_cast<uint8_t>(count_ - 1 - k) : k;
+			HOP_LITE_ASSUME(i < MaxBodies);
 			if (!(flags_[i] & (body_static | body_trigger)))
 				sweep_body(i, dt);
 		}
@@ -409,6 +436,9 @@ private:
 		lrest_[l] = rest;
 		lk_[l] = k;
 		ldamp_[l] = damping;
+		const T wa = inv_mass_[a], wb = b == none ? T {} : inv_mass_[b], w = wa + wb;
+		lshare_a_[l] = w == T {} ? T {} : wa / w;
+		lshare_b_[l] = w == T {} ? T {} : wb / w;
 		return l;
 	}
 
@@ -416,15 +446,18 @@ private:
 	void compute_accelerations() {
 		accel_valid_ = true;
 		for (uint8_t i = 0; i < count_; ++i) {
+			HOP_LITE_ASSUME(i < MaxBodies);
 			const bool f = falls(i);
 			ax_[i] = f ? gravity.x : T {};
 			ay_[i] = f ? gravity.y : T {};
 			az_[i] = f ? gravity.z : T {};
 		}
 		for (uint8_t l = 0; l < link_count_; ++l) {
+			HOP_LITE_ASSUME(l < MaxLinks);
 			if (ltype_[l] != link_type::spring)
 				continue;
 			const uint8_t a = la_[l], b = lb_[l];
+			HOP_LITE_ASSUME(a < MaxBodies && (b < MaxBodies || b == none));
 			const bool body_end = b != none;
 			// From a toward the far end.
 			const T dx = (body_end ? px_[b] : lax_[l]) - px_[a];
@@ -462,38 +495,48 @@ private:
 	// separating faster than the micro collision threshold, as a contact would.
 	void enforce_ropes() {
 		for (uint8_t l = 0; l < link_count_; ++l) {
+			HOP_LITE_ASSUME(l < MaxLinks);
 			if (ltype_[l] != link_type::rope)
 				continue;
 			const uint8_t a = la_[l], b = lb_[l];
+			HOP_LITE_ASSUME(a < MaxBodies && (b < MaxBodies || b == none));
 			const bool body_end = b != none;
 			const T dx = (body_end ? px_[b] : lax_[l]) - px_[a];
 			const T dy = (body_end ? py_[b] : lay_[l]) - py_[a];
 			const T dz = (body_end ? pz_[b] : laz_[l]) - pz_[a];
-			const T len = tr::sqrt(dx * dx + dy * dy + dz * dz);
+			const T len2 = dx * dx + dy * dy + dz * dz;
+			if (!(len2 > lrest_[l] * lrest_[l]))
+				continue; // slack: no square root needed to know it
+			const T len = tr::sqrt(len2);
 			if (!(len > lrest_[l]))
 				continue;
-			const T wa = inv_mass_[a], wb = body_end ? inv_mass_[b] : T {}, w = wa + wb;
-			if (w == T {})
+			// Each end's share of a correction (by inverse mass), fixed when the rope
+			// was added: no divides here.
+			const T fa = lshare_a_[l], fb = lshare_b_[l];
+			if (fa == T {} && fb == T {})
 				continue;
 			// Unit direction from a to b.
-			const T nx = dx / len, ny = dy / len, nz = dz / len;
+			const T inv_len = tr::one() / len;
+			const T nx = dx * inv_len, ny = dy * inv_len, nz = dz * inv_len;
 			const T excess = len - lrest_[l];
-			const T sa = excess * wa / w, sb = excess * wb / w;
+			const T sa = excess * fa, sb = excess * fb;
 			px_[a] += nx * sa;
 			py_[a] += ny * sa;
 			pz_[a] += nz * sa;
+			refresh_bounds(a);
 			if (body_end) {
 				px_[b] -= nx * sb;
 				py_[b] -= ny * sb;
 				pz_[b] -= nz * sb;
+				refresh_bounds(b);
 			}
 			const T vbx = body_end ? vx_[b] : T {}, vby = body_end ? vy_[b] : T {}, vbz = body_end ? vz_[b] : T {};
 			const T separating = (vbx - vx_[a]) * nx + (vby - vy_[a]) * ny + (vbz - vz_[a]) * nz;
 			if (separating <= T {})
 				continue;
-			const T e = separating > micro_collision_threshold ? tr::one() : T {};
-			const T j = (tr::one() + e) * separating / w;
-			const T ja = j * wa, jb = j * wb;
+			// The ends' velocities change by (1 + e)·separating, shared out the same way.
+			const T j = separating > micro_collision_threshold ? separating + separating : separating;
+			const T ja = j * fa, jb = j * fb;
 			vx_[a] += nx * ja;
 			vy_[a] += ny * ja;
 			vz_[a] += nz * ja;
@@ -506,31 +549,64 @@ private:
 	}
 
 	void kick(T h) {
+		const T gxh = gravity.x * h, gyh = gravity.y * h, gzh = gravity.z * h;
 		for (uint8_t i = 0; i < count_; ++i) {
-			vx_[i] += ax_[i] * h;
-			vy_[i] += ay_[i] * h;
-			vz_[i] += az_[i] * h;
+			HOP_LITE_ASSUME(i < MaxBodies);
+			if (flags_[i] & (body_static | body_trigger))
+				continue;
+			// Most components are zero, or gravity alone (no link pulling): skip their
+			// multiplies.
+			const T ax = ax_[i], ay = ay_[i], az = az_[i];
+			if (ax != T {})
+				vx_[i] += ax == gravity.x ? gxh : ax * h;
+			if (ay != T {})
+				vy_[i] += ay == gravity.y ? gyh : ay * h;
+			if (az != T {})
+				vz_[i] += az == gravity.z ? gzh : az * h;
 		}
+	}
+
+	// The box each body occupies, kept up to date as it moves, for the broadphase.
+	void refresh_bounds(uint8_t i) {
+		HOP_LITE_ASSUME(i < MaxBodies);
+		lox_[i] = px_[i] - ex_[i];
+		hix_[i] = px_[i] + ex_[i];
+		loy_[i] = py_[i] - ey_[i];
+		hiy_[i] = py_[i] + ey_[i];
+		loz_[i] = pz_[i] - ez_[i];
+		hiz_[i] = pz_[i] + ez_[i];
 	}
 
 	// Move body i through this tick's displacement, bouncing off whatever it meets.
 	void sweep_body(uint8_t i, T dt) {
+		sweep_body_moves(i, dt);
+		refresh_bounds(i);
+	}
+	void sweep_body_moves(uint8_t i, T dt) {
+		HOP_LITE_ASSUME(i < MaxBodies);
 		T left = tr::one(); // fraction of the tick still to move
 		for (int pass = 0; pass < max_sweeps && left > T {}; ++pass) {
-			const T scale = dt * left;
+			const T scale = pass == 0 ? dt : dt * left; // left is 1 on the first pass
 			const vec3<T> d(vx_[i] * scale, vy_[i] * scale, vz_[i] * scale);
 			sweep_hit<T> best;
 			best.time = tr::one();
 			uint8_t best_j = none;
-			for (uint8_t j = 0; j < count_; ++j) {
+			// The box i sweeps through this pass, grown by its own extent; each other
+			// body is tested against it before anything else is computed.
+			const T lox = (d.x < T {} ? px_[i] + d.x : px_[i]) - ex_[i], hix = (d.x < T {} ? px_[i] : px_[i] + d.x) + ex_[i];
+			const T loy = (d.y < T {} ? py_[i] + d.y : py_[i]) - ey_[i], hiy = (d.y < T {} ? py_[i] : py_[i] + d.y) + ey_[i];
+			const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];
+			const uint8_t n = count_;
+			HOP_LITE_ASSUME(n <= MaxBodies); // so j·sizeof(T) fits an 8-bit index register
+			for (uint8_t j = 0; j < n; ++j) {
 				if (j == i || (flags_[j] & body_trigger))
+					continue;
+				if (hix < lox_[j] || lox > hix_[j] || hiy < loy_[j] || loy > hiy_[j] || hiz < loz_[j] || loz > hiz_[j])
 					continue;
 				// Relative to j's center; the Minkowski sum of the two colliders.
 				const vec3<T> p(px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j]);
 				const vec3<T> h(hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j]);
 				const T r = r_[i] + r_[j];
-				if (!swept_bounds_overlap(p, d, h, r))
-					continue;
 				const sweep_hit<T> hit = sweep_point_rounded_box(p, d, h, r);
 				if (!hit.hit)
 					continue;
@@ -570,22 +646,13 @@ private:
 		}
 	}
 
-	// Conservative overlap of the swept point's box with the grown box: cheap and
-	// rejects nearly every pair before the exact sweep.
-	static bool swept_bounds_overlap(const vec3<T> & p, const vec3<T> & d, const vec3<T> & h, T r) {
-		return span_hits(p.x, d.x, h.x + r) && span_hits(p.y, d.y, h.y + r) && span_hits(p.z, d.z, h.z + r);
-	}
-	static bool span_hits(T p, T d, T lim) {
-		const T a = d < T {} ? p + d : p, b = d < T {} ? p : p + d;
-		return b >= -lim && a <= lim;
-	}
-
 	// Move body i out of a static body it has sunk into (the walls; a rope's pull can
 	// leave it a little way in). Between two moving bodies an overlap is left to the
 	// velocity response, which parts them if they are closing: shoving them apart by
 	// position, with no velocity to pay for it, fed energy into the scene (it doubled
 	// in ten minutes at 100 ms).
 	void push_out(uint8_t i, uint8_t j, const sweep_hit<T> & hit) {
+		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
 		if (!(flags_[j] & body_static))
 			return;
 		px_[i] += hit.normal.x * hit.depth;
@@ -596,12 +663,11 @@ private:
 	// Exchange the restitution impulse between i and j along n (out of j, toward i),
 	// `at` into a tick of length dt. False if they weren't closing.
 	bool respond(uint8_t i, uint8_t j, const vec3<T> & n, T at, T dt) {
+		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
 		const T vn = (vx_[i] - vx_[j]) * n.x + (vy_[i] - vy_[j]) * n.y + (vz_[i] - vz_[j]) * n.z;
 		if (vn >= T {})
 			return false;
 		const T wi = inv_mass_[i], wj = inv_mass_[j], w = wi + wj;
-		if (w == T {})
-			return false;
 		const T e = -vn > micro_collision_threshold ? tr::min_val(restitution_[i], restitution_[j]) : T {};
 		// The impulse reflects the velocity the sweep moves with, which leapfrog keeps
 		// at its mid-tick value: half a tick of gravity is in it however early or late
@@ -620,8 +686,16 @@ private:
 				gn = -gn;
 			correction = (dt * tr::half() - at) * (tr::one() + e) * gn;
 		}
-		const T jn = (-(tr::one() + e) * vn + correction) / w;
-		const T ji = jn * wi, jj = jn * wj;
+		// The change in relative velocity along n, shared by inverse mass. Against
+		// something immovable all of it is i's: no divide.
+		const T dv = -(tr::one() + e) * vn + correction;
+		T ji = dv, jj {};
+		if (wj != T {}) {
+			const T jn = dv / w;
+			ji = jn * wi;
+			jj = jn * wj;
+		} else if (wi == T {})
+			return false;
 		vx_[i] += n.x * ji;
 		vy_[i] += n.y * ji;
 		vz_[i] += n.z * ji;
@@ -638,6 +712,8 @@ private:
 	T vx_[MaxBodies], vy_[MaxBodies], vz_[MaxBodies];
 	T ax_[MaxBodies], ay_[MaxBodies], az_[MaxBodies];
 	T hx_[MaxBodies], hy_[MaxBodies], hz_[MaxBodies], r_[MaxBodies];
+	T ex_[MaxBodies], ey_[MaxBodies], ez_[MaxBodies]; // half extent of the bounds: h + r
+	T lox_[MaxBodies], hix_[MaxBodies], loy_[MaxBodies], hiy_[MaxBodies], loz_[MaxBodies], hiz_[MaxBodies]; // the bounds
 	T inv_mass_[MaxBodies], restitution_[MaxBodies];
 	uint8_t flags_[MaxBodies];
 	uint8_t count_ = 0;
@@ -647,6 +723,7 @@ private:
 	uint8_t la_[MaxLinks], lb_[MaxLinks];
 	T lax_[MaxLinks], lay_[MaxLinks], laz_[MaxLinks];
 	T lrest_[MaxLinks], lk_[MaxLinks], ldamp_[MaxLinks];
+	T lshare_a_[MaxLinks], lshare_b_[MaxLinks]; // each end's share of a rope correction
 	uint8_t link_count_ = 0;
 
 	bool flip_ = false;
