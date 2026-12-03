@@ -44,8 +44,14 @@ inline view project(const hop::vec3<hop::fixed8> & p) {
 	return project(hop::vec3<fixed12>(widen(p.x), widen(p.y), widen(p.z)));
 }
 
-struct line_list {
-	static constexpr uint8_t capacity = 32; // a frame's lines, and an outline's for the checks
+// The lines build_lines makes: the four springs and ropes (a zero-length one is skipped
+// only when drawn).
+constexpr uint8_t frame_lines = 4;
+
+// Up to Capacity lines, x0, y0, x1, y1 each: a frame's (line_list), or an outline's,
+// for the checks (outline_list).
+template <uint8_t Capacity> struct basic_line_list {
+	static constexpr uint8_t capacity = Capacity;
 	uint8_t n = 0;
 	uint8_t v[4 * capacity];
 	void add(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1) {
@@ -53,8 +59,14 @@ struct line_list {
 		q[0] = x0, q[1] = y0, q[2] = x1, q[3] = y1;
 	}
 };
+using line_list = basic_line_list<frame_lines>;
+using outline_list = basic_line_list<16>;
+static_assert(box_outline.n_edges <= outline_list::capacity && pendulum_outline.n_edges <= outline_list::capacity &&
+	              leash_outline.n_edges <= outline_list::capacity && octa_outline.n_edges <= outline_list::capacity &&
+	              partner_outline.n_edges <= outline_list::capacity && bola_outline.n_edges <= outline_list::capacity,
+              "an outline's lines fit an outline_list");
 
-inline void add_outline_c(line_list & out, const outline & o, view at) {
+inline void add_outline_c(outline_list & out, const outline & o, view at) {
 	uint8_t x[16], y[16];
 	for (uint8_t i = 0; i < o.n_verts; ++i) {
 		x[i] = clamp_to(int16_t(at.x + ((int16_t(o.xy[2 * i]) * at.s + 256) >> 9)), width);
@@ -68,9 +80,9 @@ inline void add_outline_c(line_list & out, const outline & o, view at) {
 
 #ifdef C64R_ASM // the same in 6502 assembly, draw_6502.s
 extern "C" uint8_t outline_lines(const outline * o, const view * at, uint8_t * out);
-inline void add_outline(line_list & out, const outline & o, view at) { out.n += outline_lines(&o, &at, out.v + 4 * out.n); }
+inline void add_outline(outline_list & out, const outline & o, view at) { out.n += outline_lines(&o, &at, out.v + 4 * out.n); }
 #else
-inline void add_outline(line_list & out, const outline & o, view at) { add_outline_c(out, o, at); }
+inline void add_outline(outline_list & out, const outline & o, view at) { add_outline_c(out, o, at); }
 #endif
 
 // The moving bodies, in the order the views below keep them.
@@ -163,11 +175,6 @@ inline void build_lines(line_list & out, const scene_view & v) {
 	out.add(b[octa].x, b[octa].y, b[partner].x, b[partner].y);                   // spring
 	out.add(b[bola_a].x, b[bola_a].y, b[bola_b].x, b[bola_b].y);                 // rope
 }
-
-// The lines build_lines makes: the four springs and ropes (a zero-length one is skipped
-// only when drawn).
-constexpr uint8_t frame_lines = 4;
-static_assert(frame_lines <= line_list::capacity, "a frame's lines fit a line_list");
 
 // Every moving body is drawn with the VIC's sprites, all eight of them: they cost
 // nothing a frame, and a sprite's pixels change only when its body's size does. The

@@ -59,9 +59,11 @@ static uint8_t rnd(uint8_t hi) {
 }
 
 // The assembly drawer against the reference: the same lines drawn by each from a
-// clear bitmap, compared by hash.
+// clear bitmap, compared by hash: the edge cases, then 2560 random lines in batches
+// (of 20, as few as the edge cases: the simulator's memory is full).
 static long check_lines() {
-	static uint8_t list[4 * 64];
+	constexpr uint8_t batch = 20;
+	static uint8_t list[4 * batch];
 	long bad = 0;
 	static const uint8_t edge[][4] = {
 		{ 0, 0, 255, 199 }, { 255, 199, 0, 0 }, { 0, 199, 255, 0 }, { 255, 0, 0, 199 }, { 0, 0, 255, 0 },
@@ -69,12 +71,13 @@ static long check_lines() {
 		{ 3, 5, 200, 5 }, { 3, 5, 3, 150 }, { 100, 100, 150, 150 }, { 150, 100, 100, 150 }, { 255, 199, 254, 199 },
 		{ 0, 100, 255, 101 }, { 100, 0, 101, 199 }, { 101, 199, 100, 0 }, { 255, 101, 0, 100 },
 	};
-	for (uint8_t pass = 0; pass < 41; ++pass) {
+	static_assert(sizeof edge / 4 <= batch, "the edge cases are one batch");
+	for (uint8_t pass = 0; pass <= 2560 / batch; ++pass) {
 		uint8_t n = 0;
 		if (pass == 0)
 			for (; n < sizeof edge / 4; ++n) memcpy(list + 4 * n, edge[n], 4);
 		else
-			for (; n < 64; ++n) {
+			for (; n < batch; ++n) {
 				const bool small = n & 1; // short lines too, like the outlines'
 				const uint8_t x = rnd(255), y = rnd(199);
 				list[4 * n] = x, list[4 * n + 1] = y;
@@ -96,7 +99,7 @@ static long check_lines() {
 static long check_outlines() {
 	static const c64r::outline * const outlines[] = { &c64r::box_outline, &c64r::pendulum_outline, &c64r::leash_outline,
 		&c64r::octa_outline, &c64r::partner_outline, &c64r::bola_outline };
-	static c64r::line_list a, b;
+	static c64r::outline_list a, b;
 	long bad = 0;
 	for (int i = 0; i < 3000; ++i) {
 		const c64r::outline & o = *outlines[i % 6];

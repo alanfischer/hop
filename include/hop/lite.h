@@ -567,18 +567,26 @@ public:
 	bool touched(uint8_t t, uint8_t b) const { return (touched_[b] >> t) & 1u; }
 
 	// Do bodies a and b overlap (or touch) now? For triggers; ignores their flags.
-	bool overlaps(uint8_t a, uint8_t b) const {
+	HOP_LITE_COLD bool overlaps(uint8_t a, uint8_t b) const {
 		const T R = r_[a] + r_[b];
-		const T e0 = excess(px_[a] - px_[b], hx_[a] + hx_[b]);
-		const T e1 = excess(py_[a] - py_[b], hy_[a] + hy_[b]);
-		const T e2 = excess(pz_[a] - pz_[b], hz_[a] + hz_[b]);
-		// Apart along one axis alone, with no multiply: exactly when their bounds don't
-		// meet, which lets the broadphase rule triggers out for touch_triggers. Also
-		// keeps a narrow T from rounding a gap a little past R down to touching, or from
-		// wrapping far-apart bodies' squares.
-		if (e0 > R || e1 > R || e2 > R)
-			return false;
-		return e0 * e0 + e1 * e1 + e2 * e2 <= R * R;
+		// Each axis's gap past their boxes, summed squared. One past R rules them out
+		// before its square: exactly when their bounds don't meet, which lets the
+		// broadphase rule triggers out for touch_triggers. That also keeps a narrow T
+		// from rounding a gap a little past R down to touching, or from wrapping
+		// far-apart bodies' squares. A loop: on the 6502 a third of the code.
+		const T * const p[3] = { px_, py_, pz_ };
+		const T * const h[3] = { hx_, hy_, hz_ };
+		T sum {};
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+		for (uint8_t k = 0; k < 3; ++k) {
+			const T e = excess(p[k][a] - p[k][b], h[k][a] + h[k][b]);
+			if (e > R)
+				return false;
+			sum += e * e;
+		}
+		return sum <= R * R;
 	}
 
 private:

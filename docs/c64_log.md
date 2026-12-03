@@ -458,14 +458,43 @@ instead of 16, and a frame went from ~44,000 cycles to ~18,000. Four frames per 
 tick: 261,000 cycles a tick, 15.1 frames a second, the scene at 57% of real time. Six
 frames a tick give 19.5 frames a second, with the scene at 49%.
 
+## 16. Touched between ticks
+
+The GIF showed the octahedron's partner sphere bouncing on the pad without turning
+yellow. lite tested the pad where each tick ended, and at 150 ms a sphere drops into
+the floor through the 20 cm pad and is out again within one tick: in a test of a ball
+bouncing on a thin pad, 41 of 60 bounces touched it only mid-tick. Full hop doesn't
+miss those, because its step ends at an impact; lite's sweep carries on through the
+rest of the tick.
+
+So lite now records the triggers each body overlaps wherever its motion stops (each
+impact, a rope's pull, the tick's end), and `world::touched` reports them; the
+renderer uses that, and its own pad test is gone. The GIF's 80 ticks light 60 frames,
+not 20.
+
+Done the obvious way it cost 13,000 cycles a tick and 1 KB, past the memory left:
+`overlaps` in `fixed8` is ~900 bytes of 6502 code, every array reached through the
+world's pointer. Generated assembly for the whole test came out no smaller (each
+unrolled byte operation is an absolute-indexed instruction and a patch site). What
+worked: `overlaps` now rules a pair out on any axis whose gap is past the radii
+before squaring, which is exactly "their bounds don't meet", so the broadphase, which
+already compares each body's path with every other body's bounds, says when a
+trigger's are among them, and only then does the exact test run. And written as a loop
+over the axes, `overlaps` is 550 bytes. (The early-out also drops a rounding artifact:
+a box 11/256 m from the pad no longer counts as touching it.)
+
+The cost: ~4,500 cycles a tick, 15.3 frames a second down to 15.1. The render test on
+the simulator needed room too: its frame list held 32 lines for 4, and its line drawer
+check drew 64 lines a batch where 20 do.
+
 ## Where it stands
 
 | | |
 |---|---|
-| the C64 program | `bounce.prg`, 38 KB (413 bytes left); run on an emulated C64, not yet on VICE or hardware |
-| physics alone | `fixed8` at 150 ms steps: 0.83M cycles per simulated second, 118% of real time on a PAL C64 |
+| the C64 program | `bounce.prg`, 38 KB (420 bytes left); run on an emulated C64, not yet on VICE or hardware |
+| physics alone | `fixed8` at 150 ms steps: 0.84M cycles per simulated second, 117% of real time on a PAL C64 |
 | with the picture, four frames a tick | 261k cycles a tick: 15.1 frames a second, 57% of real time |
-| correctness | positions bit-identical to a PC run, every tick; frames, sprites and colours bit-identical to the host preview; the pad test identical to lite's |
+| correctness | positions bit-identical to a PC run, every tick; frames, sprites and colours bit-identical to the host preview; the pad lit wherever lite saw a body touch it |
 | vs. full hop | ~230 KB of executed code and an estimated 3–6 s per tick |
 
 The code is in `include/hop/lite.h`, `include/hop/fixed8.h`, `include/hop/fixed12.h` and

@@ -12,22 +12,23 @@ The physics runs in `fixed8`, ticks of 150 ms. Each tick is shown as four frames
 the last the tick itself and the others evenly between it and the one before,
 alternating between two bitmaps so nothing is seen half drawn. Every moving body is a
 sprite, so a frame draws only 4 lines (the springs and ropes), and a sprite turns
-yellow while its body touches the trigger pad, as the full demo tints its bodies.
+yellow while its body touches the trigger pad, as the full demo tints its bodies
+(including a body that bounces on the floor through the pad between two ticks).
 Measured with `./build.sh render` on the simulator:
 
 | per 150 ms tick | cycles |
 |---|---|
-| physics | 132,000 |
-| projecting the 7 moving bodies, the trigger pad test, and the steps between ticks | 53,000 |
+| physics, the trigger pad included | 137,000 |
+| projecting the 7 moving bodies, and the steps between ticks | 51,000 |
 | per frame: the line list (4 lines) | 1,600 |
 | per frame: erasing the last frame in this buffer | 7,000 |
 | per frame: drawing (~145 pixels) | 7,000 |
 | per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 2,500 |
-| **total, four frames** | **258,000**: 15.3 frames a second, the scene moving at 57% of real time |
+| **total, four frames** | **261,000**: 15.1 frames a second, the scene moving at 57% of real time |
 
 The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
 `TICK_MILLI` in `render.h`; `fixed8` is stable for minutes at 150 ms and less, not
-at 200). A frame costs ~19,000 cycles, a tick ~185,000 before its frames:
+at 200). A frame costs ~19,000 cycles, a tick ~188,000 before its frames:
 
 | frames a tick | 150 ms ticks | 100 ms ticks |
 |---|---|---|
@@ -100,23 +101,21 @@ How it's drawn (`render.h`):
     three in the room after its bitmap, five at `$8400` (bank 2) or in bss (bank 3).
     The raster interrupt moves the sprites, and sets their colours, as it switches
     buffers.
-- The trigger pad: once a tick, each body is tested against it, and its sprites are
-  yellow while it touches it, light blue otherwise; the frames between two ticks take
-  the nearer tick's. The test is lite's `world::overlaps`, with the
-  same answers (`render_preview` checks every tick), but not its code: in `fixed8`
-  that is 1 KB of 6502 code (every add saturates), more than the program had left.
-  The renderer's works on the raw numbers, against each body's reach worked out at
-  compile time from the sizes `bounce_scene.h` names, rules out a body away from the
-  pad axis by axis with no multiply, and rounds its squares as `fixed8`'s multiply
-  does (so a box, radius 0, touches from a gap of up to 11/256 m, as in lite): ~500
-  bytes, ~1,000 cycles a tick.
+- The trigger pad: its sprites are yellow while their body touched it in the tick,
+  light blue otherwise; the frames between two ticks take the nearer tick's. lite
+  says which: `world::touched`, the pad tested wherever a body's motion stopped in the
+  tick (each impact, and where it ended up). At 150 ms ticks most bounces on the pad
+  are in the floor and out again within a tick, so testing only where each tick ends
+  missed most of them: 20 frames of the GIF's 320 lit, now 60. It costs ~4,500 cycles
+  a tick: the broadphase (in assembly) says when a body's path meets the pad's bounds,
+  and only then does lite run the exact test (`world::overlaps`).
 
 Memory, with the two bitmaps (`c64.ld`):
 
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9E62` | the program (38 KB, `main` first; the rest spills past screen B, 413 bytes short of bitmap B) |
+| `$0801–$7FFF`, `$8540–$9E5B` | the program (38 KB, `main` first; the rest spills past screen B, 420 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -124,7 +123,7 @@ Memory, with the two bitmaps (`c64.ld`):
 
 The scene isn't built on the C64: building it is ~6 KB of code that runs once.
 `gen_scene_image.cpp` builds it on the simulator, with the same compiler and flags,
-and writes its bytes (719 of them in `fixed8`: the non-zero runs) for the program to copy in.
+and writes its bytes (720 of them in `fixed8`: the non-zero runs) for the program to copy in.
 
 The program runs with all 64 KB as RAM (`$01 = $34`) and maps the I/O registers in only
 to touch them. Bitmap A sits under them, and the RAM under the KERNAL holds data, so
@@ -142,8 +141,8 @@ Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 50 ticks
 | | |
 |---|---|
 | code + data (whole program, with `printf`) | 34 KB at `-O2` |
-| cycles per tick, mean / worst | 135,000 / 312,000 |
-| cycles per simulated second | 809,000: the physics runs at 121% of real time on a PAL C64 (~985,000 cycles a second) |
+| cycles per tick, mean / worst | 139,000 / 318,000 |
+| cycles per simulated second | 836,000: the physics runs at 117% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 `fixed8` ([`hop::fixed8`](../../include/hop/fixed8.h)) is Q8.8 in 16 bits: ±128 m at
@@ -254,7 +253,7 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 ./render_preview frames.bin 80 && python3 preview.py frames.bin bounce_c64.gif 70
 ```
 
-(70 ms a frame is the C64's pace, ~68,700 cycles a frame as `./build.sh c64` measures
+(70 ms a frame is the C64's pace, ~69,300 cycles a frame as `./build.sh c64` measures
 it; `preview.py` needs Pillow.)
 
 ## Files
@@ -279,8 +278,8 @@ it; `preview.py` needs Pillow.)
   products, ~400 cycles), divide (~1,100: a quotient that fits 16 bits skips the first
   8 of 24 steps) and square root (~1,500).
   `test_fast_fixed8_6502.cpp` checks them on the simulator against hop's C++.
-- `fast_lite.h`, `fast_lite_6502.s`, `fast_lite8_6502.s` — `hop::lite`'s broadphase,
-  kick and bounds refresh in 6502 assembly, for `fixed12` and `fixed8` worlds, plugged
+- `fast_lite.h`, `fast_lite_6502.s`, `fast_lite8_6502.s` — `hop::lite`'s broadphase
+  (which also says when a trigger is near), kick and bounds refresh in 6502 assembly, for `fixed12` and `fixed8` worlds, plugged
   in through lite's `HOP_LITE_*` and `HOP_LITE_*8` hooks, giving the same results as
   its C++. They address the world's arrays with absolute indexed loads
   (`lda px+1,y`), whose operands `fast_lite_bind` patches with the arrays' addresses
@@ -314,7 +313,8 @@ it; `preview.py` needs Pillow.)
 - the octahedron collides as a sphere reaching its vertices: exact against the walls,
   slightly fat against other bodies (it will still be drawn as an octahedron);
 - ropes are hard length limits rather than stiff springs;
-- the trigger pad is an overlap test, as before, and the bodies it tints are yellow.
+- the trigger pad is an overlap test, as before, made wherever a body stops in a tick,
+  and the bodies it tints are yellow.
 
 ## Why C++ is slow on a 6502, and what helps
 
