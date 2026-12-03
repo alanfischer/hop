@@ -1,5 +1,6 @@
 // Runs the C64 program's frame loop on the host, with the reference line drawer, and
-// writes each frame shown as a raw 8000-byte C64 bitmap: preview.py turns them into
+// writes each frame shown: its 8000-byte C64 bitmap, then its sprites (the 8 register
+// bytes of c64r::sprite_regs, then each sprite's 63 bytes). preview.py turns them into
 // a GIF. Also checks that erasing a frame (drawing its lines again) leaves exactly the
 // room behind.
 //
@@ -51,6 +52,16 @@ int main(int argc, char ** argv) {
 			if (l.n > max_lines) max_lines = l.n;
 			c64r::draw_lines_ref(buf[back], l.v, l.n);
 			fwrite(buf[back], 1, sizeof buf[back], f);
+			c64r::sprite_view sv[c64r::n_sprites];
+			for (uint8_t i = 0; i < c64r::n_sprites; ++i)
+				sv[i] = c64r::place_sprite(v.body[c64r::sprite_body[i]], c64r::sprite_radius_hp[i]);
+			const c64r::sprite_regs regs = c64r::sprite_registers(sv);
+			fwrite(&regs, 1, sizeof regs, f);
+			for (uint8_t i = 0; i < c64r::n_sprites; ++i) {
+				uint8_t data[c64r::sprite_bytes];
+				c64r::draw_sprite_circle(data, sv[i].shape);
+				fwrite(data, 1, sizeof data, f);
+			}
 			back ^= 1;
 		}
 		before = now;

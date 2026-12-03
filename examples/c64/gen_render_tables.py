@@ -184,6 +184,9 @@ for name, (verts, edges) in SHAPES:
 	p(f"constexpr int8_t {name}_xy[] = {{ {' '.join(f'{x}, {y},' for x, y in hp)} }};")
 	p(f"constexpr uint8_t {name}_edges[] = {{ {' '.join(f'{a}, {b},' for a, b in edges)} }};")
 	p(f"constexpr outline {name}_outline = {{ {name}_xy, {name}_edges, {len(verts)}, {len(edges)} }};")
+p("// The spheres drawn as sprites: their radii, in the same half pixels at scale 256")
+for name, r in (("partner", 0.4), ("bola", 0.35)):
+	p(f"constexpr uint8_t {name}_radius_hp = {round(2 * BASE * r)};")
 p("")
 p("// The room and the trigger pad, drawn once: x0, y0, x1, y1")
 p(f"constexpr uint8_t n_static_lines = {len(STATIC)};")

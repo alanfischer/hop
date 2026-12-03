@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Turns raw C64 hi-res bitmaps (8000 bytes each, as render_preview or the simulator
-test writes them) into an animated GIF or a PNG, in the C64's colours: light blue on
-blue, inside a light blue border.
+"""Turns C64 frames, as render_preview writes them (an 8000-byte hi-res bitmap, then the
+three sprites: 8 register bytes and 63 bytes each), into an animated GIF or a PNG, in
+the C64's colours: light blue on blue, inside a light blue border, the sprites light
+blue too.
 
     python3 preview.py frames.bin out.gif [ms_per_frame]
     python3 preview.py frames.bin out.png [frame]
@@ -12,6 +13,9 @@ from PIL import Image
 BLUE, LIGHT_BLUE = (0x35, 0x28, 0x79), (0x6C, 0x5E, 0xB5)   # VICE's palette
 BORDER = 32
 
+BITMAP, SPRITES = 8000, 3
+FRAME = BITMAP + 8 + 63 * SPRITES
+
 def frame_image(data):
 	img = Image.new("RGB", (320 + 2 * BORDER, 200 + 2 * BORDER), LIGHT_BLUE)
 	px = img.load()
@@ -20,11 +24,26 @@ def frame_image(data):
 			b = data[(y >> 3) * 320 + cx * 8 + (y & 7)]
 			for bit in range(8):
 				px[BORDER + cx * 8 + bit, BORDER + y] = LIGHT_BLUE if b & (0x80 >> bit) else BLUE
+	# The sprites, in front: the VIC's x 24, y 50 is the bitmap's top left.
+	regs = data[BITMAP:BITMAP + 8]
+	for i in range(SPRITES):
+		x = regs[2 * i] | (256 if regs[6] >> i & 1 else 0)
+		y = regs[2 * i + 1]
+		k = 2 if regs[7] >> i & 1 else 1
+		sp = data[BITMAP + 8 + 63 * i:BITMAP + 8 + 63 * (i + 1)]
+		for r in range(21):
+			for c in range(24):
+				if sp[r * 3 + (c >> 3)] & (0x80 >> (c & 7)):
+					for dy in range(k):
+						for dx in range(k):
+							X, Y = x - 24 + k * c + dx, y - 50 + k * r + dy
+							if 0 <= X < 320 and 0 <= Y < 200: # the border hides them
+								px[BORDER + X, BORDER + Y] = LIGHT_BLUE
 	return img.resize((img.width * 2, img.height * 2), Image.NEAREST)
 
 def main():
 	raw = open(sys.argv[1], "rb").read()
-	frames = [raw[i:i + 8000] for i in range(0, len(raw) - 7999, 8000)]
+	frames = [raw[i:i + FRAME] for i in range(0, len(raw) - FRAME + 1, FRAME)]
 	out = sys.argv[2]
 	if out.endswith(".gif"):
 		ms = int(sys.argv[3]) if len(sys.argv) > 3 else 100

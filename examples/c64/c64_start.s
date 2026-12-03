@@ -39,8 +39,10 @@ c64_take_over:
 	rts
 
 ; The raster interrupt: shows the buffer c64_flip asks for, if any, then clears it.
-; Switched in the bottom border, a new buffer is seen from the next frame's top, whole.
-; c64_flip_bank: $DD00's bank bits; c64_flip_d018: $D018.
+; Switched in the bottom border, a new buffer is seen from the next frame's top, whole,
+; with its sprites where that frame has them. c64_flip_bank: $DD00's bank bits;
+; c64_flip_d018: $D018; c64_flip_sprites: $D000-$D005, $D010, and $D017 = $D01D (as
+; c64r::sprite_regs).
 .Lirq:
 	pha
 	lda $01
@@ -51,6 +53,23 @@ c64_take_over:
 	sta $d019		; acknowledged
 	lda c64_flip
 	beq .Lirq_done
+	lda c64_flip_sprites
+	sta $d000
+	lda c64_flip_sprites+1
+	sta $d001
+	lda c64_flip_sprites+2
+	sta $d002
+	lda c64_flip_sprites+3
+	sta $d003
+	lda c64_flip_sprites+4
+	sta $d004
+	lda c64_flip_sprites+5
+	sta $d005
+	lda c64_flip_sprites+6
+	sta $d010
+	lda c64_flip_sprites+7
+	sta $d017
+	sta $d01d
 	lda $dd00
 	and #$fc
 	ora c64_flip_bank
@@ -67,7 +86,9 @@ c64_take_over:
 	rti
 
 	.section .bss.c64_flip,"aw",@nobits
-	.globl c64_flip, c64_flip_bank, c64_flip_d018
+	.globl c64_flip, c64_flip_bank, c64_flip_d018, c64_flip_sprites
+c64_flip_sprites:
+	.zero 8
 c64_flip:
 	.zero 1
 c64_flip_bank:

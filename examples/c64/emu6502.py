@@ -3,8 +3,8 @@ written to check bounce.prg without a C64 or VICE, with two machines around it:
   sim  -- llvm-mos's mos-sim: flat RAM, putchar at $FFF9, exit at $FFF8, cycles at $FFF0
   c64  -- just enough C64 to check the bounce program: the CPU port's banking (reads
           from absent ROMs fail loudly), a raster counter and the VIC's raster
-          interrupt, VIC/CIA writes logged, and the VIC's bitmap captured each time
-          $D018 is written. The KERNAL isn't here:
+          interrupt, VIC/CIA writes logged, and the VIC's bitmap and sprites captured
+          each time $D018 is written. The KERNAL isn't here:
           a call to CHROUT, which the C runtime's startup makes, just returns.
 
 It reproduces mos-sim's output on the physics benchmark (`sim` mode), and the C64
@@ -294,6 +294,9 @@ class SimMem:
 		else:
 			self.ram[a] = v
 
+SPRITES = 3
+FRAME = 8000 + 8 + 63 * SPRITES  # a frame in render_preview's file: bitmap, then sprites
+
 class C64Mem:
 	"""RAM, the CPU port's banking, and the few registers the bounce program touches."""
 	def __init__(self, prg):
@@ -351,7 +354,17 @@ class C64Mem:
 		base = bank * 0x4000
 		bitmap = base + (0x2000 if d018 & 8 else 0)
 		screen = base + (d018 >> 4) * 0x400
-		self.frames.append((self.cpu.cycles, bitmap, screen, bytes(self.ram[bitmap:bitmap + 8000]), bytes(self.ram[screen:screen + 1000])))
+		# The sprites as the VIC will show them with this frame, in render_preview's form:
+		# $D000-$D005, $D010, $D017 (which $D01D must match), then each one's 63 bytes,
+		# read where its pointer (the screen's last bytes) points in this bank.
+		io = self.io.get
+		if io(0xD017, 0) != io(0xD01D, 0) or io(0xD015, 0) & 7 != 7:
+			raise RuntimeError("sprites: $D017 %02x, $D01D %02x, $D015 %02x" % (io(0xD017, 0), io(0xD01D, 0), io(0xD015, 0)))
+		sprites = bytes([io(0xD000 + k, 0) for k in range(6)] + [io(0xD010, 0), io(0xD017, 0)])
+		for i in range(SPRITES):
+			at = base + self.ram[screen + 0x3F8 + i] * 64
+			sprites += bytes(self.ram[at:at + 63])
+		self.frames.append((self.cpu.cycles, bitmap, screen, bytes(self.ram[bitmap:bitmap + 8000]), bytes(self.ram[screen:screen + 1000]), sprites))
 
 def run_sim(path, limit):
 	img = open(path, 'rb').read()
@@ -397,8 +410,8 @@ if __name__ == '__main__':
 		host = open(sys.argv[3], 'rb').read()
 		frames = mem.frames
 		print("%d frames shown in %d cycles, flipping between %s" % (len(frames), cpu.cycles,
-			", ".join(sorted({"bitmap $%04x / screen $%04x" % (bm, sc) for _, bm, sc, _, _ in frames}))))
-		bad = [k for k, f in enumerate(frames[1:]) if f[3] != host[8000 * k:8000 * k + 8000]]
+			", ".join(sorted({"bitmap $%04x / screen $%04x" % (bm, sc) for _, bm, sc, _, _, _ in frames}))))
+		bad = [k for k, f in enumerate(frames[1:]) if f[3] + f[5] != host[FRAME * k:FRAME * (k + 1)]]
 		bad += ["colours"] if any(set(f[4]) != {0xE6} for f in frames) else []
 		if len(frames) > 3:
 			# the pace once running: whole ticks, from the second frame shown to the last

@@ -126,8 +126,14 @@ int main() {
 	memset(buf, 0, sizeof buf);
 	draw(c64r::static_lines, c64r::n_static_lines);
 	static c64r::line_list shown;
+	static uint8_t sprite_data[2][c64r::n_sprites][c64r::sprite_bytes]; // each buffer's, as on the C64
+	static uint8_t sprite_shape[2][c64r::n_sprites];
+	memset(sprite_shape, 0xFF, sizeof sprite_shape);
+	static uint8_t sprite_circles[c64r::max_sprite_radius + 1][c64r::sprite_bytes];
+	c64r::make_sprite_circles(sprite_circles);
+	uint8_t back = 0;
 
-	unsigned long c_physics = 0, c_project = 0, c_build = 0, c_erase = 0, c_draw = 0, t;
+	unsigned long c_physics = 0, c_project = 0, c_build = 0, c_erase = 0, c_draw = 0, c_sprites = 0, t;
 	unsigned long pixels = 0;
 	c64r::scene_view before = c64r::project_scene(s);
 	for (int tick = 0; tick < TICKS; ++tick) {
@@ -148,21 +154,39 @@ int main() {
 			t = CLOCK();
 			draw(l.v, l.n);
 			c_draw += CLOCK() - t;
+			// The sprites: placed, and a circle redrawn where its size has changed.
+			t = CLOCK();
+			const c64r::scene_view v = k ? c64r::midway(before, now) : now;
+			c64r::sprite_view sv[c64r::n_sprites];
+			for (uint8_t i = 0; i < c64r::n_sprites; ++i) {
+				sv[i] = c64r::place_sprite(v.body[c64r::sprite_body[i]], c64r::sprite_radius_hp[i]);
+				if (sprite_shape[back][i] != sv[i].shape) {
+					memcpy(sprite_data[back][i], sprite_circles[sv[i].shape & ~c64r::sprite_doubled], c64r::sprite_bytes);
+					sprite_shape[back][i] = sv[i].shape;
+				}
+			}
+			const c64r::sprite_regs regs = c64r::sprite_registers(sv);
+			c_sprites += CLOCK() - t;
+			uint32_t sh = 2166136261u;
+			for (uint8_t i = 0; i < sizeof regs; ++i) sh = (sh ^ reinterpret_cast<const uint8_t *>(&regs)[i]) * 16777619u;
+			for (uint8_t i = 0; i < c64r::n_sprites; ++i)
+				for (uint8_t b = 0; b < c64r::sprite_bytes; ++b) sh = (sh ^ sprite_data[back][i][b]) * 16777619u;
+			back ^= 1;
 			for (uint8_t i = 0; i < l.n; ++i) {
 				const uint8_t * q = l.v + 4 * i;
 				const uint8_t dx = q[2] > q[0] ? q[2] - q[0] : q[0] - q[2], dy = q[3] > q[1] ? q[3] - q[1] : q[1] - q[3];
 				pixels += dx > dy ? dx : dy;
 			}
-			printf("frame %d %08lx\n", tick * FRAMES_PER_TICK + (FRAMES_PER_TICK - 1 - k), (unsigned long)hash(buf));
+			printf("frame %d %08lx %08lx\n", tick * FRAMES_PER_TICK + (FRAMES_PER_TICK - 1 - k), (unsigned long)hash(buf), (unsigned long)sh);
 		}
 		before = now;
 	}
 #ifdef __mos__
 	const unsigned frames = TICKS * FRAMES_PER_TICK;
 	printf("per tick (%d frames a tick): physics %lu, projection %lu\n", FRAMES_PER_TICK, c_physics / TICKS, c_project / TICKS);
-	printf("per frame: line list %lu, erase %lu, draw %lu (%lu pixels, %lu cycles a pixel with setup)\n", c_build / frames,
-		c_erase / frames, c_draw / frames, pixels / frames, c_draw / pixels);
-	const unsigned long per_tick = (c_physics + c_project + c_build + c_erase + c_draw) / TICKS;
+	printf("per frame: line list %lu, erase %lu, draw %lu (%lu pixels, %lu cycles a pixel with setup), sprites %lu\n", c_build / frames,
+		c_erase / frames, c_draw / frames, pixels / frames, c_draw / pixels, c_sprites / frames);
+	const unsigned long per_tick = (c_physics + c_project + c_build + c_erase + c_draw + c_sprites) / TICKS;
 	const unsigned long tenths = (985248ul * FRAMES_PER_TICK * 10 + per_tick / 2) / per_tick; // frames a second, rounded
 	printf("%lu cycles a 200 ms tick: %lu%% of real time on a PAL C64, %lu.%lu frames a second\n", per_tick,
 		(985248ul * 20 + per_tick / 2) / per_tick, tenths / 10, tenths % 10);

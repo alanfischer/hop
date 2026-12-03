@@ -95,9 +95,13 @@ inline scene_view midway(const scene_view & a, const scene_view & b) {
 	return m;
 }
 
+// The bodies drawn as lines: all but the spheres, which are sprites (below).
+constexpr uint8_t n_line_bodies = 4;
+static_assert(box == 0 && pendulum == 1 && leash == 2 && octa == 3, "the line bodies come first");
+
 inline void build_lines(line_list & out, const scene_view & v) {
 	out.n = 0;
-	for (uint8_t i = 0; i < n_bodies; ++i) add_outline(out, *body_outline[i], v.body[i]);
+	for (uint8_t i = 0; i < n_line_bodies; ++i) add_outline(out, *body_outline[i], v.body[i]);
 	const view * b = v.body;
 	out.add(pendulum_anchor_x, pendulum_anchor_y, b[pendulum].x, b[pendulum].y); // spring
 	out.add(leash_anchor_x, leash_anchor_y, b[leash].x, b[leash].y);             // rope
@@ -105,11 +109,84 @@ inline void build_lines(line_list & out, const scene_view & v) {
 	out.add(b[bola_a].x, b[bola_a].y, b[bola_b].x, b[bola_b].y);                 // rope
 }
 
-// The lines build_lines makes: every outline's edges (a zero-length one is skipped
+// The lines build_lines makes: the line bodies' edges (a zero-length one is skipped
 // only when drawn), and the four springs and ropes.
 constexpr uint8_t frame_lines = box_outline.n_edges + pendulum_outline.n_edges + leash_outline.n_edges +
-	octa_outline.n_edges + partner_outline.n_edges + 2 * bola_outline.n_edges + 4;
+	octa_outline.n_edges + 4;
 static_assert(frame_lines <= line_list::capacity, "a frame's lines fit a line_list");
+
+// The three spheres are the VIC's sprites 0-2, a circle each: drawing them costs
+// nothing a frame, and redrawing a circle only when its size changes. A sprite is
+// 24×21 pixels, so a circle of radius up to 10 is drawn at full resolution; a nearer
+// one, up to 13, is drawn at half its radius in a sprite doubled both ways.
+constexpr uint8_t n_sprites = 3, sprite_bytes = 63;
+inline constexpr uint8_t sprite_body[n_sprites] = { partner, bola_a, bola_b };
+inline constexpr uint8_t sprite_radius_hp[n_sprites] = { partner_radius_hp, bola_radius_hp, bola_radius_hp };
+
+// Where a sprite is, in the VIC's coordinates (the bitmap's top left is x 24, y 50),
+// and its shape: the circle's radius in sprite pixels, bit 7 set when doubled. The
+// circle's center is the sprite's pixel (11, 10).
+struct sprite_view {
+	uint16_t x;
+	uint8_t y, shape;
+};
+constexpr uint8_t sprite_doubled = 0x80;
+
+inline sprite_view place_sprite(view v, uint8_t radius_hp) {
+	const uint8_t r = uint8_t((radius_hp * v.s + 256) >> 9); // in screen pixels, rounded as the outlines are
+	// The viewport starts at bitmap column 32.
+	if (r <= 10)
+		return { uint16_t(24 + 32 - 11 + v.x), uint8_t(50 - 10 + v.y), r };
+	return { uint16_t(24 + 32 - 22 + v.x), uint8_t(50 - 20 + v.y), uint8_t(sprite_doubled | ((r + 1) >> 1)) };
+}
+
+// A circle's outline into a sprite's 63 bytes (3 a row, high bit leftmost): midpoint
+// circle, centered on pixel (11, 10).
+inline void draw_sprite_circle(uint8_t * d, uint8_t shape) {
+	for (uint8_t i = 0; i < sprite_bytes; ++i) d[i] = 0;
+	auto plot = [d](int8_t x, int8_t y) {
+		const uint8_t c = uint8_t(11 + x), r = uint8_t(10 + y);
+		d[r * 3 + (c >> 3)] |= uint8_t(0x80 >> (c & 7));
+	};
+	const int8_t r = int8_t(shape & ~sprite_doubled);
+	int8_t x = r, y = 0, err = int8_t(1 - r);
+	while (x >= y) {
+		plot(x, y), plot(-x, y), plot(x, -y), plot(-x, -y);
+		plot(y, x), plot(-y, x), plot(y, -x), plot(-y, -x);
+		++y;
+		if (err < 0) {
+			err = int8_t(err + 2 * y + 1);
+		} else {
+			--x;
+			err = int8_t(err + 2 * (y - x) + 1);
+		}
+	}
+}
+
+// Every circle a sprite can hold, radius 0 to 10 (a doubled sprite's too: it only
+// halves the radius), drawn once: a sprite's shape is then a 63-byte copy.
+constexpr uint8_t max_sprite_radius = 10;
+inline void make_sprite_circles(uint8_t (*circles)[sprite_bytes]) {
+	for (uint8_t r = 0; r <= max_sprite_radius; ++r) draw_sprite_circle(circles[r], r);
+}
+
+// A frame's sprites, as the VIC's registers take them: x low bytes and y at $D000-
+// $D005, x's ninth bits ($D010), and the doubled ones ($D017 and $D01D alike).
+struct sprite_regs {
+	uint8_t xy[2 * n_sprites], x_high, doubled;
+};
+static_assert(sizeof(sprite_regs) == 8, "written to frame files as 8 bytes");
+
+inline sprite_regs sprite_registers(const sprite_view (&s)[n_sprites]) {
+	sprite_regs r { {}, 0, 0 };
+	for (uint8_t i = 0; i < n_sprites; ++i) {
+		r.xy[2 * i] = uint8_t(s[i].x);
+		r.xy[2 * i + 1] = s[i].y;
+		if (s[i].x & 0x100) r.x_high |= uint8_t(1 << i);
+		if (s[i].shape & sprite_doubled) r.doubled |= uint8_t(1 << i);
+	}
+	return r;
+}
 
 // The C64 hi-res bitmap: 40×25 cells of 8 bytes, a byte 8 pixels across, high bit
 // leftmost. The viewport starts at column 32.

@@ -14,15 +14,16 @@ alternating between two bitmaps so nothing is seen half drawn. Measured with
 
 | per 200 ms tick | cycles |
 |---|---|
-| physics | 294,000 |
+| physics | 296,000 |
 | projecting the 7 moving bodies | 47,000 |
-| per frame: the line list (92 lines) | 28,000 |
-| per frame: erasing the last frame in this buffer | 50,000 |
-| per frame: drawing (~840 pixels) | 50,000 |
-| **total, two frames** | **598,000**: 3.3 frames a second, the scene moving at 33% of real time |
+| per frame: the line list (56 lines) | 16,000 |
+| per frame: erasing the last frame in this buffer | 38,000 |
+| per frame: drawing (~720 pixels) | 38,000 |
+| per frame: the three spheres' sprites | 5,000 |
+| **total, two frames** | **537,000**: 3.7 frames a second, the scene moving at 37% of real time |
 
-One frame a tick (`-DFRAMES_PER_TICK=1`) comes to 42% of real time, at 2.1 frames a
-second.
+With the spheres drawn as lines too (92 lines a frame, before they became sprites):
+598,000, 3.3 frames a second.
 
 The simulator has no screen to wait for. On the C64, the raster interrupt switches
 buffers in the bottom border (`c64_start.s`), and the program builds the next frame's
@@ -55,16 +56,29 @@ How it's drawn (`render.h`):
 - The octahedron is drawn turned 70° about z: square-on, one corner falls on another
   edge from this camera and the XORed lines cancel. (It collides as a sphere, so its
   drawn orientation is free.)
+- The three spheres (the octahedron's partner and the bola) are the VIC's sprites 0-2,
+  each a circle: they cost no drawing or erasing, and the lines to them (a spring, a
+  rope) still are lines. A sprite is 24×21 pixels, so a circle of radius up to 10 is
+  drawn at full resolution; past that it is drawn at half the radius in a sprite
+  doubled both ways, which only the partner can need, in the room's nearest corner (it
+  hasn't happened in 3,000 frames). The 11 circles are drawn once at startup; a sprite
+  is given a new one, a 63-byte copy, only when its size changes. The VIC reads
+  sprites from the bank it shows, so each buffer has its own three, in the room after
+  its bitmap, and the raster interrupt moves the sprites as it switches buffers.
 
 Memory, with the two bitmaps (`c64.ld`):
 
 | | |
 |---|---|
-| `$0200–$07FF` | the compiler's static stack |
-| `$0801–$7FFF`, `$8400–$9E1E` | the program (38 KB, `main` first; the rest spills past screen B) |
-| `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2 |
-| `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3 |
+| `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
+| `$0801–$7FFF`, `$8400–$9457` | the program (35 KB, `main` first; the rest spills past screen B) |
+| `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
+| `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
 | `$E400–$FFF9` | the multiply's tables (filled at startup), bss, the soft stack |
+
+The scene isn't built on the C64: building it is ~6 KB of code that runs once.
+`gen_scene_image.cpp` builds it on the simulator, with the same compiler and flags,
+and writes its bytes (932 of them: the non-zero runs) for the program to copy in.
 
 The program runs with all 64 KB as RAM (`$01 = $34`) and maps the I/O registers in only
 to touch them. Bitmap A sits under them, and the RAM under the KERNAL holds data, so
@@ -166,7 +180,7 @@ frame with the same loop run on the host.
 
 builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
 then runs it on `emu6502.py` until it has flipped buffers nine times and checks that
-each frame shown is the host preview's, bit for bit; it prints the cycles a tick took
+each frame shown is the host preview's, bit for bit, sprites included; it prints the cycles a tick took
 between the frames shown, waiting for the screen included. To watch it without a C64:
 
 ```bash
@@ -204,16 +218,17 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
   weak symbols); `test_mem_6502.cpp` checks them against byte loops.
 - `bounce_c64.cpp`, `c64.ld`, `c64_start.s` — the C64 program, its memory map, and the
   routine that takes the machine over from the KERNAL, with the raster interrupt that
-  switches buffers.
-- `render.h` — the renderer's portable part: projection, outlines, line lists, and the
-  reference line drawer. `render_tables.h` is written by `gen_render_tables.py`.
+  switches buffers and moves the sprites.
+- `gen_scene_image.cpp` — builds the scene on the simulator, as bytes for the program.
+- `render.h` — the renderer's portable part: projection, outlines, line lists, the
+  sprites' circles and places, and the reference line drawer. `render_tables.h` is written by `gen_render_tables.py`.
 - `draw_6502.s` — the line drawer (Bresenham, XOR, an unrolled loop for each of the four
   octant pairs) and the outline placement, in assembly; the same pixels as `render.h`.
 - `render_6502.cpp` — the frame loop on the simulator or the host, for `./build.sh render`.
-- `render_preview.cpp`, `preview.py` — the frame loop on the host, as C64 bitmaps; and
-  those as a GIF or PNG.
+- `render_preview.cpp`, `preview.py` — the frame loop on the host, as C64 bitmaps and
+  sprites; and those as a GIF or PNG.
 - `emu6502.py` — a small 6502 with just enough C64 (memory banking, a raster counter
-  and interrupt, the VIC's bank and bitmap) to run `bounce.prg`; it also runs mos-sim images, and
+  and interrupt, the VIC's bank, bitmap and sprites) to run `bounce.prg`; it also runs mos-sim images, and
   reproduces mos-sim's output on the physics benchmark.
 
 ## How the scene differs from the full demo

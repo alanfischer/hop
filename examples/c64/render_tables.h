@@ -78,6 +78,9 @@ constexpr outline partner_outline = { partner_xy, partner_edges, 12, 12 };
 constexpr int8_t bola_xy[] = { 22, -6, 16, -16, 6, -22, -6, -22, -16, -16, -22, -6, -22, 6, -16, 16, -6, 22, 6, 22, 16, 16, 22, 6, };
 constexpr uint8_t bola_edges[] = { 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 0, };
 constexpr outline bola_outline = { bola_xy, bola_edges, 12, 12 };
+// The spheres drawn as sprites: their radii, in the same half pixels at scale 256
+constexpr uint8_t partner_radius_hp = 26;
+constexpr uint8_t bola_radius_hp = 23;
 
 // The room and the trigger pad, drawn once: x0, y0, x1, y1
 constexpr uint8_t n_static_lines = 24;
