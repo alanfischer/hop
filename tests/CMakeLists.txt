@@ -27,6 +27,16 @@ add_executable(test_fixed32 test_fixed32.cpp)
 target_link_libraries(test_fixed32 PRIVATE hop)
 add_test(NAME test_fixed32 COMMAND test_fixed32)
 
+# fixed32 without __int128 (the fallback for compilers that lack it): its helpers
+# against __int128, and the whole fixed32 suite run through them.
+add_executable(test_fixed32_portable test_fixed32_portable.cpp)
+target_link_libraries(test_fixed32_portable PRIVATE hop)
+add_test(NAME test_fixed32_portable COMMAND test_fixed32_portable)
+add_executable(test_fixed32_on_fallback test_fixed32.cpp)
+target_link_libraries(test_fixed32_on_fallback PRIVATE hop)
+target_compile_definitions(test_fixed32_on_fallback PRIVATE HOP_FIXED32_PORTABLE)
+add_test(NAME test_fixed32_on_fallback COMMAND test_fixed32_on_fallback)
+
 add_executable(test_vec3 test_vec3.cpp)
 target_link_libraries(test_vec3 PRIVATE hop)
 add_test(NAME test_vec3 COMMAND test_vec3)

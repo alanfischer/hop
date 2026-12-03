@@ -188,7 +188,7 @@ template <> struct scalar_traits<fixed16> {
 		if (r & 0x000000F0) { n |=  4; r >>=  4; }
 		if (r & 0x0000000C) { n |=  2; r >>=  2; }
 		if (r & 0x00000002) { n |=  1; }
-		int32_t s = 1 << ((n >> 1) + 8);
+		int32_t s = int32_t(1) << ((n >> 1) + 8);
 		for (int i = 0; i < 3; ++i) {
 			s = (s + static_cast<int32_t>(((static_cast<int64_t>(v.raw) << 32) / s) >> 16)) >> 1;
 		}
@@ -325,7 +325,7 @@ template <> struct scalar_traits<fixed16> {
 	static constexpr fixed16 square(fixed16 v) { return v * v; }
 
 	// Epsilon (fixed uses bit-shift)
-	static fixed16 make_epsilon(int epsilon_bits) { return fixed16::from_raw(1 << epsilon_bits); }
+	static fixed16 make_epsilon(int epsilon_bits) { return fixed16::from_raw(int32_t(1) << epsilon_bits); }
 
 	// epsilon² underflows to 0 in Q16.16 (e.g. epsilon=0.001 → raw 65, 65²>>16 = 0),
 	// which would disable every "vector ~zero" guard that compares against it. Floor
@@ -340,7 +340,7 @@ template <> struct scalar_traits<fixed16> {
 	static fixed16 default_max_velocity_component() { return fixed16::from_int(104); }
 	static fixed16 default_max_angular_velocity_component() { return fixed16::from_int(50); } // rad/s (~8 rev/s)
 	static fixed16 default_max_force_component() { return fixed16::from_int(104); }
-	static fixed16 default_deactivate_speed(fixed16) { return fixed16::from_raw(1 << 8); }
+	static fixed16 default_deactivate_speed(fixed16) { return fixed16::from_raw(int32_t(1) << 8); }
 
 	// Cap — branchless clamp (no NaN possible for fixed)
 	static constexpr fixed16 cap(fixed16 v, fixed16 limit) {
@@ -533,7 +533,7 @@ template <> struct scalar_traits<fixed32> {
 
 	static int default_epsilon_bits() { return 20; }
 	static fixed32 default_epsilon() { return make_epsilon(default_epsilon_bits()); }
-	static fixed32 default_max_position_component() { return fixed32::from_int(100000); }
+	static fixed32 default_max_position_component() { return fixed32::from_raw(int64_t(100000) << 32); } // not from_int: int may be 16 bits
 	static fixed32 default_max_velocity_component() { return fixed32::from_int(1000); }
 	static fixed32 default_max_angular_velocity_component() { return fixed32::from_int(50); } // rad/s (~8 rev/s)
 	static fixed32 default_max_force_component() { return fixed32::from_int(1000); }

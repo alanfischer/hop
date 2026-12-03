@@ -219,7 +219,11 @@ inline void fixed16_shl(vec3<fixed16> & v, int shift) {
 // Index of m's highest set bit (0 for m == 0).
 inline int fixed16_topbit(uint32_t m) {
 #if defined(__GNUC__) || defined(__clang__)
-	return m ? 31 - __builtin_clz(m) : 0;
+	// unsigned long is at least 32 bits; unsigned int may be 16 (the 6502).
+	if constexpr (sizeof(unsigned) >= sizeof(uint32_t))
+		return m ? 31 - __builtin_clz(m) : 0;
+	else
+		return m ? 31 - (__builtin_clzl(m) - static_cast<int>(8 * (sizeof(unsigned long) - sizeof(uint32_t)))) : 0;
 #else
 	int top = 0;
 	if (m >> 16) { m >>= 16; top += 16; }
