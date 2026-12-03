@@ -230,9 +230,11 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 	// 2^shift times sooner: the whole move ends at t' = 1/2^shift, and t = t'·2^shift.
 	T s[3] = { D[0], D[1], D[2] };
 	int shift = 0;
+	// 2^shift must stay in range, and 2^-shift above zero: fixed8 reaches ±128.
+	constexpr int max_shift = std::is_same_v<T, fixed8> ? 6 : 10;
 	{
 		T m = tr::max_val(tr::abs(s[0]), tr::max_val(tr::abs(s[1]), tr::abs(s[2])));
-		while (m < tr::half() && shift < 10 && m > zero) {
+		while (m < tr::half() && shift < max_shift && m > zero) {
 			for (int i = 0; i < 3; ++i)
 				s[i] = s[i] + s[i];
 			m = m + m;

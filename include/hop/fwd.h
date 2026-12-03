@@ -2,6 +2,7 @@
 
 namespace hop {
 
+struct fixed8;
 struct fixed12;
 struct fixed16;
 struct fixed32;

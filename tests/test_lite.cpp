@@ -1,5 +1,5 @@
 // hop::lite: the rounded-box sweep against brute force, the world's response,
-// springs and ropes, triggers, and the C64 bounce scene in double and fixed12.
+// springs and ropes, triggers, and the C64 bounce scene in double, fixed12 and fixed8.
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -249,7 +249,9 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 			    f(p.z) - f(c.half.z) - f(c.radius) < -tol || f(p.z) + f(c.half.z) + f(c.radius) > 6 + tol)
 				++escapes;
 			const double speed = std::sqrt(f(v.x) * f(v.x) + f(v.y) * f(v.y) + f(v.z) * f(v.z));
-			if (speed > 0.5 && p == prev[k])
+			// Stuck: moving but not moving. A body at rest carries the leapfrog's half tick
+			// of gravity in its velocity (0.74 m/s at 150 ms), so only faster than that.
+			if (speed > 0.5 + 9.81 * dt_milli / 2000.0 && p == prev[k])
 				++stuck;
 			prev[k] = p;
 			pad_ticks += w.overlaps(s.pad, i);
@@ -277,15 +279,20 @@ int main() {
 	test_elastic_drop<fixed12>("fixed12", 16);
 	test_elastic_drop<fixed12>("fixed12", 100);
 	test_elastic_drop<fixed16>("fixed16", 16);
+	test_elastic_drop<fixed8>("fixed8", 16);
+	test_elastic_drop<fixed8>("fixed8", 100);
 	printf("  resting:\n");
 	test_resting<double>("double");
 	test_resting<fixed12>("fixed12");
+	test_resting<fixed8>("fixed8");
 	printf("  links:\n");
 	test_links<double>("double");
 	test_links<fixed12>("fixed12");
+	test_links<fixed8>("fixed8");
 	printf("  triggers:\n");
 	test_trigger<double>("double");
 	test_trigger<fixed12>("fixed12");
+	test_trigger<fixed8>("fixed8");
 	printf("  bounce scene:\n");
 	test_bounce_scene<double>("double", 16, 60);
 	test_bounce_scene<double>("double", 100, 60);
@@ -294,6 +301,10 @@ int main() {
 	// The C64 runs it at 200 ms: hop's swept collision takes big steps.
 	test_bounce_scene<double>("double", 200, 60);
 	test_bounce_scene<fixed12>("fixed12", 200, 60);
+	// fixed8: the C64 runs it at 150 ms; at 200 ms it grows unstable after minutes.
+	test_bounce_scene<fixed8>("fixed8", 16, 60);
+	test_bounce_scene<fixed8>("fixed8", 100, 60);
+	test_bounce_scene<fixed8>("fixed8", 150, 600);
 	printf("All lite tests passed.\n");
 	return 0;
 }
