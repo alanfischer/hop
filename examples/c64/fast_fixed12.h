@@ -1,14 +1,19 @@
 #pragma once
 
-// A fixed12 multiply for 8-bit CPUs: the product of the 24-bit magnitudes from nine
+// Fast fixed12 arithmetic for the 6502, plugged into hop::fixed12 through its
+// HOP_FIXED12_MUL_RAW / _DIV_RAW / _SQRT_RAW hooks (build.sh shows the flags). The
+// divide and square root are assembly only (fast_fixed12_6502.s); the multiply also
+// has a C twin, fast_mul12_c, which the host tests check against fixed12.
+//
+// The multiply: the product of the 24-bit magnitudes from nine
 // 8×8 multiplies, each two lookups in a quarter-square table (a·b = f(a+b) − f(|a−b|),
 // f(n) = ⌊n²/4⌋), instead of llvm-mos's general 64-bit multiply. Bit-identical to
-// fixed12::mul_raw, rounding included (test_fast_mul12.cpp checks it on the host).
+// fixed12::mul_raw, rounding included (test_fast_fixed12.cpp checks it on the host).
 //
 // Use it by compiling with -DHOP_FIXED12_MUL_RAW=fast_mul12 and including this header
 // first; fixed12.h then calls it for every multiply. On the 6502 fast_mul12 is the
-// assembly version in fast_mul12_6502.s (link it in); fast_mul12_c is the same thing
-// in C, for other targets and to check the assembly against.
+// assembly version in fast_fixed12_6502.s (link it in); fast_mul12_c is the same
+// thing in C, for other targets and to check the assembly against.
 
 #include <stdint.h>
 
@@ -60,4 +65,16 @@ extern "C" int32_t fast_mul12_6502(int32_t a, int32_t b);
 inline int32_t fast_mul12(int32_t a, int32_t b) { return fast_mul12_6502(a, b); }
 #else
 inline int32_t fast_mul12(int32_t a, int32_t b) { return fast_mul12_c(a, b); }
+#endif
+
+#if defined(__mos__)
+// a·2^12 / b truncated toward zero, saturating on b = 0, wrapped to 24 bits: as
+// fixed12::div_raw. Restoring division, about 3,000 cycles against ~4,600 for
+// llvm-mos's 64-bit divide.
+extern "C" int32_t fast_div12_6502(int32_t a, int32_t b);
+inline int32_t fast_div12(int32_t a, int32_t b) { return fast_div12_6502(a, b); }
+
+// floor(√(raw·2^12)), 0 for raw ≤ 0: as scalar_traits<fixed12>::sqrt's raw result.
+extern "C" int32_t fast_sqrt12_6502(int32_t raw);
+inline int32_t fast_sqrt12(int32_t raw) { return raw <= 0 ? 0 : fast_sqrt12_6502(raw); }
 #endif

@@ -1,10 +1,10 @@
 // fast_mul12 against fixed12::mul_raw, exhaustively over the interesting edges and on
-// ten million random pairs. Host only: c++ -std=c++17 -I../../include test_fast_mul12.cpp
+// ten million random pairs. Host only: c++ -std=c++17 -I../../include test_fast_fixed12.cpp
 #include <cassert>
 #include <cstdio>
 #include <hop/fixed12.h>
 
-#include "fast_mul12.h"
+#include "fast_fixed12.h"
 
 int main() {
 	uint32_t x = 2463534242u;

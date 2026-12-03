@@ -56,7 +56,7 @@ struct fixed12 {
 	// An 8-bit target can supply a faster routine with the same result by defining
 	// HOP_FIXED12_MUL_RAW as its name (declared before this header): a 64-bit multiply
 	// costs llvm-mos ~5,700 cycles, a table multiply under a thousand. See
-	// examples/c64/fast_mul12.h.
+	// examples/c64/fast_fixed12.h.
 	static constexpr int32_t mul_raw(int32_t a, int32_t b) {
 #if defined(HOP_FIXED12_MUL_RAW)
 		if (!__builtin_is_constant_evaluated())

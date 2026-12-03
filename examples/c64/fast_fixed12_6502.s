@@ -1,5 +1,8 @@
-; fast_mul12 for the 6502: a fixed12 multiply, a·b / 2^12 rounded to nearest (ties
-; toward +inf) and wrapped to 24 bits, bit-identical to hop::fixed12::mul_raw.
+; fixed12 arithmetic for the 6502: multiply, divide and square root, each giving
+; the same bits as hop's own (see fast_fixed12.h).
+;
+; fast_mul12_6502: a fixed12 multiply, a*b / 2^12 rounded to nearest (ties toward
+; +inf) and wrapped to 24 bits, bit-identical to hop::fixed12::mul_raw.
 ;
 ;   int32_t fast_mul12_6502(int32_t a, int32_t b)   (llvm-mos C calling convention)
 ;     a:      A, X, __rc2, __rc3 (low byte first)
@@ -275,15 +278,22 @@ fast_mul12_6502:
 	lda mos8(__rc16)
 	adc #0
 	sta mos8(__rc16)
-; >> 12: shift bytes 1..4 right by 4; bits 12..35 land in P1..P3
-	ldx #4
-.Lshift:
-	lsr mos8(__rc16)
-	ror mos8(__rc15)
-	ror mos8(__rc14)
-	ror mos8(__rc13)
-	dex
-	bne .Lshift
+; >> 12: bits 12..35 are bytes 1..4 shifted right by 4. Each result byte is the high
+; nibble of one byte and the low nibble of the next, by table: fm_shr4[x] = x >> 4,
+; fm_shl4[x] = (x << 4) & $ff. Written over P1..P3 in order, each read first.
+	ldx mos8(__rc13)
+	lda fm_shr4,x
+	ldx mos8(__rc14)
+	ora fm_shl4,x
+	sta mos8(__rc13)
+	lda fm_shr4,x
+	ldx mos8(__rc15)
+	ora fm_shl4,x
+	sta mos8(__rc14)
+	lda fm_shr4,x
+	ldx mos8(__rc16)
+	ora fm_shl4,x
+	sta mos8(__rc15)
 ; restore the sign (24-bit negate)
 	bit mos8(__rc11)
 	bpl .Lpositive
@@ -460,3 +470,310 @@ fm_nsq_hi:
 	.byte $2a, $2b, $2b, $2b, $2c, $2c, $2d, $2d, $2d, $2e, $2e, $2f, $2f, $30, $30, $31
 	.byte $31, $31, $32, $32, $33, $33, $34, $34, $35, $35, $35, $36, $36, $37, $37, $38
 	.byte $38, $39, $39, $3a, $3a, $3b, $3b, $3c, $3c, $3d, $3d, $3e, $3e, $3f, $3f, $00
+; Nibble shifts for the multiply's final >> 12, page-aligned like the squares.
+	.p2align 8
+fm_shr4:
+	.byte $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00
+	.byte $01, $01, $01, $01, $01, $01, $01, $01, $01, $01, $01, $01, $01, $01, $01, $01
+	.byte $02, $02, $02, $02, $02, $02, $02, $02, $02, $02, $02, $02, $02, $02, $02, $02
+	.byte $03, $03, $03, $03, $03, $03, $03, $03, $03, $03, $03, $03, $03, $03, $03, $03
+	.byte $04, $04, $04, $04, $04, $04, $04, $04, $04, $04, $04, $04, $04, $04, $04, $04
+	.byte $05, $05, $05, $05, $05, $05, $05, $05, $05, $05, $05, $05, $05, $05, $05, $05
+	.byte $06, $06, $06, $06, $06, $06, $06, $06, $06, $06, $06, $06, $06, $06, $06, $06
+	.byte $07, $07, $07, $07, $07, $07, $07, $07, $07, $07, $07, $07, $07, $07, $07, $07
+	.byte $08, $08, $08, $08, $08, $08, $08, $08, $08, $08, $08, $08, $08, $08, $08, $08
+	.byte $09, $09, $09, $09, $09, $09, $09, $09, $09, $09, $09, $09, $09, $09, $09, $09
+	.byte $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a, $0a
+	.byte $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b, $0b
+	.byte $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c, $0c
+	.byte $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d, $0d
+	.byte $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e, $0e
+	.byte $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f, $0f
+	.p2align 8
+fm_shl4:
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+	.byte $00, $10, $20, $30, $40, $50, $60, $70, $80, $90, $a0, $b0, $c0, $d0, $e0, $f0
+
+; ---------------------------------------------------------------------------------
+; fast_div12_6502: a fixed12 divide, a*2^12 / b truncated toward zero, saturating on
+; b = 0, wrapped to 24 bits: bit-identical to hop::fixed12::div_raw.
+;
+;   int32_t fast_div12_6502(int32_t a, int32_t b)
+;     a: A, X, __rc2, __rc3   b: __rc4 .. __rc7   result: A, X, __rc2, __rc3
+;   Clobbers __rc4 .. __rc19 and Y.
+;
+; Restoring division of |a|*2^12 (40 bits, in __rc10..__rc14) by |b|: each step
+; shifts the next dividend bit into the remainder (__rc15,16,18,19) and the quotient
+; bit in at the bottom of the dividend register, which holds the quotient at the end.
+; Leading zero bytes of the dividend are skipped a byte at a time.
+	.section .text.fast_div12_6502,"ax",@progbits
+	.globl fast_div12_6502
+.Ldiv_by_zero:			; saturate by a's sign: 0x007FFFFF or 0xFF800000
+	lda mos8(__rc3)
+	bmi .Ldiv_sat_neg
+	lda #$7f
+	sta mos8(__rc2)
+	lda #0
+	sta mos8(__rc3)
+	lda #$ff
+	tax
+	rts
+.Ldiv_sat_neg:
+	lda #$80
+	sta mos8(__rc2)
+	lda #$ff
+	sta mos8(__rc3)
+	lda #0
+	tax
+	rts
+fast_div12_6502:
+	sta mos8(__rc8)
+	stx mos8(__rc9)
+	lda mos8(__rc4)
+	ora mos8(__rc5)
+	ora mos8(__rc6)
+	ora mos8(__rc7)
+	beq .Ldiv_by_zero
+	lda mos8(__rc3)		; sign of the quotient: bit 7 of (a ^ b)
+	eor mos8(__rc7)
+	sta mos8(__rc17)
+; |a| -> __rc8, __rc9, __rc2
+	bit mos8(__rc3)
+	bpl .Ldiv_a_pos
+	sec
+	lda #0
+	sbc mos8(__rc8)
+	sta mos8(__rc8)
+	lda #0
+	sbc mos8(__rc9)
+	sta mos8(__rc9)
+	lda #0
+	sbc mos8(__rc2)
+	sta mos8(__rc2)
+.Ldiv_a_pos:
+; |b| -> __rc4, __rc5, __rc6
+	bit mos8(__rc7)
+	bpl .Ldiv_b_pos
+	sec
+	lda #0
+	sbc mos8(__rc4)
+	sta mos8(__rc4)
+	lda #0
+	sbc mos8(__rc5)
+	sta mos8(__rc5)
+	lda #0
+	sbc mos8(__rc6)
+	sta mos8(__rc6)
+.Ldiv_b_pos:
+; dividend D = |a| << 12: |a| << 8 by bytes, then four more shifts
+	lda #0
+	sta mos8(__rc10)
+	sta mos8(__rc14)
+	sta mos8(__rc15)
+	sta mos8(__rc16)
+	sta mos8(__rc18)
+	sta mos8(__rc19)
+	lda mos8(__rc8)
+	sta mos8(__rc11)
+	lda mos8(__rc9)
+	sta mos8(__rc12)
+	lda mos8(__rc2)
+	sta mos8(__rc13)
+	ldx #4
+.Ldiv_shift4:
+	asl mos8(__rc10)
+	rol mos8(__rc11)
+	rol mos8(__rc12)
+	rol mos8(__rc13)
+	rol mos8(__rc14)
+	dex
+	bne .Ldiv_shift4
+; skip leading zero bytes: they shift zeros into the remainder and out as zeros
+	ldx #40
+.Ldiv_skip:
+	lda mos8(__rc14)
+	bne .Ldiv_loop
+	cpx #9
+	bcc .Ldiv_loop
+	lda mos8(__rc13)
+	sta mos8(__rc14)
+	lda mos8(__rc12)
+	sta mos8(__rc13)
+	lda mos8(__rc11)
+	sta mos8(__rc12)
+	lda mos8(__rc10)
+	sta mos8(__rc11)
+	lda #0
+	sta mos8(__rc10)
+	txa
+	sec
+	sbc #8
+	tax
+	bne .Ldiv_skip
+.Ldiv_loop:
+	asl mos8(__rc10)
+	rol mos8(__rc11)
+	rol mos8(__rc12)
+	rol mos8(__rc13)
+	rol mos8(__rc14)
+	rol mos8(__rc15)
+	rol mos8(__rc16)
+	rol mos8(__rc18)
+	rol mos8(__rc19)
+	sec			; trial: remainder - |b|
+	lda mos8(__rc15)
+	sbc mos8(__rc4)
+	tay
+	lda mos8(__rc16)
+	sbc mos8(__rc5)
+	sta mos8(__rc8)
+	lda mos8(__rc18)
+	sbc mos8(__rc6)
+	sta mos8(__rc9)
+	lda mos8(__rc19)
+	sbc #0
+	bcc .Ldiv_no_sub
+	sta mos8(__rc19)
+	lda mos8(__rc9)
+	sta mos8(__rc18)
+	lda mos8(__rc8)
+	sta mos8(__rc16)
+	sty mos8(__rc15)
+	inc mos8(__rc10)	; quotient bit (bit 0 is clear after the shift)
+.Ldiv_no_sub:
+	dex
+	bne .Ldiv_loop
+; quotient's low 24 bits in __rc10..__rc12; restore the sign, sign-extend, return
+	bit mos8(__rc17)
+	bpl .Ldiv_positive
+	sec
+	lda #0
+	sbc mos8(__rc10)
+	sta mos8(__rc10)
+	lda #0
+	sbc mos8(__rc11)
+	sta mos8(__rc11)
+	lda #0
+	sbc mos8(__rc12)
+	sta mos8(__rc12)
+.Ldiv_positive:
+	ldx #0
+	lda mos8(__rc12)
+	sta mos8(__rc2)
+	bpl .Ldiv_ext
+	dex
+.Ldiv_ext:
+	stx mos8(__rc3)
+	ldx mos8(__rc11)
+	lda mos8(__rc10)
+	rts
+
+; ---------------------------------------------------------------------------------
+; fast_sqrt12_6502: floor(sqrt(raw * 2^12)) for 0 < raw < 2^23: bit-identical to
+; hop::scalar_traits<fixed12>::sqrt's raw result. (The C wrapper handles raw <= 0.)
+;
+;   int32_t fast_sqrt12_6502(int32_t raw)    raw: A, X, __rc2, __rc3   result: same
+;   Clobbers __rc4 .. __rc18 and Y.
+;
+; Digit by digit: n = raw << 8 (__rc8..__rc11) gives up two bits at a time, from the
+; top, into the remainder (__rc12..__rc14); the root (__rc15..__rc17) gains a bit per
+; step. 18 steps cover raw's 12 bit pairs and six pairs of zeros; leading zero bytes
+; of n are skipped four steps at a time.
+	.section .text.fast_sqrt12_6502,"ax",@progbits
+	.globl fast_sqrt12_6502
+fast_sqrt12_6502:
+	sta mos8(__rc9)
+	stx mos8(__rc10)
+	lda mos8(__rc2)
+	sta mos8(__rc11)
+	lda #0
+	sta mos8(__rc8)
+	sta mos8(__rc12)
+	sta mos8(__rc13)
+	sta mos8(__rc14)
+	sta mos8(__rc15)
+	sta mos8(__rc16)
+	sta mos8(__rc17)
+	ldx #18
+.Lsq_skip:
+	lda mos8(__rc11)
+	bne .Lsq_loop
+	cpx #5
+	bcc .Lsq_loop
+	lda mos8(__rc10)
+	sta mos8(__rc11)
+	lda mos8(__rc9)
+	sta mos8(__rc10)
+	lda mos8(__rc8)
+	sta mos8(__rc9)
+	lda #0
+	sta mos8(__rc8)
+	txa
+	sec
+	sbc #4
+	tax
+	bne .Lsq_skip
+.Lsq_loop:
+	ldy #2			; two bits of n into the remainder
+.Lsq_bits:
+	asl mos8(__rc8)
+	rol mos8(__rc9)
+	rol mos8(__rc10)
+	rol mos8(__rc11)
+	rol mos8(__rc12)
+	rol mos8(__rc13)
+	rol mos8(__rc14)
+	dey
+	bne .Lsq_bits
+	asl mos8(__rc15)	; root <<= 1
+	rol mos8(__rc16)
+	rol mos8(__rc17)
+	lda mos8(__rc15)	; trial = root*2 + 1, in __rc4..__rc6
+	asl
+	ora #1
+	sta mos8(__rc4)
+	lda mos8(__rc16)
+	rol
+	sta mos8(__rc5)
+	lda mos8(__rc17)
+	rol
+	sta mos8(__rc6)
+	sec			; remainder - trial
+	lda mos8(__rc12)
+	sbc mos8(__rc4)
+	tay
+	lda mos8(__rc13)
+	sbc mos8(__rc5)
+	sta mos8(__rc7)
+	lda mos8(__rc14)
+	sbc mos8(__rc6)
+	bcc .Lsq_no_sub
+	sta mos8(__rc14)
+	lda mos8(__rc7)
+	sta mos8(__rc13)
+	sty mos8(__rc12)
+	inc mos8(__rc15)	; root's new bit (clear after the shift)
+.Lsq_no_sub:
+	dex
+	bne .Lsq_loop
+	lda #0
+	sta mos8(__rc3)
+	lda mos8(__rc17)
+	sta mos8(__rc2)
+	ldx mos8(__rc16)
+	lda mos8(__rc15)
+	rts

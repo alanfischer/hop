@@ -579,10 +579,6 @@ private:
 
 	// Move body i through this tick's displacement, bouncing off whatever it meets.
 	void sweep_body(uint8_t i, T dt) {
-		sweep_body_moves(i, dt);
-		refresh_bounds(i);
-	}
-	void sweep_body_moves(uint8_t i, T dt) {
 		HOP_LITE_ASSUME(i < MaxBodies);
 		T left = tr::one(); // fraction of the tick still to move
 		for (int pass = 0; pass < max_sweeps && left > T {}; ++pass) {
@@ -631,7 +627,7 @@ private:
 				px_[i] += d.x;
 				py_[i] += d.y;
 				pz_[i] += d.z;
-				return;
+				break;
 			}
 			if (best.depth > T {})
 				push_out(i, best_j, best);
@@ -642,8 +638,9 @@ private:
 			// Blocked by a body that is already moving away: nothing to bounce off and
 			// no way past it this tick.
 			if (!respond(i, best_j, best.normal, (tr::one() - left) * dt, dt) && best.time == T {})
-				return;
+				break;
 		}
+		refresh_bounds(i);
 	}
 
 	// Move body i out of a static body it has sunk into (the walls; a rope's pull can

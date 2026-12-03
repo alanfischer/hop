@@ -576,7 +576,13 @@ template <> struct scalar_traits<fixed12> {
 	// bits, but its low 12 are zero, so it is fed in two bits at a time from raw and
 	// then six pairs of zeros; the root stays under 2^18 and the remainder under
 	// 2^19, so everything fits a uint32_t.
+	//
+	// A platform can supply its own through HOP_FIXED12_SQRT_RAW (raw in, raw root
+	// out, 0 for raw ≤ 0), as for fixed12's multiply and divide.
 	static fixed12 sqrt(fixed12 v) {
+#if defined(HOP_FIXED12_SQRT_RAW)
+		return fixed12::from_raw(HOP_FIXED12_SQRT_RAW(v.raw));
+#endif
 		if (v.raw <= 0)
 			return zero();
 		// raw's 23 bits at the top of n, so its next pair is always n >> 30: constant
