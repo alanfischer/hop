@@ -1,0 +1,296 @@
+// hop::lite: the rounded-box sweep against brute force, the world's response,
+// springs and ropes, triggers, and the C64 bounce scene in double and fixed12.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <hop/hop.h>
+#include <hop/lite.h>
+
+#include "../examples/c64/bounce_scene.h"
+
+using namespace hop;
+using namespace hop::lite;
+using V = vec3<double>;
+
+// Distance from q to the box of half extents h (0 inside it).
+static double box_dist(const V & q, const V & h) {
+	const double ex = std::fmax(std::fabs(q.x) - h.x, 0), ey = std::fmax(std::fabs(q.y) - h.y, 0), ez = std::fmax(std::fabs(q.z) - h.z, 0);
+	return std::sqrt(ex * ex + ey * ey + ez * ez);
+}
+
+static double rnd(double lo, double hi) { return lo + (hi - lo) * (std::rand() / (double)RAND_MAX); }
+
+// The exact sweep agrees with a brute-force march: same first-contact time, and a
+// normal that points along the distance gradient there.
+static void test_sweep_matches_brute_force() {
+	std::srand(12345);
+	int hits = 0, misses = 0, checked = 0;
+	for (int n = 0; n < 20000; ++n) {
+		V h(rnd(0, 1), rnd(0, 1), rnd(0, 1));
+		double r = rnd(0, 0.6);
+		switch (n % 5) {
+		case 0: h = V(); break;            // sphere
+		case 1: h.x = h.y = 0; break;      // capsule along z
+		case 2: r = 0; break;              // box
+		case 3: h.z = 0; break;            // flat rounded box
+		default: break;
+		}
+		const V p(rnd(-3, 3), rnd(-3, 3), rnd(-3, 3));
+		if (box_dist(p, h) <= r + 1e-6)
+			continue; // the inside case has its own test
+		const V target(rnd(-1.5, 1.5) * (h.x + r + 0.3), rnd(-1.5, 1.5) * (h.y + r + 0.3), rnd(-1.5, 1.5) * (h.z + r + 0.3));
+		V d = target - p;
+		if (n % 3 == 0)
+			d = d * rnd(0.01, 0.2); // short moves too
+		// Brute force: march, then bisect the first crossing.
+		const int steps = 4000;
+		double t_bf = -1, closest = 1e9;
+		for (int k = 1; k <= steps; ++k) {
+			const double t = k / (double)steps;
+			const double f = box_dist(p + d * t, h) - r;
+			closest = std::fmin(closest, f);
+			if (f <= 0) {
+				double lo = (k - 1) / (double)steps, hi = t;
+				for (int b = 0; b < 50; ++b) {
+					const double mid = 0.5 * (lo + hi);
+					(box_dist(p + d * mid, h) - r <= 0 ? hi : lo) = mid;
+				}
+				t_bf = hi;
+				break;
+			}
+		}
+		const auto hit = sweep_point_rounded_box(p, d, h, r);
+		if (t_bf < 0) {
+			if (closest < std::sqrt(dot(d, d)) / steps)
+				continue; // grazing, finer than the march can see: either answer is fine
+			assert(!hit.hit);
+			++misses;
+		} else {
+			assert(hit.hit);
+			assert(std::fabs(hit.time - t_bf) * std::sqrt(dot(d, d)) < 1e-3); // within a millimetre of travel
+			// Normal: unit, and along the gradient of the distance at the contact.
+			const V q = p + d * hit.time;
+			const double eps = 1e-6;
+			V g((box_dist(q + V(eps, 0, 0), h) - box_dist(q - V(eps, 0, 0), h)) / (2 * eps),
+			    (box_dist(q + V(0, eps, 0), h) - box_dist(q - V(0, eps, 0), h)) / (2 * eps),
+			    (box_dist(q + V(0, 0, eps), h) - box_dist(q - V(0, 0, eps), h)) / (2 * eps));
+			const double gl = std::sqrt(dot(g, g));
+			assert(std::fabs(std::sqrt(dot(hit.normal, hit.normal)) - 1) < 1e-6);
+			if (gl > 0.5) // undefined exactly on a box edge with r = 0
+				assert(dot(hit.normal, g) / gl > 0.999);
+			++hits;
+		}
+		++checked;
+	}
+	printf("  sweep vs brute force: %d hits, %d misses: OK\n", hits, misses);
+	assert(hits > 1000 && misses > 1000);
+}
+
+static void test_sweep_from_inside() {
+	// Inside a box core: out through the nearest face.
+	auto hit = sweep_point_rounded_box(V(0.9, 0.2, 0), V(0, 0, 1), V(1, 1, 1), 0.25);
+	assert(hit.hit && hit.time == 0);
+	assert(hit.normal.x == 1 && hit.normal.y == 0 && hit.normal.z == 0);
+	assert(std::fabs(hit.depth - 0.35) < 1e-12);
+	// In a rounded corner zone: away from the core corner.
+	hit = sweep_point_rounded_box(V(1.1, 1.1, 0), V(), V(1, 1, 1), 0.25);
+	assert(hit.hit && hit.time == 0);
+	assert(std::fabs(hit.normal.x - std::sqrt(0.5)) < 1e-9 && std::fabs(hit.normal.y - std::sqrt(0.5)) < 1e-9);
+	assert(std::fabs(hit.depth - (0.25 - std::sqrt(0.02))) < 1e-9);
+	// Touching a face exactly and pressing in is a hit at time 0.
+	hit = sweep_point_rounded_box(V(0, 0, 1.25), V(0, 0, -0.1), V(1, 1, 1), 0.25);
+	assert(hit.hit && hit.time == 0 && hit.normal.z == 1);
+	// Touching and sliding along it is not.
+	hit = sweep_point_rounded_box(V(0, 0, 1.25), V(0.1, 0, 0), V(1, 1, 1), 0.25);
+	assert(!hit.hit);
+	printf("  sweep from inside / touching: OK\n");
+}
+
+template <typename T> static double f(T v) { return scalar_traits<T>::to_float(v); }
+
+template <typename T> static world<T> floor_world() {
+	world<T> w;
+	w.add_static_box(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
+	return w;
+}
+
+// A perfectly elastic sphere dropped from 2 m keeps bouncing to 2 m.
+template <typename T> static void test_elastic_drop(const char * name, int dt_milli) {
+	using tr = scalar_traits<T>;
+	world<T> w = floor_world<T>();
+	const uint8_t b = w.add_body(collider<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 2000), tr::one());
+	double prev = 2, lo = 1e9, hi = 0;
+	bool rising = false;
+	int apexes = 0;
+	const int ticks = 8000 / dt_milli;
+	for (int t = 0; t < ticks; ++t) {
+		w.update(tr::from_milli(dt_milli));
+		const double z = f(w.get_position(b).z);
+		if (z > prev)
+			rising = true;
+		else if (rising && z < prev) {
+			lo = std::fmin(lo, prev);
+			hi = std::fmax(hi, prev);
+			++apexes;
+			rising = false;
+		}
+		prev = z;
+	}
+	printf("    %-7s dt %3d ms: %d apexes in [%.3f, %.3f]\n", name, dt_milli, apexes, lo, hi);
+	assert(apexes >= 5);
+	// Apexes are sampled at ticks, so up to one tick's travel short of the true top.
+	const double slack = 9.81 * (dt_milli / 1000.0) * (dt_milli / 1000.0) + 0.01;
+	assert(lo > 2 - slack && hi < 2 + 0.01);
+}
+
+// A box set on the floor stays there, without creeping or chattering.
+template <typename T> static void test_resting(const char * name) {
+	using tr = scalar_traits<T>;
+	world<T> w = floor_world<T>();
+	const uint8_t b = w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 500), tr::one());
+	for (int t = 0; t < 600; ++t)
+		w.update(tr::from_milli(16));
+	const auto p = w.get_position(b);
+	assert(std::fabs(f(p.z) - 0.5) < 0.002 && f(p.x) == 0 && f(p.y) == 0);
+	assert(std::fabs(f(w.get_velocity(b).z)) < 0.2);
+	printf("    %-7s box resting at z = %.4f\n", name, f(p.z));
+}
+
+// A mass on a spring oscillates about rest + mg/k. On a rope it falls freely until
+// taut, and the rope never stretches.
+template <typename T> static void test_links(const char * name) {
+	using tr = scalar_traits<T>;
+	world<T> w;
+	const uint8_t a = w.add_body(collider<T>::sphere(tr::from_milli(100)), bounce::mv<T>(0, 0, 4000), tr::one());
+	w.add_anchor_spring(a, bounce::mv<T>(0, 0, 6000), tr::one(), tr::from_int(10));
+	const uint8_t b = w.add_body(collider<T>::sphere(tr::from_milli(100)), bounce::mv<T>(3000, 0, 5500), tr::one());
+	w.add_anchor_rope(b, bounce::mv<T>(3000, 0, 6000), tr::one());
+	double sum = 0, lowest_b = 1e9;
+	bool rope_free_fall = true;
+	const int ticks = 1000;
+	for (int t = 0; t < ticks; ++t) {
+		w.update(tr::from_milli(16));
+		sum += f(w.get_position(a).z);
+		lowest_b = std::fmin(lowest_b, f(w.get_position(b).z));
+		// Until the rope is taut (1 m below the anchor), b falls like a stone.
+		// (Leapfrog is exact under constant gravity; the step is 16 ms as T holds it.)
+		const double tt = (t + 1) * f(tr::from_milli(16)), free = 5.5 - 0.5 * 9.81 * tt * tt;
+		if (free > 5.0 && std::fabs(f(w.get_position(b).z) - free) > 0.01)
+			rope_free_fall = false;
+	}
+	const double mean = sum / ticks, want = 6 - (1 + 9.81 / 10);
+	printf("    %-7s spring mean z %.3f (equilibrium %.3f), rope free fall %s, lowest %.3f\n", name, mean, want, rope_free_fall ? "yes" : "no", lowest_b);
+	assert(std::fabs(mean - want) < 0.05);
+	assert(rope_free_fall);
+	// Caught at the rope's length, 1 m below the anchor, and never further.
+	assert(std::fabs(lowest_b - 5.0) < 0.005);
+}
+
+// A trigger reports overlaps and blocks nothing.
+template <typename T> static void test_trigger(const char * name) {
+	using tr = scalar_traits<T>;
+	world<T> w = floor_world<T>();
+	const uint8_t pad = w.add_body(collider<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
+	const uint8_t b = w.add_body(collider<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1000), tr::one());
+	w.set_restitution(b, T {}); // lands and stays
+	assert(!w.overlaps(pad, b));
+	bool touched = false;
+	double lowest = 1e9;
+	for (int t = 0; t < 100; ++t) {
+		w.update(tr::from_milli(16));
+		touched |= w.overlaps(pad, b);
+		lowest = std::fmin(lowest, f(w.get_position(b).z));
+	}
+	assert(touched);
+	assert(lowest < 0.31); // fell through the pad (top at 0.2) to the floor
+	printf("    %-7s trigger: OK\n", name);
+}
+
+// The C64 scene: nothing leaves the room, nothing sticks, energy never grows.
+template <typename T> static void test_bounce_scene(const char * name, int dt_milli, int seconds) {
+	using tr = scalar_traits<T>;
+	bounce::scene<T> s;
+	bounce::build(s);
+	auto & w = s.world;
+	const uint8_t dyn[] = { s.box, s.pendulum, s.leash, s.octa, s.partner, s.bola_a, s.bola_b };
+	auto energy = [&] {
+		double e = 0;
+		for (uint8_t i : dyn) {
+			const auto v = w.get_velocity(i);
+			e += 0.5 * (f(v.x) * f(v.x) + f(v.y) * f(v.y) + f(v.z) * f(v.z)) + 9.81 * f(w.get_position(i).z);
+		}
+		for (int l = 0; l < w.link_count(); ++l) {
+			const auto a = w.get_position(w.link_body_a(l)), b = w.link_end(l);
+			const double dx = f(b.x) - f(a.x), dy = f(b.y) - f(a.y), dz = f(b.z) - f(a.z);
+			const double len = std::sqrt(dx * dx + dy * dy + dz * dz), rest = f(w.link_rest_length(l));
+			if (w.get_link_type(l) == link_type::spring) // a rope stores nothing
+				e += 0.5 * f(w.link_stiffness(l)) * (len - rest) * (len - rest);
+		}
+		return e;
+	};
+	// Settle the leash out of the wall it starts in (as the full demo's does).
+	w.update(tr::from_milli(dt_milli));
+	const double e0 = energy();
+	double e_max = e0, e_min = e0;
+	int escapes = 0, stuck = 0, pad_ticks = 0;
+	const int ticks = seconds * 1000 / dt_milli;
+	vec3<T> prev[7];
+	for (int k = 0; k < 7; ++k)
+		prev[k] = w.get_position(dyn[k]);
+	for (int t = 0; t < ticks; ++t) {
+		w.update(tr::from_milli(dt_milli));
+		for (int k = 0; k < 7; ++k) {
+			const uint8_t i = dyn[k];
+			const auto p = w.get_position(i), v = w.get_velocity(i);
+			const auto c = w.get_collider(i);
+			const double tol = 0.02;
+			if (std::fabs(f(p.x)) + f(c.half.x) + f(c.radius) > 3 + tol || std::fabs(f(p.y)) + f(c.half.y) + f(c.radius) > 3 + tol ||
+			    f(p.z) - f(c.half.z) - f(c.radius) < -tol || f(p.z) + f(c.half.z) + f(c.radius) > 6 + tol)
+				++escapes;
+			const double speed = std::sqrt(f(v.x) * f(v.x) + f(v.y) * f(v.y) + f(v.z) * f(v.z));
+			if (speed > 0.5 && p == prev[k])
+				++stuck;
+			prev[k] = p;
+			pad_ticks += w.overlaps(s.pad, i);
+		}
+		const double e = energy();
+		e_max = std::fmax(e_max, e);
+		e_min = std::fmin(e_min, e);
+	}
+	printf("    %-7s dt %3d ms, %d s: energy %.1f -> %.1f [%.1f, %.1f], escapes %d, stuck %d, pad body-ticks %d\n", name, dt_milli, seconds, e0,
+	       energy(), e_min, e_max, escapes, stuck, pad_ticks);
+	assert(escapes == 0);
+	assert(stuck <= ticks / 100);
+	assert(e_max < e0 * 1.1);
+	assert(e_min > e0 * 0.2);
+	assert(pad_ticks > 0);
+}
+
+int main() {
+	printf("test_lite:\n");
+	test_sweep_matches_brute_force();
+	test_sweep_from_inside();
+	printf("  elastic drop:\n");
+	test_elastic_drop<double>("double", 16);
+	test_elastic_drop<double>("double", 100);
+	test_elastic_drop<fixed12>("fixed12", 16);
+	test_elastic_drop<fixed12>("fixed12", 100);
+	test_elastic_drop<fixed16>("fixed16", 16);
+	printf("  resting:\n");
+	test_resting<double>("double");
+	test_resting<fixed12>("fixed12");
+	printf("  links:\n");
+	test_links<double>("double");
+	test_links<fixed12>("fixed12");
+	printf("  triggers:\n");
+	test_trigger<double>("double");
+	test_trigger<fixed12>("fixed12");
+	printf("  bounce scene:\n");
+	test_bounce_scene<double>("double", 16, 60);
+	test_bounce_scene<double>("double", 100, 60);
+	test_bounce_scene<fixed12>("fixed12", 16, 60);
+	test_bounce_scene<fixed12>("fixed12", 100, 60);
+	printf("All lite tests passed.\n");
+	return 0;
+}

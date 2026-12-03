@@ -1,0 +1,75 @@
+#pragma once
+
+// demo_bounce's room, built for hop::lite: shared by the C64 program, its 6502
+// harness and the host tests, so all three run the same scene.
+//
+// The full demo's bodies, as lite colliders (no rotation, so nothing tumbles):
+//   box            1×1×1 box
+//   pendulum       capsule along z on a spring from the ceiling
+//   leash          capsule along x on a rope from the ceiling (lite ropes are hard
+//                  limits; the full demo's are stiff springs)
+//   octahedron     a sphere reaching its vertices (exact against the walls; it is
+//                  drawn as an octahedron), on a spring to...
+//   partner        a sphere
+//   bola a, bola b two spheres tied by a rope
+// and a trigger pad in one floor corner.
+
+#include <hop/lite.h>
+
+namespace bounce {
+
+template <typename T> struct scene {
+	using world_t = hop::lite::world<T, 16, 8>;
+	world_t world;
+	uint8_t box, pendulum, leash, octa, partner, bola_a, bola_b, pad;
+	uint8_t first_wall;
+	hop::vec3<T> pendulum_anchor, leash_anchor;
+};
+
+template <typename T> T m(int milli) { return hop::scalar_traits<T>::from_milli(milli); }
+template <typename T> hop::vec3<T> mv(int x, int y, int z) { return { m<T>(x), m<T>(y), m<T>(z) }; }
+
+template <typename T> void build(scene<T> & s) {
+	using namespace hop::lite;
+	using C = collider<T>;
+	auto & w = s.world;
+	const T one = hop::scalar_traits<T>::one();
+
+	// The room: 6×6×6, floor at z = 0, walls a metre thick.
+	s.first_wall = w.add_static_box(mv<T>(-3000, -3000, -1000), mv<T>(3000, 3000, 0));    // floor
+	w.add_static_box(mv<T>(-3000, -3000, 6000), mv<T>(3000, 3000, 7000));                // ceiling
+	w.add_static_box(mv<T>(-4000, -3000, 0), mv<T>(-3000, 3000, 6000));                  // -x
+	w.add_static_box(mv<T>(3000, -3000, 0), mv<T>(4000, 3000, 6000));                    // +x
+	w.add_static_box(mv<T>(-3000, -4000, 0), mv<T>(3000, -3000, 6000));                  // -y
+	w.add_static_box(mv<T>(-3000, 3000, 0), mv<T>(3000, 4000, 6000));                    // +y
+
+	// Pressure pad: 2.2 m square, 20 cm tall, centered at (-1.7, -1.7).
+	s.pad = w.add_body(C::box(mv<T>(1100, 1100, 100)), mv<T>(-1700, -1700, 100), T {}, body_static | body_trigger);
+
+	s.box = w.add_body(C::box(mv<T>(500, 500, 500)), mv<T>(1000, 0, 4000), one);
+	w.set_velocity(s.box, mv<T>(3000, -2000, 0));
+
+	s.pendulum = w.add_body(C::capsule(2, m<T>(750), m<T>(400)), mv<T>(2000, 0, 3000), one);
+	w.set_velocity(s.pendulum, mv<T>(-2000, 1000, 0));
+	s.pendulum_anchor = mv<T>(1500, 0, 6000);
+	w.add_anchor_spring(s.pendulum, s.pendulum_anchor, m<T>(2000), m<T>(6000));
+
+	s.leash = w.add_body(C::capsule(0, m<T>(900), m<T>(300)), mv<T>(-2000, -1000, 2000), one);
+	w.set_velocity(s.leash, mv<T>(1000, 2000, 3000));
+	s.leash_anchor = mv<T>(-1500, -1000, 6000);
+	w.add_anchor_rope(s.leash, s.leash_anchor, m<T>(3000));
+
+	s.octa = w.add_body(C::sphere(m<T>(500)), mv<T>(-1000, 1000, 5000), one);
+	w.set_velocity(s.octa, mv<T>(2000, -1000, 0));
+	s.partner = w.add_body(C::sphere(m<T>(400)), mv<T>(500, 1000, 5000), one);
+	w.set_velocity(s.partner, mv<T>(-1000, 2000, 1000));
+	w.add_spring(s.octa, s.partner, m<T>(1500), m<T>(8000));
+
+	s.bola_a = w.add_body(C::sphere(m<T>(350)), mv<T>(1000, 2000, 2000), one);
+	w.set_velocity(s.bola_a, mv<T>(3000, -2000, 2000));
+	s.bola_b = w.add_body(C::sphere(m<T>(350)), mv<T>(2000, 1500, 2000), one);
+	w.set_velocity(s.bola_b, mv<T>(-2000, 3000, 1000));
+	w.add_rope(s.bola_a, s.bola_b, m<T>(1400));
+}
+
+} // namespace bounce
