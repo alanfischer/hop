@@ -7,11 +7,12 @@
 // the last one waits to be shown, and only then waits, if at all, for the buffer it
 // will draw in to leave the screen.
 //
-// Every moving body but the box is drawn with sprites (render.h). The VIC reads a
-// sprite's pixels from the bank it shows, so each buffer has its own eight: three in
-// the room left after its bitmap ($BF40, $DF40), five more elsewhere in its bank.
-// A sprite's pixels are copied into the hidden buffer's only when its shape changes,
-// and the interrupt moves the sprites as it switches buffers.
+// Every moving body is drawn with sprites (render.h); only the springs and ropes are
+// lines. The VIC reads a sprite's pixels from the bank it shows, so each buffer has its
+// own eight: three in the room left after its bitmap ($BF40, $DF40), five more
+// elsewhere in its bank. A sprite's pixels are copied into the hidden buffer's only
+// when its shape changes, and the interrupt moves and colours the sprites as it
+// switches buffers: yellow while their body touches the trigger pad.
 #include <string.h>
 
 #include "render.h"

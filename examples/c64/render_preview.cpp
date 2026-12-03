@@ -41,7 +41,7 @@ int main(int argc, char ** argv) {
 		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
 		const uint8_t index[c64r::n_bodies] = { s.box, s.pendulum, s.leash, s.octa, s.partner, s.bola_a, s.bola_b };
-		for (uint8_t i = c64r::box + 1; i < c64r::n_bodies; ++i)
+		for (uint8_t i = 0; i < c64r::n_bodies; ++i)
 			if (bool(now.on_pad & (1 << i)) != s.world.overlaps(s.pad, index[i])) {
 				fprintf(stderr, "tick %d: body %d's pad test disagrees with world::overlaps\n", t, i);
 				return 1;

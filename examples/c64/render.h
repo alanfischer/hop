@@ -90,10 +90,18 @@ inline const outline * const body_outline[n_bodies] = { &box_outline, &pendulum_
 // past the room the C64 program has left; this is ~400 bytes.
 template <typename T> struct pad_reach {
 	using raw = decltype(T {}.raw);
-	raw at[3];                           // the pad's center
-	raw reach[n_bodies][3], r[n_bodies]; // the pad's and each body's half extents, and radii, added
+	// The squares, of gaps no bigger than far below: in fixed8, 16 bits hold them
+	// (squares_fit), and a 16-bit multiply is far less code on the 6502 than a 32-bit one.
+	using square = std::conditional_t<sizeof(raw) == 2, uint16_t, uint32_t>;
+	static constexpr square one = square(hop::scalar_traits<T>::one().raw);
+	static constexpr square squared(square v) { return square((v * v + one / 2) / one); } // T's multiply: to nearest, ties up
+
+	raw at[3];                // the pad's center
+	raw reach[n_bodies][3];   // the pad's and each body's half extents, added
+	square r2[n_bodies];      // the pad's and each body's radii, added, squared
+	raw far[n_bodies];        // the largest gap whose square isn't past r2: farther is apart
 	static constexpr raw mm(int v) { return hop::scalar_traits<T>::from_milli(v).raw; }
-	constexpr pad_reach() : at { mm(bounce::pad_x), mm(bounce::pad_y), mm(bounce::pad_z) }, reach {}, r {} {
+	constexpr pad_reach() : at { mm(bounce::pad_x), mm(bounce::pad_y), mm(bounce::pad_z) }, reach {}, r2 {}, far {} {
 		using bounce::size_mm;
 		const size_mm size[n_bodies] = { bounce::box_size, bounce::pendulum_size, bounce::leash_size, bounce::octa_size,
 			bounce::partner_size, bounce::bola_size, bounce::bola_size };
@@ -102,29 +110,30 @@ template <typename T> struct pad_reach {
 			reach[i][0] = raw(mm(pad.hx) + mm(size[i].hx));
 			reach[i][1] = raw(mm(pad.hy) + mm(size[i].hy));
 			reach[i][2] = raw(mm(pad.hz) + mm(size[i].hz));
-			r[i] = raw(mm(pad.r) + mm(size[i].r));
+			const raw r = raw(mm(pad.r) + mm(size[i].r));
+			r2[i] = squared(square(r));
+			// Rounding lets a gap a little past r square to no more than r does (with r 0,
+			// up to 11 raw in fixed8).
+			far[i] = r;
+			while (squared(square(far[i] + 1)) <= r2[i]) ++far[i];
 		}
 	}
-	// touches_pad squares gaps no bigger than these radii, plus a half for rounding, in
-	// an unsigned of raw's size: 255 raw at most in 16 bits.
+	// Squaring a gap up to far, plus a half for rounding, fits a square: 255 raw at most
+	// in 16 bits.
 	constexpr bool squares_fit() const {
 		for (uint8_t i = 0; i < n_bodies; ++i)
-			if (r[i] > (sizeof(raw) == 2 ? 255 : 46340)) return false;
+			if (far[i] > (sizeof(raw) == 2 ? 255 : 46340)) return false;
 		return true;
 	}
 };
 template <typename T> inline constexpr pad_reach<T> pad_reach_of {};
 
 template <typename T> bool touches_pad(const hop::vec3<T> & p, uint8_t body) {
+	using reach_t = pad_reach<T>;
 	static_assert(pad_reach_of<T>.squares_fit(), "the squared gaps fit their type");
-	using raw = typename pad_reach<T>::raw;
-	// The squares, of gaps no bigger than the radii: in fixed8, 16 bits hold them
-	// (squares_fit), and a 16-bit multiply is far less code on the 6502 than a 32-bit one.
-	using square = std::conditional_t<sizeof(raw) == 2, uint16_t, uint32_t>;
-	constexpr square one = square(hop::scalar_traits<T>::one().raw);
-	auto squared = [](square v) { return square((v * v + one / 2) / one); }; // T's multiply: to nearest, ties up
-	const pad_reach<T> & c = pad_reach_of<T>;
-	const raw r = c.r[body];
+	using raw = typename reach_t::raw;
+	using square = typename reach_t::square;
+	const reach_t & c = pad_reach_of<T>;
 	square gaps = 0;
 #ifdef __clang__
 #pragma clang loop unroll(disable)
@@ -133,16 +142,15 @@ template <typename T> bool touches_pad(const hop::vec3<T> & p, uint8_t body) {
 		raw d = raw(p[k].raw - c.at[k]);
 		if (d < 0) d = raw(-d);
 		const raw gap = raw(d - c.reach[body][k]);
-		if (gap > r) return false; // too far on this axis alone
-		if (gap > 0) gaps = square(gaps + squared(square(gap)));
+		if (gap > c.far[body]) return false; // too far on this axis alone
+		if (gap > 0) gaps = square(gaps + reach_t::squared(square(gap)));
 	}
-	return gaps <= squared(square(r));
+	return gaps <= c.r2[body];
 }
 
 // Where each moving body is on screen, worked out once a physics tick, and which touch
 // the trigger pad, a bit per body (on_pad), as the full demo asks each tick: their
-// sprites turn yellow, as the full demo tints its bodies. The box is a line body,
-// drawn in the bitmap's one colour, so it isn't asked.
+// sprites turn yellow, as the full demo tints its bodies.
 struct scene_view {
 	view body[n_bodies];
 	uint8_t on_pad;
@@ -155,7 +163,7 @@ template <typename Scene> scene_view project_scene(const Scene & s) {
 	for (uint8_t i = 0; i < n_bodies; ++i) {
 		const auto p = s.world.get_position(index[i]);
 		v.body[i] = project(p);
-		if (i != box && touches_pad(p, i)) v.on_pad |= uint8_t(1 << i);
+		if (touches_pad(p, i)) v.on_pad |= uint8_t(1 << i);
 	}
 	return v;
 }
@@ -210,13 +218,10 @@ private:
 	uint8_t k_ = 0;
 };
 
-// The bodies drawn as lines: the box alone; the rest are sprites (below).
-constexpr uint8_t n_line_bodies = 1;
-static_assert(box == 0, "the line bodies come first");
-
+// A frame's lines: the springs and ropes. Every body is a sprite (below); add_outline
+// would draw one as lines instead, as the box was drawn before it had a sprite.
 inline void build_lines(line_list & out, const scene_view & v) {
 	out.n = 0;
-	for (uint8_t i = 0; i < n_line_bodies; ++i) add_outline(out, *body_outline[i], v.body[i]);
 	const view * b = v.body;
 	out.add(pendulum_anchor_x, pendulum_anchor_y, b[pendulum].x, b[pendulum].y); // spring
 	out.add(leash_anchor_x, leash_anchor_y, b[leash].x, b[leash].y);             // rope
@@ -224,21 +229,22 @@ inline void build_lines(line_list & out, const scene_view & v) {
 	out.add(b[bola_a].x, b[bola_a].y, b[bola_b].x, b[bola_b].y);                 // rope
 }
 
-// The lines build_lines makes: the line bodies' edges (a zero-length one is skipped
-// only when drawn), and the four springs and ropes.
-constexpr uint8_t frame_lines = box_outline.n_edges + 4;
+// The lines build_lines makes: the four springs and ropes (a zero-length one is skipped
+// only when drawn).
+constexpr uint8_t frame_lines = 4;
 static_assert(frame_lines <= line_list::capacity, "a frame's lines fit a line_list");
 
-// Every moving body but the box is drawn with the VIC's sprites, all eight of them:
-// they cost nothing a frame, and a sprite's pixels change only when its body's size
-// does. The lines to them (springs, ropes) are still lines.
+// Every moving body is drawn with the VIC's sprites, all eight of them: they cost
+// nothing a frame, and a sprite's pixels change only when its body's size does. The
+// lines to them (springs, ropes) are still lines.
 //
 // The spheres (sprites 0-2) are circles. A sprite is 24×21 pixels, so a circle of
-// radius up to 10 is drawn at full resolution; a nearer one, up to 13, is drawn at
-// half its radius in a sprite doubled both ways. The octahedron (3) and the capsules
-// (4-5 the pendulum, 6-7 the leash, too big for one sprite each) are their outlines,
-// drawn by gen_render_tables.py into doubled sprites at 8 sizes, a size bucket per 16
-// steps of the outline scale.
+// radius up to 10 is drawn at full resolution; a nearer one is drawn at half its
+// radius in a sprite doubled both ways. The octahedron (3), the pendulum (4-5, too
+// tall for one sprite), the leash (6) and the box (7) are their outlines, drawn by
+// gen_render_tables.py into doubled sprites at 8 sizes, a size bucket per 16 steps of
+// the outline scale. (The picture is drawn at 90% of the viewport so that the leash
+// and the box fit one sprite each.)
 constexpr uint8_t n_sprites = 8, sprite_bytes = 63;
 constexpr uint8_t sprite_doubled = 0x80;
 struct sprite_def {
@@ -249,7 +255,7 @@ struct sprite_def {
 inline constexpr sprite_def sprite_defs[n_sprites] = {
 	{ partner, partner_radius_hp, 0 }, { bola_a, bola_radius_hp, 0 }, { bola_b, bola_radius_hp, 0 },
 	{ octa, 0, 0 },                    { pendulum, 0, 1 },              { pendulum, 0, 2 },
-	{ leash, 0, 3 },                   { leash, 0, 4 },
+	{ leash, 0, 3 },                   { box, 0, 4 },
 };
 
 // Where a sprite is, in the VIC's coordinates (the bitmap's top left is x 24, y 50;

@@ -10,35 +10,35 @@ makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been ru
 
 The physics runs in `fixed8`, ticks of 150 ms. Each tick is shown as four frames,
 the last the tick itself and the others evenly between it and the one before,
-alternating between two bitmaps so nothing is seen half drawn. Every moving body but
-the box is a sprite, so a frame draws only 16 lines, and a sprite turns yellow while
-its body touches the trigger pad, as the full demo tints its bodies. Measured with
-`./build.sh render` on the simulator:
+alternating between two bitmaps so nothing is seen half drawn. Every moving body is a
+sprite, so a frame draws only 4 lines (the springs and ropes), and a sprite turns
+yellow while its body touches the trigger pad, as the full demo tints its bodies.
+Measured with `./build.sh render` on the simulator:
 
 | per 150 ms tick | cycles |
 |---|---|
 | physics | 135,000 |
 | projecting the 7 moving bodies, the trigger pad test, and the steps between ticks | 53,000 |
-| per frame: the line list (16 lines) | 5,000 |
-| per frame: erasing the last frame in this buffer | 18,000 |
-| per frame: drawing (~385 pixels) | 18,000 |
-| per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 3,000 |
-| **total, four frames** | **364,000**: 10.8 frames a second, the scene moving at 41% of real time |
+| per frame: the line list (4 lines) | 1,600 |
+| per frame: erasing the last frame in this buffer | 7,000 |
+| per frame: drawing (~145 pixels) | 7,000 |
+| per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 2,500 |
+| **total, four frames** | **261,000**: 15.1 frames a second, the scene moving at 57% of real time |
 
 The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
 `TICK_MILLI` in `render.h`; `fixed8` is stable for minutes at 150 ms and less, not
-at 200). A frame costs ~45,000-50,000 cycles, a tick ~190,000 before its frames
-(these at `-Oz`, the table above at `-O2`):
+at 200). A frame costs ~19,000 cycles, a tick ~186,000 before its frames:
 
 | frames a tick | 150 ms ticks | 100 ms ticks |
 |---|---|---|
-| 2 | 6.8 frames a second, 51% of real time | 7.1, 36% |
-| 3 | 8.6, 43% | 9.0, 30% |
-| 4 | 10.2, 38% | 10.7, 27% |
-| 6 | 12.1, 30% | 12.6, 21% |
+| 2 | 8.8 frames a second, 66% of real time | 9.4, 47% |
+| 3 | 11.8, 59% | 12.7, 42% |
+| 4 | 15.1, 57% | 16.1, 40% |
+| 6 | 19.5, 49% | 20.7, 35% |
 
-Before, in `fixed12` at 200 ms ticks (still there with `-DBOUNCE_FIXED12`): 7.3 frames
-a second at 37% with four frames a tick; with two frames a tick and the three
+Before the box was a sprite too (it was drawn as 12 lines, and the picture filled the
+viewport): 10.8 frames a second at 41%, four frames a tick. Before that, in `fixed12`
+at 200 ms ticks (still there with `-DBOUNCE_FIXED12`): 7.3 frames a second at 37%; with two frames a tick and the three
 spheres alone as sprites, 56 lines a frame, 3.7 at 37%; with every body drawn as
 lines, 92 lines, 3.3 at 33%. Two things were tried and dropped: caching the box's scaled outline between
 frames (its size changes too often for the cache to pay), and interpolating each
@@ -74,42 +74,49 @@ How it's drawn (`render.h`):
   the room underneath intact. A line leaves out its first pixel, and every outline's
   corners end an odd number of edges, so outlines don't cancel themselves at corners.
 - The octahedron is drawn turned 70° about z: square-on, one corner falls on another
-  edge from this camera and the XORed lines cancel. (It collides as a sphere, so its
-  drawn orientation is free.)
-- Every moving body but the box is drawn with the VIC's eight sprites: they cost no
-  drawing or erasing, and the lines to them (springs, ropes) still are lines. The box
-  would need a ninth.
+  edge from this camera, which cancelled when it was drawn as XORed lines. (It
+  collides as a sphere, so its drawn orientation is free.)
+- Every moving body is drawn with the VIC's eight sprites: they cost no drawing or
+  erasing, and the lines to them (springs, ropes) still are lines. A doubled sprite
+  is at most 48×42 screen pixels, so the room is drawn at 90% of the size that
+  would fill the viewport (`IMAGE_SCALE` in `gen_render_tables.py`): at full size the
+  leash and the box each needed two.
   - The three spheres (sprites 0-2) are circles. A sprite is 24×21 pixels, so a
-    circle of radius up to 10 is drawn at full resolution; past that it is drawn at
-    half the radius in a sprite doubled both ways, which only the partner can need,
-    in the room's nearest corner (it hasn't happened in 3,000 frames). The 11 circles
-    are drawn once at startup.
-  - The octahedron (3) is its silhouette; the pendulum (4-5) and the leash (6-7) are
-    too long for one sprite and take two each. Their outlines are drawn by
-    `gen_render_tables.py` into doubled sprites (a pixel 2×2) at 8 sizes, one for
-    each 16 steps of the outline scale, so they change size in steps of ~6%.
+    circle of radius up to 10 is drawn at full resolution; past that it would be
+    drawn at half the radius in a sprite doubled both ways, which no sphere can need
+    at 90% (the partner, at its nearest to the camera, is 10). The 11 circles are
+    drawn once at startup.
+  - The octahedron (3) is its silhouette, the pendulum (4-5) its outline over two
+    sprites (it is too tall for one), the leash (6) and the box (7) their outlines.
+    `gen_render_tables.py` draws them into doubled sprites (a pixel 2×2) at 8 sizes,
+    one for each 16 steps of the outline scale, so they change size in steps of ~6%.
+    A size need only fit the sprite if its body can get that near the camera: the
+    generator works out how near each can get, from the walls and, for the leash, its
+    3 m rope (a hard limit in lite). The box fits wherever it goes; the leash fits up
+    to scale 190, the largest seen in 20 minutes of running, and could reach 220 at
+    the end of its rope nearest the camera: there it would be drawn up to 12% small.
   - A sprite is given new pixels, a 63-byte copy, only when its body's size changes.
     The VIC reads sprites from the bank it shows, so each buffer has its own eight:
     three in the room after its bitmap, five at `$8400` (bank 2) or in bss (bank 3).
     The raster interrupt moves the sprites, and sets their colours, as it switches
     buffers.
-- The trigger pad: once a tick, each body drawn as a sprite is tested against it, and
-  its sprites are yellow while it touches it, light blue otherwise; the frames between
-  two ticks take the nearer tick's. The test is lite's `world::overlaps`, with the
+- The trigger pad: once a tick, each body is tested against it, and its sprites are
+  yellow while it touches it, light blue otherwise; the frames between two ticks take
+  the nearer tick's. The test is lite's `world::overlaps`, with the
   same answers (`render_preview` checks every tick), but not its code: in `fixed8`
   that is 1 KB of 6502 code (every add saturates), more than the program had left.
   The renderer's works on the raw numbers, against each body's reach worked out at
   compile time from the sizes `bounce_scene.h` names, rules out a body away from the
   pad axis by axis with no multiply, and rounds its squares as `fixed8`'s multiply
-  does: ~400 bytes, ~700 cycles a tick. The box isn't tinted: it is drawn in the
-  bitmap, whose colours are per 8×8 cell and shared with the room's lines.
+  does (so a box, radius 0, touches from a gap of up to 11/256 m, as in lite): ~500
+  bytes, ~1,000 cycles a tick.
 
 Memory, with the two bitmaps (`c64.ld`):
 
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9E89` | the program (38 KB, `main` first; the rest spills past screen B, 374 bytes short of bitmap B) |
+| `$0801–$7FFF`, `$8540–$9E62` | the program (38 KB, `main` first; the rest spills past screen B, 413 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -237,8 +244,8 @@ frame with the same loop run on the host.
 ```
 
 builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
-then runs it on `emu6502.py` until it has flipped buffers 150 times (past the first
-frames with a sprite on the trigger pad) and checks that each frame shown is the host
+then runs it on `emu6502.py` until it has flipped buffers 150 times (past several
+frames with a body on the trigger pad) and checks that each frame shown is the host
 preview's, bit for bit, sprites and their colours included; it prints the cycles a frame took
 between the frames shown, waiting for the screen included. To watch it without a C64:
 
@@ -305,8 +312,7 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 - the octahedron collides as a sphere reaching its vertices: exact against the walls,
   slightly fat against other bodies (it will still be drawn as an octahedron);
 - ropes are hard length limits rather than stiff springs;
-- the trigger pad is an overlap test, as before; the sprites it tints are yellow, and
-  the box, drawn in the bitmap, isn't tinted.
+- the trigger pad is an overlap test, as before, and the bodies it tints are yellow.
 
 ## Why C++ is slow on a 6502, and what helps
 

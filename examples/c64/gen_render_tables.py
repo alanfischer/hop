@@ -15,6 +15,7 @@ Shapes mirror bounce_scene.h; change both together.
 """
 import math
 import itertools
+import sys
 
 # -- camera (hop's z is up) ----------------------------------------------------
 TARGET = (0.0, 0.0, 2.9)
@@ -23,6 +24,8 @@ ELEVATION = math.radians(24)
 DISTANCE = 17.0
 W, H = 256, 200                # viewport: bitmap columns 4..35, all 200 rows
 MARGIN = 3                     # pixels kept clear around the room
+IMAGE_SCALE = 0.9              # the room drawn this much smaller than the viewport allows,
+                               # so the leash and the box fit a sprite each (see below)
 
 def sub(a, b): return tuple(x - y for x, y in zip(a, b))
 def dot(a, b): return sum(x * y for x, y in zip(a, b))
@@ -48,7 +51,7 @@ ROOM = [(x, y, z) for x in (-3, 3) for y in (-3, 3) for z in (0, 6)]
 proj1 = [(c[0] / c[2], c[1] / c[2]) for c in map(cam, ROOM)]
 x_lo, x_hi = min(p[0] for p in proj1), max(p[0] for p in proj1)
 y_lo, y_hi = min(p[1] for p in proj1), max(p[1] for p in proj1)
-F = min((W - 1 - 2 * MARGIN) / (x_hi - x_lo), (H - 1 - 2 * MARGIN) / (y_hi - y_lo))
+F = IMAGE_SCALE * min((W - 1 - 2 * MARGIN) / (x_hi - x_lo), (H - 1 - 2 * MARGIN) / (y_hi - y_lo))
 CX = (W - 1) / 2 - F * (x_lo + x_hi) / 2
 CY = (H - 1) / 2 + F * (y_lo + y_hi) / 2
 
@@ -186,10 +189,37 @@ for name, (verts, edges) in SHAPES:
 	p(f"constexpr outline {name}_outline = {{ {name}_xy, {name}_edges, {len(verts)}, {len(edges)} }};")
 # The other moving bodies as sprites (render.h): each outline drawn, at the middle of
 # each of 8 scale buckets (bucket = (scale - 128) >> 4), into doubled sprites, a data
-# pixel 2x2 screen pixels; a body too big for one is split over two. offsets: each
-# sprite's top left, in screen pixels from the body's center.
+# pixel 2x2 screen pixels; the pendulum, too tall for one, is split over two. offsets:
+# each sprite's top left, in screen pixels from the body's center.
 SPRITE_BUCKETS = 8
-SPRITE_SHAPES = [("octa", [(-22, -20)]), ("pendulum", [(-22, -42), (-22, 0)]), ("leash", [(-48, -20), (0, -20)])]
+SPRITE_SHAPES = [("octa", [(-22, -20)]), ("pendulum", [(-22, -42), (-22, 0)]), ("leash", [(-24, -20)]), ("box", [(-24, -21)])]
+
+# A bucket's image need only fit the sizes its body can reach. Where each body's center
+# can be: in the room with its collider clear of the walls, and the leash within its
+# rope of the anchor (a hard limit in lite); mirrors bounce_scene.h. Its largest scale
+# there, from the nearest depth step, less one step for a body pressed into a wall.
+BODY_REACH = {  # half extents, radius, (rope anchor, length) or None
+	"octa": ((0, 0, 0), 0.5, None),
+	"pendulum": ((0, 0, 0.75), 0.4, None),
+	"leash": ((0.9, 0, 0), 0.3, ((-1.5, -1, 6), 3.0)),
+	"box": ((0.5, 0.5, 0.5), 0, None),
+}
+
+def scale_at(p):
+	i = int(math.floor((cam(p)[2] - Z_LO) * 16))
+	return SCALE[max(0, min(NZ - 1, i - 1))]
+
+def largest_scale(name):
+	h, r, rope = BODY_REACH[name]
+	lo = [-3 + h[k] + r for k in range(2)] + [h[2] + r]
+	hi = [3 - h[k] - r for k in range(2)] + [6 - h[2] - r]
+	n = 60
+	best = 0
+	for i, j, k in itertools.product(range(n + 1), repeat=3):
+		q = tuple(lo[a] + (hi[a] - lo[a]) * t / n for a, t in enumerate((i, j, k)))
+		if rope and math.dist(q, rope[0]) > rope[1]: continue
+		best = max(best, scale_at(q))
+	return best
 
 def line_pixels(x0, y0, x1, y1):
 	dx, dy = abs(x1 - x0), abs(y1 - y0)
@@ -210,7 +240,7 @@ def hull_edges(pts):
 	ring = half(order)[:-1] + half(order[::-1])[:-1]
 	return [(ring[k], ring[(k + 1) % len(ring)]) for k in range(len(ring))]
 
-def sprite_images(name, offsets, scale):
+def sprite_images(name, offsets, scale, check=True):
 	verts, edges = dict(SHAPES)[name]
 	if name == "octa":  # its inner edges would only clutter it
 		edges = hull_edges(verts)
@@ -224,17 +254,34 @@ def sprite_images(name, offsets, scale):
 				if 0 <= c < 24 and 0 <= r < 21:
 					img[r * 3 + c // 8] |= 0x80 >> (c & 7)
 					placed = True
-			assert placed, (name, scale, x, y)
+			if not placed:
+				assert not check, (name, scale, x, y)
+				return None
 	return images
+
+def bucket_images(name, offsets):
+	"""Each bucket's images, at its middle scale, or for a body that can't get that
+	big, its largest; and if those don't fit its sprites, the largest that does."""
+	top = largest_scale(name)
+	out = []
+	for b in range(SPRITE_BUCKETS):
+		want = min(128 + 16 * b + 8, max(top, 128 + 16 * b))
+		s = want
+		while not sprite_images(name, offsets, s, check=False): s -= 1
+		if s < want and want <= top:
+			print(f"{name}: bucket {b} drawn at scale {s}, not {want}: {100 * s / want:.0f}% of its size", file=sys.stderr)
+		out.append(sprite_images(name, offsets, s))
+	print(f"{name}: scale {top} at most", file=sys.stderr)
+	return out
 
 p("// The spheres drawn as sprites: their radii, in the same half pixels at scale 256")
 for name, r in (("partner", 0.4), ("bola", 0.35)):
 	p(f"constexpr uint8_t {name}_radius_hp = {round(2 * BASE * r)};")
 p("")
-p("// The other moving bodies' sprites, doubled: octa; pendulum top, bottom; leash left,")
-p("// right; each at the middle of each scale bucket, (scale - 128) >> 4.")
+p("// The other moving bodies' sprites, doubled: octa; pendulum top, bottom; leash; box;")
+p("// each at the middle of each scale bucket, (scale - 128) >> 4.")
 p(f"constexpr uint8_t sprite_buckets = {SPRITE_BUCKETS};")
-images = [img for name, offsets in SPRITE_SHAPES for img in zip(*[sprite_images(name, offsets, 128 + 16 * b + 8) for b in range(SPRITE_BUCKETS)])]
+images = [img for name, offsets in SPRITE_SHAPES for img in zip(*bucket_images(name, offsets))]
 p(f"constexpr uint8_t sprite_shapes[{len(images)}][sprite_buckets][63] = {{")
 for per_bucket in images:
 	p("\t{")
@@ -259,6 +306,5 @@ p("")
 p("} // namespace c64r")
 print("\n".join(out))
 
-import sys
 print(f"F = {F:.1f} px at 1 m depth, depth {Z_LO:.2f}..{Z_HI:.2f} m ({NZ} steps), "
 	f"{BASE:.1f} px/m at the nearest", file=sys.stderr)
