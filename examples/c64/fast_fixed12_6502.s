@@ -150,6 +150,109 @@ fast_mul12_6502:
 	sbc mos8(__rc6)
 	sta mos8(__rc6)
 .Lb_pos:
+	lda mos8(__rc10)	; both magnitudes under 2^16 (99% of the simulation's)?
+	ora mos8(__rc6)
+	beq .Lm16
+	jmp .Lm24
+; 16 x 16 bits: at most four products into a 32-bit P0..P3, which can't carry past it
+; (65535^2 + 2048 < 2^32)
+.Lm16:
+	sta mos8(__rc12)	; A = 0
+	sta mos8(__rc13)
+	sta mos8(__rc14)
+	sta mos8(__rc15)
+	lda mos8(__rc8)
+	beq .Lm16_a1
+	sta fm_sl+1
+	sta fm_sh+1
+	eor #$ff
+	sta fm_nl+1
+	sta fm_nh+1
+	ldy mos8(__rc4)
+	beq .Lm16_01
+	jsr fm_mul8		; a0 b0 at byte 0, onto zeros
+	stx mos8(__rc12)
+	sta mos8(__rc13)
+.Lm16_01:
+	ldy mos8(__rc5)
+	beq .Lm16_a1
+	jsr fm_mul8		; a0 b1 at byte 1; P2 is still 0 and a high byte is at most $fe
+	tay
+	txa
+	clc
+	adc mos8(__rc13)
+	sta mos8(__rc13)
+	tya
+	adc #0
+	sta mos8(__rc14)
+.Lm16_a1:
+	lda mos8(__rc9)
+	beq .Lm16_round
+	sta fm_sl+1
+	sta fm_sh+1
+	eor #$ff
+	sta fm_nl+1
+	sta fm_nh+1
+	ldy mos8(__rc4)
+	beq .Lm16_11
+	jsr fm_mul8		; a1 b0 at byte 1; P3 is still 0
+	tay
+	txa
+	clc
+	adc mos8(__rc13)
+	sta mos8(__rc13)
+	tya
+	adc mos8(__rc14)
+	sta mos8(__rc14)
+	bcc .Lm16_11
+	inc mos8(__rc15)
+.Lm16_11:
+	ldy mos8(__rc5)
+	beq .Lm16_round
+	jsr fm_mul8		; a1 b1 at byte 2
+	tay
+	txa
+	clc
+	adc mos8(__rc14)
+	sta mos8(__rc14)
+	tya
+	adc mos8(__rc15)
+	sta mos8(__rc15)
+; round as below, leaving the rounded P1 in A: + $0800, or + $07ff (P0 + $ff carries
+; unless P0 is 0)
+.Lm16_round:
+	bit mos8(__rc11)
+	bmi .Lm16_neg
+	lda mos8(__rc13)
+	clc
+	adc #$08
+	bcc .Lm16_shift
+	bcs .Lm16_inc
+.Lm16_neg:
+	lda mos8(__rc12)
+	cmp #1
+	lda mos8(__rc13)
+	adc #$07
+	bcc .Lm16_shift
+.Lm16_inc:
+	inc mos8(__rc14)
+	bne .Lm16_shift
+	inc mos8(__rc15)
+.Lm16_shift:			; >> 12 as below, with P4 = 0
+	tax
+	lda fm_shr4,x
+	ldx mos8(__rc14)
+	ora fm_shl4,x
+	sta mos8(__rc13)
+	lda fm_shr4,x
+	ldx mos8(__rc15)
+	ora fm_shl4,x
+	sta mos8(__rc14)
+	lda fm_shr4,x
+	sta mos8(__rc15)
+	jmp .Lmul_sign
+; 24 x 24 bits: nine products into a 48-bit P0..P5
+.Lm24:
 	lda #0
 	sta mos8(__rc12)
 	sta mos8(__rc13)
@@ -370,6 +473,7 @@ fast_mul12_6502:
 	ora fm_shl4,x
 	sta mos8(__rc15)
 ; restore the sign (24-bit negate)
+.Lmul_sign:
 	bit mos8(__rc11)
 	bpl .Lpositive
 	sec

@@ -237,16 +237,56 @@ saving; and moving the world's arrays to static storage, which also gained nothi
 mysterious 32-bit integer multiply in the profile turned out to be the benchmark's own
 hash computation.
 
+## 10. Steps in assembly, and bigger steps
+
+Next, lite's update was split into named steps (compute accelerations, ropes, kick,
+sweep, broadphase, narrowphase, push-out, respond), so the hot ones could be replaced
+one by one. The split cost 8% by itself, because the compiler handles separate pieces
+less well than one big inlined function. Then the steps that are pure array
+traffic went to 6502 assembly through `HOP_LITE_*` hooks: broadphase, kick and bounds
+refresh. They read the world's arrays with absolute indexed loads (`lda px+1,y`), whose
+addresses are patched in when the world updates. A Python generator writes those 131
+patch sites. That got back to 251,000 cycles per 100 ms tick.
+
+Why assembly wins here: the compiler keeps each 32-bit value in four zero-page
+registers and moves it in and out of them for every operation. Hand-written code works
+straight on the arrays, a byte at a time, and skips bytes it knows are zero.
+
+The narrowphase went to assembly too, and came out *slower* than the C++. Its C cost
+had been measured in a profiling build that forced every step out of line, and that
+inflated it. Measured on the normal build, the inlined C was already good. Lesson:
+profile the build you ship.
+
+The bigger win was the step size. hop's sweeps are exact, so long steps are fine for
+collision; what broke at 150 ms and up was resting contact. A large step's own
+acceleration pushes a resting box into the floor at a speed that looks like an impact,
+so it bounced forever. Treating a contact as resting when its closing speed is no more
+than twice what one step of acceleration gives fixed it, and the scene is stable up to
+250 ms. At 200 ms the physics costs 1.97M cycles per simulated second, against 2.51M
+at 100 ms.
+
+Then, at 200 ms:
+
+| change | cycles per simulated second |
+|---|---|
+| 200 ms ticks | 1,970,000 |
+| divide and square root a byte at a time instead of a bit | 1,849,000 |
+| narrowphase sweeps arrays directly, no vector copies or hit structs | 1,835,000 |
+| multiply: four 8×8 products instead of nine when both operands are under 16 | 1,748,000 |
+
+That last one came from counting operands: 99% of the simulation's multiplies have
+both magnitudes below 2^16 raw (16.0 in fixed12). For those, the 24×24 product
+collapses to 16×16, and its rounding and final shift get one byte shorter too.
+
 ## Where it stands
 
 | | |
 |---|---|
-| program size | 37 KB at `-Oz` (whole program, with `printf`) |
-| physics | 267,000 cycles per 100 ms tick, about 0.27 s on a PAL C64: a bit over a third of real time |
+| program size | 39 KB at `-Oz` (whole program, with `printf`) |
+| physics | 1.75M cycles per simulated second at 200 ms steps: 56% of real time on a PAL C64 (62% at `-O2`) |
 | correctness | positions bit-identical to a PC run, every tick |
 | vs. full hop | ~230 KB of executed code and an estimated 3–6 s per tick |
 
-What's left is spread out: ~104k cycles a tick in the compiled sweep and broadphase
-code, ~69k in multiplies, ~26k in divides, ~12k in square roots. Next comes the C64
-renderer: a double-buffered hi-res wireframe, probably drawing in between physics ticks.
-The code is in `include/hop/lite.h`, `include/hop/fixed12.h` and `examples/c64/`.
+Next comes the C64 renderer: a double-buffered hi-res wireframe, drawing frames
+interpolated between physics ticks. The code is in `include/hop/lite.h`,
+`include/hop/fixed12.h` and `examples/c64/`.

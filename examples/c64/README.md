@@ -14,8 +14,8 @@ stable up to 250 ms):
 | | |
 |---|---|
 | code + data (whole program, with `printf`) | 39 KB at `-Oz` |
-| cycles per tick, mean / worst | 367,000 / 768,000 |
-| cycles per simulated second | 1.84 million: the physics runs at 53% of real time on a PAL C64 (~985,000 cycles a second) |
+| cycles per tick, mean / worst | 350,000 / 732,000 |
+| cycles per simulated second | 1.75 million: the physics runs at 56% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 The first version took 532,000 cycles a tick. What halved it, found with
@@ -46,9 +46,9 @@ acceleration settles instead of bouncing (without that the scene blew up past
 | 200 ms ticks | 1,970,000 |
 | divide and square root a byte of radicand or dividend at a time | 1,849,000 |
 | the narrowphase sweeps arrays directly, without copying vectors or returning a hit | 1,835,000 |
+| multiply takes four products, not nine, when both operands are under 16 in magnitude (99% of them) | 1,748,000 |
 
-`-O2` makes it 59% of real time for 6.6 KB more code; 250 ms ticks, 57% (63% at
-`-O2`). A narrowphase in assembly was tried and dropped: the inlined C is cheaper
+`-O2` makes it 62% of real time for 6.4 KB more code. A narrowphase in assembly was tried and dropped: the inlined C is cheaper
 than it looked in a profile with every step forced out of line, and the assembly
 version came out slower.
 
@@ -76,8 +76,8 @@ multiply against its C twin, the divide and square root against hop's own code.
 - `fast_fixed12.h`, `fast_fixed12_6502.s` — `fixed12` arithmetic in 6502 assembly,
   plugged in through `fixed12`'s `HOP_FIXED12_MUL_RAW`, `_DIV_RAW` and `_SQRT_RAW`
   hooks, each giving the same bits as hop's own code:
-  - multiply: nine 8×8 quarter-square lookups with self-modifying operands, ~660
-    cycles (llvm-mos's general 64-bit multiply: ~5,700). Its C twin (~2,400) is the
+  - multiply: 8×8 quarter-square lookups with self-modifying operands, four of them
+    when both magnitudes are under 2^16 and nine otherwise, ~610 cycles (llvm-mos's general 64-bit multiply: ~5,700). Its C twin (~2,400) is the
     reference, checked against `fixed12` in the main test suite.
   - multiply also returns at once for an operand of 0 or exactly ±1.
   - divide: restoring division a dividend byte at a time, ~2,000 (llvm-mos: ~5,300).
