@@ -2948,6 +2948,80 @@ static void test_crowd_stays_out_of_walls(const char * label, int kind, float li
 	assert(worst < limit);
 }
 
+// A material is the five surface coefficients as one value: a new solid's
+// material is the default one, set_material lands in every per-field getter, and
+// a scene built by sharing one material runs bit-identical to the same scene
+// built with the per-field setters.
+template <typename T> static void test_material(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  material[%s]: ", label);
+	const material<T> defaults;
+	solid<T> fresh;
+	const material<T> & got = fresh.get_material();
+	assert(got.restitution == defaults.restitution && got.combine == defaults.combine &&
+	       got.static_friction == defaults.static_friction && got.dynamic_friction == defaults.dynamic_friction &&
+	       got.rolling_friction == defaults.rolling_friction);
+
+	material<T> rubber;
+	rubber.restitution = tr::from_milli(800);
+	rubber.combine = restitution_combine::maximum;
+	rubber.static_friction = tr::from_milli(900);
+	rubber.dynamic_friction = tr::from_milli(700);
+	rubber.rolling_friction = tr::from_milli(50);
+	fresh.set_material(rubber);
+	assert(fresh.get_coefficient_of_restitution() == rubber.restitution);
+	assert(fresh.get_restitution_combine() == rubber.combine);
+	assert(fresh.get_coefficient_of_static_friction() == rubber.static_friction);
+	assert(fresh.get_coefficient_of_dynamic_friction() == rubber.dynamic_friction);
+	assert(fresh.get_coefficient_of_rolling_friction() == rubber.rolling_friction);
+
+	auto run = [&](bool shared) {
+		auto dress = [&](solid<T> & s) {
+			if (shared) {
+				s.set_material(rubber);
+				return;
+			}
+			s.set_coefficient_of_restitution(rubber.restitution);
+			s.set_restitution_combine(rubber.combine);
+			s.set_coefficient_of_static_friction(rubber.static_friction);
+			s.set_coefficient_of_dynamic_friction(rubber.dynamic_friction);
+			s.set_coefficient_of_rolling_friction(rubber.rolling_friction);
+		};
+		simulator<T> sim;
+		auto floor = std::make_shared<solid<T>>();
+		floor->set_infinite_mass();
+		floor->set_coefficient_of_gravity(T {});
+		floor->add_shape(std::make_shared<shape<T>>(
+		    aa_box<T>(vec3<T>(-tr::from_int(10), -tr::from_int(10), -tr::one()), vec3<T>(tr::from_int(10), tr::from_int(10), T {}))));
+		dress(*floor);
+		std::vector<std::shared_ptr<solid<T>>> balls;
+		sim.add_solid(floor);
+		for (int i = 0; i < 3; ++i) {
+			auto b = std::make_shared<solid<T>>();
+			b->set_mass(tr::one());
+			b->add_shape(std::make_shared<shape<T>>(hop::sphere<T>(tr::from_milli(250))));
+			b->set_position(vec3<T>(tr::from_int(i) - tr::one(), T {}, tr::from_int(1 + i)));
+			b->set_velocity(vec3<T>(tr::from_int(2), tr::one(), T {}));
+			dress(*b);
+			sim.add_solid(b);
+			balls.push_back(b);
+		}
+		for (int t = 0; t < 120; ++t)
+			sim.update(tr::from_milli(16));
+		std::vector<T> out;
+		for (auto & b : balls)
+			for (const vec3<T> * v : { &b->get_position(), &b->get_velocity() }) {
+				out.push_back(v->x);
+				out.push_back(v->y);
+				out.push_back(v->z);
+			}
+		return out;
+	};
+	const auto a = run(false), b = run(true);
+	assert(a == b);
+	printf("shared material matches per-field setters OK\n");
+}
+
 int main() {
 	printf("test_simulator (float):\n");
 	test_gravity_drop<float>();
@@ -2961,6 +3035,7 @@ int main() {
 	test_at_rest_is_one_shape<float>("float");
 	test_speculative_manager_response<float>("float");
 	test_mixed_modes_push<float>("float");
+	test_material<float>("float");
 	test_angular_carry<float>("float");
 	test_angular_carry_box<float>("float");
 	test_angular_carry_box_capsule<float>("float");
@@ -3061,6 +3136,7 @@ int main() {
 	test_at_rest_is_one_shape<fixed16>("fixed16");
 	test_speculative_manager_response<fixed16>("fixed16");
 	test_mixed_modes_push<fixed16>("fixed16");
+	test_material<fixed16>("fixed16");
 	test_angular_carry<fixed16>("fixed16");
 	test_angular_carry_box<fixed16>("fixed16");
 	test_angular_carry_box_capsule<fixed16>("fixed16");

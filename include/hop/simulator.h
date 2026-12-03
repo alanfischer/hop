@@ -3552,18 +3552,18 @@ void simulator<T>::build_contact_pairs(int nsolids) {
 				// enumerator: average < minimum < multiply < maximum). See the
 				// restitution_combine precedence contract in solid.h — notably a
 				// `minimum` body is NOT immune to a `maximum` partner.
-				const T ca = a->coefficient_of_restitution_;
-				const T cb = b->coefficient_of_restitution_;
-				switch (a->restitution_combine_ > b->restitution_combine_ ? a->restitution_combine_ : b->restitution_combine_) {
+				const T ca = a->material_.restitution;
+				const T cb = b->material_.restitution;
+				switch (a->material_.combine > b->material_.combine ? a->material_.combine : b->material_.combine) {
 				case restitution_combine::minimum: p.cor = ca < cb ? ca : cb; break;
 				case restitution_combine::maximum: p.cor = ca > cb ? ca : cb; break;
 				case restitution_combine::multiply: p.cor = ca * cb; break;
 				case restitution_combine::average:
 				default: p.cor = (ca + cb) * tr::half(); break;
 				}
-				p.mu_s = (a->coefficient_of_static_friction_ + b->coefficient_of_static_friction_) * tr::half();
-				p.mu_d = (a->coefficient_of_dynamic_friction_ + b->coefficient_of_dynamic_friction_) * tr::half();
-				p.mu_roll = (a->coefficient_of_rolling_friction_ + b->coefficient_of_rolling_friction_) * tr::half();
+				p.mu_s = (a->material_.static_friction + b->material_.static_friction) * tr::half();
+				p.mu_d = (a->material_.dynamic_friction + b->material_.dynamic_friction) * tr::half();
+				p.mu_roll = (a->material_.rolling_friction + b->material_.rolling_friction) * tr::half();
 				// A sleeping body is an anchor for the tick: it takes no gravity and its own
 				// supports are not in the solve, so a finite mass here would yield under a
 				// load it is in fact holding and the awake body on top would sink into it.
@@ -4186,7 +4186,7 @@ void simulator<T>::wake_pushed_sleepers(T dt) {
 			}
 		}
 		const T slip = length(r);
-		const T cone = s->coefficient_of_static_friction_ * grip;
+		const T cone = s->material_.static_friction * grip;
 		if (slip <= cone)
 			r.reset();
 		else

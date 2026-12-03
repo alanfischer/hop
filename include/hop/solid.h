@@ -27,6 +27,25 @@ template <typename T> class manager;
 // bouncy; for damped, set `minimum` and keep partners off `multiply`/`maximum`.
 enum class restitution_combine { average, minimum, multiply, maximum };
 
+// A body's surface response: how it bounces and grips. A value type, so a scene
+// can define one per surface kind and hand it to every body made of it:
+//
+//   hop::material<T> rubber;
+//   rubber.restitution = tr::from_milli(800);
+//   rubber.combine = hop::restitution_combine::maximum;
+//   for (auto & b : balls) b->set_material(rubber);
+//
+// The defaults are a new solid's. At a contact the two bodies' frictions are
+// averaged and their restitutions combined per restitution_combine (above).
+template <typename T> struct material {
+	T restitution = scalar_traits<T>::half();
+	restitution_combine combine = restitution_combine::average;
+	T static_friction = scalar_traits<T>::half();
+	T dynamic_friction = scalar_traits<T>::half();
+	// Resistance to spin at a contact; see solid::set_coefficient_of_rolling_friction.
+	T rolling_friction = T {};
+};
+
 // Per-body contact-resolution strategy.
 //  - speculative: discover -> solve velocity -> integrate, with an NGS position
 //    backstop. Contacts are made non-penetrating at the velocity level before the
@@ -133,11 +152,7 @@ public:
 		inv_inertia_.reset(); // zero ⇒ no dynamic spin (rotation opt-in)
 		update_inv_inertia_world(); // orientation is identity + inv_inertia zero here ⇒ M = 0
 		coefficient_of_gravity_ = tr::one();
-		coefficient_of_restitution_ = tr::half();
-		restitution_combine_ = restitution_combine::average;
-		coefficient_of_static_friction_ = tr::half();
-		coefficient_of_dynamic_friction_ = tr::half();
-		coefficient_of_rolling_friction_ = T {};  // opt-in: see set_coefficient_of_rolling_friction
+		material_ = material<T> {};
 		coefficient_of_effective_drag_ = T {};
 		coefficient_of_angular_damping_ = T {};
 		local_bound_.reset();
@@ -323,22 +338,25 @@ public:
 	// Coefficients
 	void set_coefficient_of_gravity(T c) { coefficient_of_gravity_ = c; }
 	T get_coefficient_of_gravity() const { return coefficient_of_gravity_; }
-	void set_coefficient_of_restitution(T c) { coefficient_of_restitution_ = c; }
-	T get_coefficient_of_restitution() const { return coefficient_of_restitution_; }
-	void set_restitution_combine(restitution_combine m) { restitution_combine_ = m; }
-	restitution_combine get_restitution_combine() const { return restitution_combine_; }
-	void set_coefficient_of_static_friction(T c) { coefficient_of_static_friction_ = c; }
-	T get_coefficient_of_static_friction() const { return coefficient_of_static_friction_; }
-	void set_coefficient_of_dynamic_friction(T c) { coefficient_of_dynamic_friction_ = c; }
-	T get_coefficient_of_dynamic_friction() const { return coefficient_of_dynamic_friction_; }
+	// Surface response, all at once (see hop::material) or one field at a time below.
+	void set_material(const material<T> & m) { material_ = m; }
+	const material<T> & get_material() const { return material_; }
+	void set_coefficient_of_restitution(T c) { material_.restitution = c; }
+	T get_coefficient_of_restitution() const { return material_.restitution; }
+	void set_restitution_combine(restitution_combine m) { material_.combine = m; }
+	restitution_combine get_restitution_combine() const { return material_.combine; }
+	void set_coefficient_of_static_friction(T c) { material_.static_friction = c; }
+	T get_coefficient_of_static_friction() const { return material_.static_friction; }
+	void set_coefficient_of_dynamic_friction(T c) { material_.dynamic_friction = c; }
+	T get_coefficient_of_dynamic_friction() const { return material_.dynamic_friction; }
 	// Resistance to SPIN at a contact, for the shapes a manifold cannot help. A sphere
 	// resting on a floor touches at exactly one point and always will; no clipping
 	// scheme changes that, and that single point hands out a corner-lever impulse every
 	// tick. This is the standard treatment and the only thing that stops a ball rolling
 	// forever on flat ground: a torque opposing the relative spin at the contact, bounded
 	// by mu_roll*N*r and able only to REMOVE spin, never reverse it. Zero by default.
-	void set_coefficient_of_rolling_friction(T c) { coefficient_of_rolling_friction_ = c; }
-	T get_coefficient_of_rolling_friction() const { return coefficient_of_rolling_friction_; }
+	void set_coefficient_of_rolling_friction(T c) { material_.rolling_friction = c; }
+	T get_coefficient_of_rolling_friction() const { return material_.rolling_friction; }
 	void set_coefficient_of_effective_drag(T c) { coefficient_of_effective_drag_ = c; }
 	T get_coefficient_of_effective_drag() const { return coefficient_of_effective_drag_; }
 	// How fast free spin bleeds away, as the fraction of ω removed per second: ω is
@@ -528,11 +546,7 @@ private:
 	T coefficient_of_angular_damping_ {};
 
 	// -- Warm: collision response (read on actual hits, not per pair) --
-	T coefficient_of_restitution_ {};
-	restitution_combine restitution_combine_ = restitution_combine::average;
-	T coefficient_of_static_friction_ {};
-	T coefficient_of_dynamic_friction_ {};
-	T coefficient_of_rolling_friction_ {};
+	material<T> material_;
 	int collision_scope_ = -1;
 	int collide_with_scope_ = -1;
 	int trigger_scope_ = 0;

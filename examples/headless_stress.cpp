@@ -97,15 +97,19 @@ template <typename T> static int run(int argc, char ** argv) {
 	make_wall(sim, hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)), hop::vec3<T>(zero, half, zero));
 	bvh.rebuild();
 
+	// Every ball is made of the same stuff, so they share one material.
+	hop::material<T> ball;
+	ball.combine = hop::restitution_combine::maximum;  // match demo_stress / rp3d
+	ball.restitution = ff(COR);
+	ball.static_friction = ff(FR);
+	ball.dynamic_friction = ff(FR);
+
 	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
 	spheres.reserve(COUNT);
 	for (int i = 0; i < COUNT; ++i) {
 		auto s = std::make_shared<hop::solid<T>>();
 		s->set_mass(tr::one());
-		s->set_restitution_combine(hop::restitution_combine::maximum);  // match demo_stress / rp3d
-		s->set_coefficient_of_restitution(ff(COR));
-		s->set_coefficient_of_static_friction(ff(FR));
-		s->set_coefficient_of_dynamic_friction(ff(FR));
+		s->set_material(ball);
 		s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff(SPHERE_R))));
 		int layer = i / (COLS * COLS), rem = i % (COLS * COLS), col = rem % COLS, row = rem / COLS;
 		float x = (col - (COLS - 1) * 0.5f) * SPACING;
