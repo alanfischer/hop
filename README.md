@@ -2,7 +2,7 @@
 
 A standalone, header-only C++17 physics library for swept-collision simulation. Extracted from the [toadlet](https://github.com/alanfischer/toadlet) game engine.
 
-Supports `float`, `double`, `fixed16`, and `fixed32` scalar types via template parameterization, allowing deterministic fixed-point physics alongside standard floating-point in the same binary.
+Supports `float`, `double`, `fixed12`, `fixed16`, and `fixed32` scalar types via template parameterization, allowing deterministic fixed-point physics alongside standard floating-point in the same binary.
 
 ![demo_bounce — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce.gif)
 ![demo_bounce_fixed — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce_fixed16.gif)
@@ -42,7 +42,7 @@ See `docs/rotation_plan.md` for the full roadmap and the per-phase design notes.
 - **BVH spatial acceleration** — bounding volume hierarchy for broad-phase collision queries via `bvh_manager`
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
-- **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs
+- **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits, wrapping identically on every platform) for 8-bit targets
 - **JavaScript bindings** — WebAssembly build via Emscripten/embind for browser-based physics
 - **Zero external dependencies** — only the C++ standard library
 
@@ -317,7 +317,7 @@ Requires a C++17 compiler. Header-only — link against the `hop` CMake interfac
 ./headless_stress 600 --double
 ```
 
-The flags are `--float`, `--double`, `--fixed16`, `--fixed32` and `--fixed` (an alias for `--fixed16`). Most examples default to float; `demo_gib_floor` and `demo_pi_blocks` default to double. The parsing lives in `examples/example_common.h`. Not every scene holds up in fixed16, and that is deliberate: the flag exists to find where its range and resolution give out.
+The flags are `--float`, `--double`, `--fixed12`, `--fixed16`, `--fixed32` and `--fixed` (an alias for `--fixed16`). Most examples default to float; `demo_gib_floor` and `demo_pi_blocks` default to double. The parsing lives in `examples/example_common.h`. Not every scene holds up in fixed16, and that is deliberate: the flag exists to find where its range and resolution give out.
 
 ### Checking performance
 
