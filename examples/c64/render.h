@@ -40,7 +40,7 @@ inline view project(const hop::vec3<fixed12> & p) {
 }
 
 struct line_list {
-	static constexpr uint8_t capacity = 120;
+	static constexpr uint8_t capacity = 96; // a frame's lines, and room for the checks' 64
 	uint8_t n = 0;
 	uint8_t v[4 * capacity];
 	void add(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1) {
@@ -104,6 +104,12 @@ inline void build_lines(line_list & out, const scene_view & v) {
 	out.add(b[octa].x, b[octa].y, b[partner].x, b[partner].y);                   // spring
 	out.add(b[bola_a].x, b[bola_a].y, b[bola_b].x, b[bola_b].y);                 // rope
 }
+
+// The lines build_lines makes: every outline's edges (a zero-length one is skipped
+// only when drawn), and the four springs and ropes.
+constexpr uint8_t frame_lines = box_outline.n_edges + pendulum_outline.n_edges + leash_outline.n_edges +
+	octa_outline.n_edges + partner_outline.n_edges + 2 * bola_outline.n_edges + 4;
+static_assert(frame_lines <= line_list::capacity, "a frame's lines fit a line_list");
 
 // The C64 hi-res bitmap: 40×25 cells of 8 bytes, a byte 8 pixels across, high bit
 // leftmost. The viewport starts at column 32.

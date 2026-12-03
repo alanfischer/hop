@@ -1,6 +1,11 @@
 // hop's bounce demo on a Commodore 64: hop::lite physics in fixed12, drawn as a
 // wireframe into two hi-res bitmaps in turn (see render.h, and c64.ld for the memory
 // map). Built by `./build.sh c64` into bounce.prg: LOAD and RUN it.
+//
+// The raster interrupt (c64_start.s) shows each finished buffer in the bottom border,
+// so the program never waits for the beam: it builds the next frame's lines while
+// the last one waits to be shown, and only then waits, if at all, for the buffer it
+// will draw in to leave the screen.
 #include <new>
 #include <string.h>
 
@@ -9,6 +14,7 @@
 extern "C" void draw_lines(const uint8_t * list, uint8_t count, uint8_t bitmap_hi);
 extern "C" void draw_lines_init();
 extern "C" void c64_take_over(); // c64_start.s
+extern "C" volatile uint8_t c64_flip, c64_flip_bank, c64_flip_d018;
 
 #ifndef FRAMES_PER_TICK
 #define FRAMES_PER_TICK 2 // 1, or 2 with a frame halfway between ticks
@@ -29,19 +35,21 @@ constexpr uint8_t vic_memory[2] = { 0x80, 0x08 }; // $D018: screen at bank+$2000
 void io_in() { reg(0x01) = 0x35; }
 void io_out() { reg(0x01) = 0x34; }
 
-// Shows a buffer from the next frame on, switched in the bottom border so it doesn't tear.
+// Asks the raster interrupt to show a buffer from the next frame on.
 void show(uint8_t b) {
-	io_in();
-	while (reg(0xD011) & 0x80) {} // past line 255: wait for the next frame's top
-	while (reg(0xD012) < 251) {}
-	reg(0xDD00) = uint8_t((reg(0xDD00) & 0xFC) | vic_bank[b]);
-	reg(0xD018) = vic_memory[b];
-	io_out();
+	c64_flip_bank = vic_bank[b];
+	c64_flip_d018 = vic_memory[b];
+	c64_flip = 1;
+}
+
+// Waits until the buffer last asked for is shown, and so the other one isn't.
+void wait_shown() {
+	while (c64_flip) {}
 }
 
 using scene_t = bounce::scene<hop::fixed12>;
 alignas(scene_t) uint8_t scene_storage[sizeof(scene_t)]; // in bss: not part of the .prg
-c64r::line_list shown[2];
+c64r::line_list lists[3];
 
 } // namespace
 
@@ -64,20 +72,26 @@ int main() {
 	bounce::build(s);
 
 	show(0);
+	wait_shown();
 	io_in();
 	reg(0xD011) = 0x3B; // screen on
 	io_out();
 
+	// What each buffer shows, and the next frame's lines.
+	c64r::line_list * shown[2] = { &lists[0], &lists[1] }, * next = &lists[2];
 	c64r::scene_view before = c64r::project_scene(s);
 	uint8_t back = 1;
 	for (;;) {
 		s.world.update(hop::fixed12::from_milli(200));
 		const c64r::scene_view now = c64r::project_scene(s);
 		for (uint8_t k = FRAMES_PER_TICK; k-- > 0;) {
-			c64r::line_list & l = shown[back];
-			draw_lines(l.v, l.n, bitmap_page[back]); // erase what this buffer showed last
-			c64r::build_lines(l, k ? c64r::midway(before, now) : now);
-			draw_lines(l.v, l.n, bitmap_page[back]);
+			c64r::build_lines(*next, k ? c64r::midway(before, now) : now);
+			wait_shown(); // the last frame: then this buffer is off the screen
+			c64r::line_list * const old = shown[back];
+			draw_lines(old->v, old->n, bitmap_page[back]); // erase what this buffer showed last
+			draw_lines(next->v, next->n, bitmap_page[back]);
+			shown[back] = next;
+			next = old;
 			show(back);
 			back ^= 1;
 		}

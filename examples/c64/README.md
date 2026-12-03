@@ -14,15 +14,32 @@ alternating between two bitmaps so nothing is seen half drawn. Measured with
 
 | per 200 ms tick | cycles |
 |---|---|
-| physics | 326,000 |
+| physics | 324,000 |
 | projecting the 7 moving bodies | 47,000 |
-| per frame: the line list (~90 lines) | 29,000 |
-| per frame: erasing the last frame in this buffer | 64,000 |
-| per frame: drawing (~840 pixels) | 64,000 |
-| **total, two frames** | **687,000**: 2.9 frames a second, the scene moving at 29% of real time |
+| per frame: the line list (92 lines) | 29,000 |
+| per frame: erasing the last frame in this buffer | 50,000 |
+| per frame: drawing (~840 pixels) | 50,000 |
+| **total, two frames** | **629,000**: 3.1 frames a second, the scene moving at 31% of real time |
 
-One frame a tick (`-DFRAMES_PER_TICK=1`) would come to about 37% of real time, at 1.9
-frames a second.
+One frame a tick (`-DFRAMES_PER_TICK=1`) comes to 39% of real time, at 2.0 frames a
+second.
+
+The simulator has no screen to wait for. On the C64, the raster interrupt switches
+buffers in the bottom border (`c64_start.s`), and the program builds the next frame's
+lines before it waits for the last frame to be shown, by which time it has been:
+`emu6502.py` counts 12 cycles a tick spent waiting, and 1,300 in the interrupt. (The
+first version waited for the bottom border itself before each switch: 27,000 cycles
+a tick.) What the simulator doesn't count either: the VIC takes about 5% of the
+cycles in bitmap mode, for its bad lines.
+
+The line drawer was rewritten once, from 64,500 cycles a frame to 50,500, found with
+`mos-sim --profile`: of its time, 35% went on setting up each line (244 cycles a
+line, for lines ~9 pixels long) and the rest on ~41 cycles a pixel. Its loops are now
+unrolled, by bit along x and by row along y, so they test where they are only at a
+cell's edge, and keep the carry set so the error's step needs no `sec`: 29 cycles a
+pixel along x, 32 along y. Each line's setup goes straight to its loop by the signs of
+dx and dy. Preparing each line once for both its drawing and its erasing was worked
+out and dropped: preparing costs about what setting up does.
 
 How it's drawn (`render.h`):
 
@@ -44,14 +61,15 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the compiler's static stack |
-| `$0801–$7FFF`, `$8400–$9AE0` | the program (37 KB, `main` first; the rest spills past screen B) |
+| `$0801–$7FFF`, `$8400–$9E1E` | the program (38 KB, `main` first; the rest spills past screen B) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2 |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3 |
 | `$E400–$FFF9` | the multiply's tables (filled at startup), bss, the soft stack |
 
 The program runs with all 64 KB as RAM (`$01 = $34`) and maps the I/O registers in only
 to touch them. Bitmap A sits under them, and the RAM under the KERNAL holds data, so
-`c64_start.s` turns interrupts off and maps the ROMs out at the start of `main`. That
+`c64_start.s` maps the ROMs out at the start of `main`, turns the CIAs' interrupts
+off, and points the IRQ vector, now in RAM, at its raster interrupt. That
 has to wait for `main`: the C runtime's own startup calls the KERNAL (to pick the
 character set). The first version mapped the ROMs out in an earlier startup hook, and
 `emu6502.py` caught the program jumping into RAM where the KERNAL had been.
@@ -134,7 +152,8 @@ frame with the same loop run on the host.
 
 builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
 then runs it on `emu6502.py` until it has flipped buffers nine times and checks that
-each frame shown is the host preview's, bit for bit. To watch it without a C64:
+each frame shown is the host preview's, bit for bit; it prints the cycles a tick took
+between the frames shown, waiting for the screen included. To watch it without a C64:
 
 ```bash
 c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
@@ -168,16 +187,17 @@ c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
   walks; edit the templates there and rerun it.
 - `compat/cmath` — the llvm-mos SDK has no `<cmath>`; hop only needs the declarations.
 - `bounce_c64.cpp`, `c64.ld`, `c64_start.s` — the C64 program, its memory map, and the
-  routine that takes the machine over from the KERNAL.
+  routine that takes the machine over from the KERNAL, with the raster interrupt that
+  switches buffers.
 - `render.h` — the renderer's portable part: projection, outlines, line lists, and the
   reference line drawer. `render_tables.h` is written by `gen_render_tables.py`.
-- `draw_6502.s` — the line drawer (Bresenham, XOR, one loop for each of the four
+- `draw_6502.s` — the line drawer (Bresenham, XOR, an unrolled loop for each of the four
   octant pairs) and the outline placement, in assembly; the same pixels as `render.h`.
 - `render_6502.cpp` — the frame loop on the simulator or the host, for `./build.sh render`.
 - `render_preview.cpp`, `preview.py` — the frame loop on the host, as C64 bitmaps; and
   those as a GIF or PNG.
-- `emu6502.py` — a small 6502 with just enough C64 (memory banking, a raster counter,
-  the VIC's bank and bitmap) to run `bounce.prg`; it also runs mos-sim images, and
+- `emu6502.py` — a small 6502 with just enough C64 (memory banking, a raster counter
+  and interrupt, the VIC's bank and bitmap) to run `bounce.prg`; it also runs mos-sim images, and
   reproduces mos-sim's output on the physics benchmark.
 
 ## How the scene differs from the full demo

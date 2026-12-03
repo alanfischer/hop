@@ -2,8 +2,9 @@
 written to check bounce.prg without a C64 or VICE, with two machines around it:
   sim  -- llvm-mos's mos-sim: flat RAM, putchar at $FFF9, exit at $FFF8, cycles at $FFF0
   c64  -- just enough C64 to check the bounce program: the CPU port's banking (reads
-          from absent ROMs fail loudly), a raster counter, VIC/CIA writes logged, and
-          the VIC's bitmap captured each time $D018 is written. The KERNAL isn't here:
+          from absent ROMs fail loudly), a raster counter and the VIC's raster
+          interrupt, VIC/CIA writes logged, and the VIC's bitmap captured each time
+          $D018 is written. The KERNAL isn't here:
           a call to CHROUT, which the C runtime's startup makes, just returns.
 
 It reproduces mos-sim's output on the physics benchmark (`sim` mode), and the C64
@@ -182,6 +183,13 @@ class CPU:
 	def op_rts(self, ea, m):
 		lo = self.pull()
 		self.pc = ((self.pull() << 8 | lo) + 1) & 0xFFFF
+	def irq(self):
+		self.push(self.pc >> 8)
+		self.push(self.pc & 0xFF)
+		self.push(self.flags(0))
+		self.i = 1
+		self.pc = self.rw(0xFFFE)
+		self.cycles += 7
 	def op_rti(self, ea, m):
 		self.setflags(self.pull())
 		lo = self.pull()
@@ -297,10 +305,21 @@ class C64Mem:
 		self.cpu = None
 		self.log = []
 		self.frames = []
+		self.line = 0
+		self.irq_latch = 0  # $D019's raster bit
 	def raster(self):
 		return (self.cpu.cycles // 63) % 312
 	def port(self):
 		return self.ram[1] & 7
+	def irq(self):
+		"""Latches the raster interrupt as the beam reaches the compare line; whether
+		the VIC's IRQ line is low."""
+		line = self.raster()
+		if line != self.line:
+			self.line = line
+			if line == self.io.get(0xD012, 0) | (self.io.get(0xD011, 0) & 0x80) << 1:
+				self.irq_latch = 1
+		return self.irq_latch and self.io.get(0xD01A, 0) & 1
 	def read(self, a):
 		p = self.port()
 		if 0xD000 <= a <= 0xDFFF and p & 3 and p & 4:
@@ -308,6 +327,8 @@ class C64Mem:
 				return self.raster() & 0xFF
 			if a == 0xD011:
 				return (self.io.get(a, 0) & 0x7F) | (0x80 if self.raster() >= 256 else 0)
+			if a == 0xD019:
+				return 0x70 | self.irq_latch | (0x80 if self.irq_latch and self.io.get(0xD01A, 0) & 1 else 0)
 			return self.io.get(a, 0)
 		if (0xA000 <= a <= 0xBFFF and p & 3 == 3) or (0xE000 <= a <= 0xFFFF and p & 2) or (0xD000 <= a <= 0xDFFF and p & 3 and not p & 4):
 			raise RuntimeError("read $%04x from a ROM (port %d) at pc %04x" % (a, p, self.cpu.pc))
@@ -315,6 +336,9 @@ class C64Mem:
 	def write(self, a, v):
 		p = self.port()
 		if 0xD000 <= a <= 0xDFFF and p & 3 and p & 4:
+			if a == 0xD019:
+				self.irq_latch &= ~v & 1  # writing a 1 acknowledges
+				return
 			self.io[a] = v
 			self.log.append((self.cpu.cycles, a, v))
 			if a == 0xD018:
@@ -357,6 +381,8 @@ def run_c64(path, limit, frames):
 			mem.log.append((cpu.cycles, 'CHROUT', cpu.a))
 			cpu.op_rts(None, None)
 			continue
+		if not cpu.i and mem.irq():
+			cpu.irq()
 		cpu.step()
 	return mem, cpu
 
@@ -374,6 +400,10 @@ if __name__ == '__main__':
 			", ".join(sorted({"bitmap $%04x / screen $%04x" % (bm, sc) for _, bm, sc, _, _ in frames}))))
 		bad = [k for k, f in enumerate(frames[1:]) if f[3] != host[8000 * k:8000 * k + 8000]]
 		bad += ["colours"] if any(set(f[4]) != {0xE6} for f in frames) else []
+		if len(frames) > 3:
+			# the pace once running: whole ticks, from the second frame shown to the last
+			n = (len(frames) - 2) // 2 * 2
+			print("%d cycles a 200 ms tick, from the frames shown" % ((frames[1 + n][0] - frames[1][0]) * 2 // n))
 		print("frames match the host preview's" if not bad else "frames DIFFER from the host preview's: %s" % bad)
 		sys.exit(1 if bad else 0)
 	else:
