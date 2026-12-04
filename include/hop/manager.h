@@ -8,8 +8,6 @@
 
 namespace hop {
 
-template <typename T> class solid;
-
 // Pluggable spatial / engine-integration interface. A manager hooks into the
 // simulator at three independent axes — implementations are free to use any
 // subset and leave the rest as no-ops:
@@ -47,7 +45,7 @@ template <typename T> class solid;
 //      set_manager replays every solid already added. A broad-phase manager
 //      registers bodies from these, so a caller adds each solid once, to the
 //      simulator. Optional; the defaults ignore them.
-template <typename T> class manager {
+template <typename T, typename Q> class manager {
 public:
 	virtual ~manager() = default;
 
@@ -57,31 +55,31 @@ public:
 	// one anyway: rejecting solids inside the traversal keeps them from consuming slots
 	// in the caller's fixed-capacity result buffer, where — since the static bucket is
 	// drained first — they can crowd out the moving bodies the caller actually wanted.
-	virtual int find_solids_in_aa_box(const aa_box<T> & box, solid<T> * solids[], int max_solids,
+	virtual int find_solids_in_aa_box(const aa_box<T> & box, solid<T, Q> * solids[], int max_solids,
 	                                  int collide_with_bits = -1) = 0;
-	virtual void trace_segment(collision<T> & result, const segment<T> & seg, const trace_query & query) = 0;
+	virtual void trace_segment(collision<T, Q> & result, const segment<T> & seg, const trace_query & query) = 0;
 	// Fills out[0..count) and returns count, at most max_out, with the traceable
 	// contract for several surfaces (traceable.h).
-	virtual int trace_solid(collision<T> out[], int max_out, solid<T> * s, const segment<T> & seg,
+	virtual int trace_solid(collision<T, Q> out[], int max_out, solid<T, Q> * s, const segment<T> & seg,
 	                        const trace_query & query, T margin) = 0;
 	virtual void pre_update(T dt) = 0;
 	virtual void post_update(T dt) = 0;
-	virtual void pre_update(solid<T> * s, T dt) = 0;
-	virtual void intra_update(solid<T> * s, T dt) = 0;
-	virtual bool collision_response(solid<T> * s, vec3<T> & position, vec3<T> & remainder, collision<T> & col) = 0;
-	virtual void post_update(solid<T> * s, T dt) = 0;
+	virtual void pre_update(solid<T, Q> * s, T dt) = 0;
+	virtual void intra_update(solid<T, Q> * s, T dt) = 0;
+	virtual bool collision_response(solid<T, Q> * s, vec3<T> & position, vec3<T> & remainder, collision<T, Q> & col) = 0;
+	virtual void post_update(solid<T, Q> * s, T dt) = 0;
 
 	// See (4) above. Called after the simulator has taken the solid on, and before it
 	// lets go of it.
-	virtual void solid_added(solid<T> *) {}
-	virtual void solid_removed(solid<T> *) {}
+	virtual void solid_added(solid<T, Q> *) {}
+	virtual void solid_removed(solid<T, Q> *) {}
 
 	// Optional: a per-tick iteration order for the simulator's update loop.
 	// Returning non-null commits to including every solid the simulator should
 	// update — solids in the simulator but absent from this list will be
 	// skipped. Pointers must stay valid until the next manager mutation
 	// (add/remove/rebuild). Default null = simulator uses its own solids_ order.
-	virtual const std::vector<solid<T> *> * get_iteration_order() const { return nullptr; }
+	virtual const std::vector<solid<T, Q> *> * get_iteration_order() const { return nullptr; }
 };
 
 } // namespace hop

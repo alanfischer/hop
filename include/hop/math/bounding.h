@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hop/math/mat3.h>
+#include <hop/math/mixed.h>
 #include <hop/math/support.h>
 
 namespace hop {
@@ -25,7 +26,8 @@ template <typename T> inline void recenter_aabb(aa_box<T> & out, const aa_box<T>
 // AABB enclosing `box` after rotating it by `R` about the origin. Standard
 // rotated-AABB: the rotated center R·c, expanded by |R|·half-extents. Identity
 // R gives recenter_aabb(box). Safe to call with &out == &box.
-template <typename T> inline void rotate_aabb(aa_box<T> & out, const aa_box<T> & box, const mat3<T> & R) {
+template <typename T, typename Q> inline void rotate_aabb(aa_box<T> & out, const aa_box<T> & box, const mat3<Q> & R) {
+	using qtr = scalar_traits<Q>;
 	using tr = scalar_traits<T>;
 	vec3<T> c, h;
 	c.x = (box.mins.x + box.maxs.x) * tr::half();
@@ -37,9 +39,9 @@ template <typename T> inline void rotate_aabb(aa_box<T> & out, const aa_box<T> &
 	vec3<T> rc;
 	mul(rc, R, c);
 	vec3<T> rh;
-	rh.x = tr::abs(R.at(0, 0)) * h.x + tr::abs(R.at(0, 1)) * h.y + tr::abs(R.at(0, 2)) * h.z;
-	rh.y = tr::abs(R.at(1, 0)) * h.x + tr::abs(R.at(1, 1)) * h.y + tr::abs(R.at(1, 2)) * h.z;
-	rh.z = tr::abs(R.at(2, 0)) * h.x + tr::abs(R.at(2, 1)) * h.y + tr::abs(R.at(2, 2)) * h.z;
+	rh.x = dot3_as<T>(qtr::abs(R.at(0, 0)), h.x, qtr::abs(R.at(0, 1)), h.y, qtr::abs(R.at(0, 2)), h.z);
+	rh.y = dot3_as<T>(qtr::abs(R.at(1, 0)), h.x, qtr::abs(R.at(1, 1)), h.y, qtr::abs(R.at(1, 2)), h.z);
+	rh.z = dot3_as<T>(qtr::abs(R.at(2, 0)), h.x, qtr::abs(R.at(2, 1)), h.y, qtr::abs(R.at(2, 2)), h.z);
 	out.mins.x = rc.x - rh.x; out.maxs.x = rc.x + rh.x;
 	out.mins.y = rc.y - rh.y; out.maxs.y = rc.y + rh.y;
 	out.mins.z = rc.z - rh.z; out.maxs.z = rc.z + rh.z;

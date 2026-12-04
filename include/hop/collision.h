@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <hop/fwd.h>
 #include <hop/math/support.h>
 #include <utility>
 
@@ -22,7 +23,6 @@ inline constexpr int max_manifold_points = HOP_MAX_MANIFOLD_POINTS;
 static_assert(max_manifold_points >= 1 && max_manifold_points <= 8,
               "HOP_MAX_MANIFOLD_POINTS must be in [1, 8]");
 
-template <typename T> class solid;
 
 // One point of a contact manifold, in the form the discovery pass hands the touch
 // cache. Each point carries its OWN normal and its OWN signed gap — that is what lets
@@ -70,7 +70,7 @@ template <typename T> struct contact_point {
 //          direction of travel for a sweep, out of the collidee for an overlap.
 // `velocity` the collidee's surface velocity at the contact, where it has one.
 
-template <typename T> struct collision {
+template <typename T, typename Q> struct collision {
 	using tr = scalar_traits<T>;
 
 	T time = tr::one();
@@ -79,8 +79,8 @@ template <typename T> struct collision {
 	vec3<T> impact;
 	vec3<T> normal;
 	vec3<T> velocity;
-	solid<T> * collider = nullptr;
-	solid<T> * collidee = nullptr;
+	solid<T, Q> * collider = nullptr;
+	solid<T, Q> * collidee = nullptr;
 	// OR of every statically-overlapping (t == 0) collidee's trigger_scope.
 	// Use to detect whether a trace ended up inside any tagged trigger volume.
 	// Always 0 if no static overlap occurred.
@@ -158,9 +158,9 @@ template <typename T> struct collision {
 
 // The surfaces a traceable or manager reports beside its blocking hit, gathered for
 // the simulator (see traceable.h). Fixed capacity, so discovery allocates nothing.
-template <typename T> struct contact_list {
+template <typename T, typename Q> struct contact_list {
 	static constexpr int capacity = 8;
-	collision<T> items[capacity];
+	collision<T, Q> items[capacity];
 	int count = 0;
 };
 

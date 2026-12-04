@@ -11,9 +11,6 @@
 
 namespace hop {
 
-template <typename T> class solid;
-template <typename T> class simulator;
-
 // Values are the shape's variant index (see shape::payload_t), so get_type() is a
 // plain load of the variant's discriminant.
 enum class shape_type {
@@ -24,9 +21,9 @@ enum class shape_type {
 	traceable = 4,
 };
 
-template <typename T> class shape : public std::enable_shared_from_this<shape<T>> {
+template <typename T, typename Q> class shape : public std::enable_shared_from_this<shape<T, Q>> {
 public:
-	using ptr = std::shared_ptr<shape<T>>;
+	using ptr = std::shared_ptr<shape<T, Q>>;
 	using tr = scalar_traits<T>;
 
 	shape() : payload_(std::in_place_index<box_i>) {}
@@ -37,11 +34,11 @@ public:
 	    : payload_(std::in_place_index<convex_solid_i>, std::make_unique<convex_solid<T>>(cs)) {}
 	// Non-owning: the caller guarantees the traceable outlives this shape. Right
 	// for a traceable that is a member of something longer-lived.
-	explicit shape(traceable<T> * t) : payload_(std::in_place_index<traceable_i>, traceable_ref { t, nullptr }) {}
+	explicit shape(traceable<T, Q> * t) : payload_(std::in_place_index<traceable_i>, traceable_ref { t, nullptr }) {}
 	// Owning: the shape keeps the traceable alive for exactly as long as it points
 	// at it. Prefer this whenever the traceable is built for one shape — the raw
 	// form makes it easy to free the geometry out from under a live shape.
-	explicit shape(std::unique_ptr<traceable<T>> t)
+	explicit shape(std::unique_ptr<traceable<T, Q>> t)
 	    : payload_(std::in_place_index<traceable_i>, traceable_ref { t.get(), std::move(t) }) {}
 
 	// The payload owns heap geometry via unique_ptr — non-copyable, move-only.
@@ -65,13 +62,13 @@ public:
 	// frame (the collision-shape-within-body transform). Default identity. Static
 	// pose only — composed with the solid's orientation by the narrowphase; no
 	// angular dynamics. get_bound()/support() stay intrinsic; callers apply this.
-	void set_local_rotation(const mat3<T> & r) {
+	void set_local_rotation(const mat3<Q> & r) {
 		local_rotation_ = r;
-		rotated_ = r != mat3<T>();
+		rotated_ = r != mat3<Q>();
 		if (solid_)
 			solid_->update_local_bound();
 	}
-	const mat3<T> & get_local_rotation() const { return local_rotation_; }
+	const mat3<Q> & get_local_rotation() const { return local_rotation_; }
 	bool is_rotated() const { return rotated_; }
 
 	// Assigning a new alternative destroys the outgoing one (and anything it owns).
@@ -102,16 +99,16 @@ public:
 	}
 	const convex_solid<T> & get_convex_solid() const { return *alt<convex_solid_i>(); }
 
-	void set_traceable(traceable<T> * t) {
+	void set_traceable(traceable<T, Q> * t) {
 		payload_.template emplace<traceable_i>(traceable_ref { t, nullptr });
 		changed();
 	}
-	void set_traceable(std::unique_ptr<traceable<T>> t) {
-		traceable<T> * raw = t.get();
+	void set_traceable(std::unique_ptr<traceable<T, Q>> t) {
+		traceable<T, Q> * raw = t.get();
 		payload_.template emplace<traceable_i>(traceable_ref { raw, std::move(t) });
 		changed();
 	}
-	traceable<T> * get_traceable() const { return alt<traceable_i>().ptr; }
+	traceable<T, Q> * get_traceable() const { return alt<traceable_i>().ptr; }
 
 	// shape_type values are the variant indices; the static_assert below pins the order.
 	shape_type get_type() const { return static_cast<shape_type>(payload_.index()); }
@@ -149,8 +146,8 @@ private:
 	// A traceable is either borrowed (owned == nullptr) or owned; ptr is always the
 	// one to read, so get_traceable() stays a plain load either way.
 	struct traceable_ref {
-		traceable<T> * ptr;
-		std::unique_ptr<traceable<T>> owned;
+		traceable<T, Q> * ptr;
+		std::unique_ptr<traceable<T, Q>> owned;
 	};
 
 	// One slot for every kind of geometry; the variant's index is the type tag.
@@ -179,8 +176,8 @@ private:
 	}
 
 	vec3<T> local_position_;
-	mat3<T> local_rotation_; // identity by default
-	solid<T> * solid_ = nullptr;
+	mat3<Q> local_rotation_; // identity by default
+	solid<T, Q> * solid_ = nullptr;
 
 	payload_t payload_;
 	bool rotated_ = false; // local_rotation_ != identity, cached
@@ -190,11 +187,11 @@ private:
 	                  std::size_t(shape_type::traceable) == traceable_i,
 	              "get_type() returns the variant index as a shape_type");
 
-	friend class solid<T>;
-	friend class simulator<T>;
+	friend class solid<T, Q>;
+	friend class simulator<T, Q>;
 };
 
-template <typename T> inline void support(vec3<T> & result, const shape<T> & sh, const vec3<T> & d) {
+template <typename T, typename Q> inline void support(vec3<T> & result, const shape<T, Q> & sh, const vec3<T> & d) {
 	switch (sh.get_type()) {
 	case shape_type::box:
 		support(result, sh.get_box(), d);
@@ -220,10 +217,10 @@ template <typename T> inline void support(vec3<T> & result, const shape<T> & sh,
 // compose them is wrong for every posed shape — reach for this one unless you
 // specifically want the raw geometry. Identity pose degenerates to the intrinsic call
 // exactly.
-template <typename T> inline void support_in_solid(vec3<T> & result, const shape<T> & sh, const vec3<T> & d) {
-	const mat3<T> & R = sh.get_local_rotation();
+template <typename T, typename Q> inline void support_in_solid(vec3<T> & result, const shape<T, Q> & sh, const vec3<T> & d) {
+	const mat3<Q> & R = sh.get_local_rotation();
 	if (sh.is_rotated()) {
-		mat3<T> rt;
+		mat3<Q> rt;
 		transpose(rt, R);
 		vec3<T> local_dir;
 		mul(local_dir, rt, d);

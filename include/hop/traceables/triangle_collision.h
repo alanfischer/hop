@@ -292,10 +292,10 @@ inline bool culls_solid(const hop::trace_query & query, const hop::vec3<T> & fac
 // when the triangle takes the hit. A taken hit is tagged with `id`; one the query's veto
 // rejects is undone, so the search goes on as if the triangle were absent. The veto is
 // asked only about a triangle that took the hit.
-template <typename T, typename Test>
-inline void query_triangle(const hop::trace_query & query, uintptr_t id, hop::collision<T> & result,
+template <typename T, typename Q, typename Test>
+inline void query_triangle(const hop::trace_query & query, uintptr_t id, hop::collision<T, Q> & result,
                            bool & found, T & best_depth, Test && test) {
-	const hop::collision<T> before = result;
+	const hop::collision<T, Q> before = result;
 	const bool found_before = found;
 	const T best_before = best_depth;
 	test();
@@ -322,10 +322,10 @@ inline void query_triangle(const hop::trace_query & query, uintptr_t id, hop::co
 // World-space capsule spine (p1,p2) + radius for the mover shape, honoring the
 // mover solid's own orientation and the shape's local pose. A sphere collapses
 // to a zero-length spine (p1==p2). Returns false for shapes with no spine.
-template <typename T>
-inline bool mover_world_capsule(hop::solid<T> * s, hop::shape<T> * sh, const hop::vec3<T> & mover_pos,
+template <typename T, typename Q>
+inline bool mover_world_capsule(hop::solid<T, Q> * s, hop::shape<T, Q> * sh, const hop::vec3<T> & mover_pos,
                                 hop::vec3<T> & p1, hop::vec3<T> & p2, T & radius) {
-	hop::mat3<T> Rm;
+	hop::mat3<Q> Rm;
 	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
 	hop::vec3<T> base, off;
 	hop::mul(base, s->get_orientation(), sh->get_local_position());
@@ -354,11 +354,11 @@ inline bool mover_world_capsule(hop::solid<T> * s, hop::shape<T> * sh, const hop
 // frame: `p1`/`p2` are the local spine, `local_seg` the local mover segment
 // (origin = mover position, direction = displacement). Results are written in
 // local space; the caller maps them back to world by the target's rotation.
-template <typename T>
+template <typename T, typename Q>
 inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius,
                                       const hop::segment<T> & local_seg, bool is_static, T margin,
                                       const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                      const hop::vec3<T> & face_n, unsigned active, hop::collision<T> & result,
+                                      const hop::vec3<T> & face_n, unsigned active, hop::collision<T, Q> & result,
                                       bool & found, T & best_depth) {
 	using tr = hop::scalar_traits<T>;
 	if (is_static) {
@@ -413,11 +413,11 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 // The contact a capsule spine (local p1..p2, radius) has with a triangle at the start:
 // within radius + margin of its front, with the depth against that inflated surface
 // (traceable.h). Fills `out` and returns true when there is one.
-template <typename T>
+template <typename T, typename Q>
 inline bool capsule_touch(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius, T margin,
                           const hop::vec3<T> & origin, const hop::vec3<T> & a, const hop::vec3<T> & b,
                           const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
-                          hop::collision<T> & out) {
+                          hop::collision<T, Q> & out) {
 	using tr = hop::scalar_traits<T>;
 	hop::vec3<T> cs, ct;
 	const T d2 = hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
@@ -461,14 +461,14 @@ template <typename T> struct polytope_scratch {
 
 // Fills `out` for a box or convex shape; false for anything else. `Rt` takes world
 // directions into the target's frame.
-template <typename T>
-inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T> * s, hop::shape<T> * sh,
-                                 const hop::mat3<T> & Rt) {
+template <typename T, typename Q>
+inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T, Q> * s, hop::shape<T, Q> * sh,
+                                 const hop::mat3<Q> & Rt) {
 	using tr = hop::scalar_traits<T>;
 	const auto type = sh->get_type();
 	if (type != hop::shape_type::box && type != hop::shape_type::convex_solid)
 		return false;
-	hop::mat3<T> Rm, R;
+	hop::mat3<Q> Rm, R;
 	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
 	hop::mul(R, Rt, Rm);
 	hop::vec3<T> world_base, base;
@@ -498,12 +498,12 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T> * s, hop
 // in `scratch.mover`. Writes local results like capsule_local_vs_triangle. `active` is
 // the triangle's active-edge mask. `touch`, when given, receives the contact the mover
 // has at the start (time 0) or keeps time 1 for none: the same CSO answers both.
-template <typename T>
+template <typename T, typename Q>
 inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop::segment<T> & local_seg,
                                        bool is_static, T margin, const hop::vec3<T> & a, const hop::vec3<T> & b,
                                        const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
-                                       hop::collision<T> & result, bool & found, T & best_depth,
-                                       hop::collision<T> * touch = nullptr) {
+                                       hop::collision<T, Q> & result, bool & found, T & best_depth,
+                                       hop::collision<T, Q> * touch = nullptr) {
 	using tr = hop::scalar_traits<T>;
 	const local_polytope<T> & mover = scratch.mover;
 	const hop::vec3<T> & o = local_seg.origin;
@@ -557,7 +557,7 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 
 	// The contact at the start, against the inflated CSO: what a zero-length segment
 	// reports.
-	auto start_contact = [&](hop::collision<T> & out) {
+	auto start_contact = [&](hop::collision<T, Q> & out) {
 		T dist;
 		const int bi = hop::cso_signed_distance(cso, hop::vec3<T>(), dist);
 		if (dist > T {})
@@ -576,7 +576,7 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 		if (margin > T {})
 			for (auto & p : cso.planes)
 				p.distance = p.distance + margin;
-		hop::collision<T> here;
+		hop::collision<T, Q> here;
 		if (!start_contact(here))
 			return;
 		if (touch)
@@ -656,15 +656,15 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 // Fills out[0..count) in world space with traceable::trace_solid's contract: the
 // blocking hit, then the surfaces touched at the start, one per normal, the deepest of
 // each. With no blocking hit, the deepest of those comes first.
-template <typename T, typename Enumerate>
-inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::solid<T> * s,
-                                 const hop::vec3<T> & position, const hop::mat3<T> & orientation,
+template <typename T, typename Q, typename Enumerate>
+inline int trace_solid_triangles(hop::collision<T, Q> out[], int max_out, hop::solid<T, Q> * s,
+                                 const hop::vec3<T> & position, const hop::mat3<Q> & orientation,
                                  const hop::segment<T> & seg, T margin, const hop::trace_query & query,
                                  Enumerate && enumerate) {
 	using tr = hop::scalar_traits<T>;
 	if (max_out < 1)
 		return 0;
-	hop::mat3<T> Rt;
+	hop::mat3<Q> Rt;
 	hop::transpose(Rt, orientation);
 	hop::segment<T> local_seg;
 	hop::vec3<T> rel;
@@ -673,16 +673,16 @@ inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::soli
 	hop::mul(local_seg.direction, Rt, seg.direction);
 
 	const bool is_static = (hop::dot(seg.direction, seg.direction) == T {});
-	hop::collision<T> local;
+	hop::collision<T, Q> local;
 	bool found = false;
 	T best_depth = T {};
 
 	// The surfaces touched at the start, in local space: one per normal, the deepest.
 	const T same_surface = tr::from_milli(950);
-	const int keep = max_out - 1 < hop::contact_list<T>::capacity ? max_out - 1 : hop::contact_list<T>::capacity;
-	hop::collision<T> touches[hop::contact_list<T>::capacity];
+	const int keep = max_out - 1 < hop::contact_list<T, Q>::capacity ? max_out - 1 : hop::contact_list<T, Q>::capacity;
+	hop::collision<T, Q> touches[hop::contact_list<T, Q>::capacity];
 	int ntouch = 0;
-	auto add_touch = [&](const hop::collision<T> & t) {
+	auto add_touch = [&](const hop::collision<T, Q> & t) {
 		int shallowest = -1;
 		for (int k = 0; k < ntouch; ++k) {
 			if (hop::dot(touches[k].normal, t.normal) > same_surface) {
@@ -701,7 +701,7 @@ inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::soli
 
 	thread_local polytope_scratch<T> scratch;
 	for (const auto & sh_ptr : s->get_shapes()) {
-		hop::shape<T> * sh = sh_ptr.get();
+		hop::shape<T, Q> * sh = sh_ptr.get();
 		// The shape in the local frame, and the box around it at the start.
 		hop::vec3<T> p1w, p2w, p1, p2;
 		T radius {};
@@ -724,7 +724,7 @@ inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::soli
 		                 const hop::vec3<T> & face_n, uintptr_t id, unsigned active) {
 			if (culls_solid(query, face_n, a, local_seg.origin))
 				return;
-			hop::collision<T> touch;
+			hop::collision<T, Q> touch;
 			touch.time = tr::one();
 			query_triangle(query, id, local, found, best_depth, [&] {
 				if (spine)
@@ -745,7 +745,7 @@ inline int trace_solid_triangles(hop::collision<T> out[], int max_out, hop::soli
 		});
 	}
 
-	auto to_world = [&](hop::collision<T> & w, const hop::collision<T> & l) {
+	auto to_world = [&](hop::collision<T, Q> & w, const hop::collision<T, Q> & l) {
 		w.reset();
 		w.time = l.time;
 		w.depth = l.depth;

@@ -134,3 +134,8 @@ add_test(NAME test_heightfield_traceable COMMAND test_heightfield_traceable)
 add_executable(test_mesh_sweeps test_mesh_sweeps.cpp)
 target_link_libraries(test_mesh_sweeps PRIVATE hop)
 add_test(NAME test_mesh_sweeps COMMAND test_mesh_sweeps)
+
+# simulator<T, Q>: positions in T, orientations in Q, and the mixed arithmetic between them.
+add_executable(test_mixed_scalar test_mixed_scalar.cpp)
+target_link_libraries(test_mixed_scalar PRIVATE hop)
+add_test(NAME test_mixed_scalar COMMAND test_mixed_scalar)

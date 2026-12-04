@@ -29,23 +29,23 @@ static Color heat_color(float speed) {
 	return { (unsigned char)(255 * s), (unsigned char)(255 * (1.0f - s)), 0, 255 };
 }
 
-template <typename T>
-static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
+template <typename T, typename Q>
+static std::shared_ptr<hop::solid<T, Q>> make_wall(hop::simulator<T, Q> & sim,
                                                  hop::aa_box<T> box,
                                                  hop::vec3<T> pos) {
-	auto w = std::make_shared<hop::solid<T>>();
+	auto w = std::make_shared<hop::solid<T, Q>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
 	hop::material<T> w_mat;
 	w_mat.restitution = T{};
 	w->set_material(w_mat);
-	w->add_shape(std::make_shared<hop::shape<T>>(box));
+	w->add_shape(std::make_shared<hop::shape<T, Q>>(box));
 	w->set_position(pos);
 	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
-template <typename T> static void run() {
+template <typename T, typename Q> static void run() {
 	using tr = hop::scalar_traits<T>;
 
 	constexpr int   ROOM_HALF  = 5;
@@ -59,8 +59,8 @@ template <typename T> static void run() {
 	auto fi = [](int n) { return tr::from_int(n); };
 	auto ff = [](float f) -> T { return tr::from_milli((int)(f * 1000.0f)); };
 
-	hop::simulator<T> sim;
-	hop::bvh_manager<T> bvh;
+	hop::simulator<T, Q> sim;
+	hop::bvh_manager<T, Q> bvh;
 	sim.set_manager(&bvh);
 
 	T half  = fi(ROOM_HALF);
@@ -86,7 +86,7 @@ template <typename T> static void run() {
 	    hop::aa_box<T>(hop::vec3<T>(-half, zero, zero), hop::vec3<T>(half, thick, hgt)),
 	    hop::vec3<T>(zero, half, zero));
 
-	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
+	std::vector<std::shared_ptr<hop::solid<T, Q>>> spheres;
 	spheres.reserve(COUNT);
 
 	auto spawn_pile = [&]() {
@@ -97,7 +97,7 @@ template <typename T> static void run() {
 		float pitch = SPHERE_R * 2.4f;
 		float base  = -(GRID * pitch * 0.5f) + pitch * 0.5f;
 		for (int i = 0; i < COUNT; ++i) {
-			auto s = std::make_shared<hop::solid<T>>();
+			auto s = std::make_shared<hop::solid<T, Q>>();
 			s->set_mass(tr::one());
 			hop::material<T> s_mat;
 			s_mat.combine = hop::restitution_combine::minimum;
@@ -105,7 +105,7 @@ template <typename T> static void run() {
 			s_mat.static_friction = ff(0.4f);
 			s_mat.dynamic_friction = ff(0.4f);
 			s->set_material(s_mat);
-			s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff(SPHERE_R))));
+			s->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(ff(SPHERE_R))));
 
 			int layer = i / (GRID * GRID);
 			int rem   = i % (GRID * GRID);
@@ -197,7 +197,7 @@ template <typename T> static void run() {
 		DrawText(TextFormat("Physics:    %.1f ms", (double)phys_ms),      12, 64, 22, pc);
 		DrawText(TextFormat("Iterations: %d", sim.get_config().solver_iterations), 12, 90, 22, WHITE);
 		DrawText(TextFormat("Gravity:    %s", gravity_on ? "ON" : "OFF"),  12, 116, 22, WHITE);
-		DrawText(TextFormat("Scalar:     %s", ex::scalar_name<T>()),      12, 142, 22, WHITE);
+		DrawText(TextFormat("Scalar:     %s", ex::scalar_name<T, Q>()),      12, 142, 22, WHITE);
 
 		if (paused)
 			DrawText("PAUSED", 560, 330, 48, { 255, 220, 60, 220 });
@@ -211,7 +211,7 @@ template <typename T> static void run() {
 }
 
 int main(int argc, char ** argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
-	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
+	ex::with_scalars(kind, [](auto tag, auto qtag) { run<typename decltype(tag)::type, typename decltype(qtag)::type>(); });
 	return 0;
 }

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <hop/hop.h>
 #include "example_common.h"
+#include "scenes.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <string>
@@ -30,8 +31,8 @@ template <typename T> Vector3 to_raylib(const hop::vec3<T> & v) {
 
 // Draw a cube by its 8 orientation-transformed world corners (the free box spins,
 // so DrawCube — which ignores rotation — would hide the tumble).
-template <typename T>
-static void draw_oriented_cube(const hop::vec3<T> & pos, const hop::mat3<T> & R, T half, Color face, Color wire) {
+template <typename T, typename Q>
+static void draw_oriented_cube(const hop::vec3<T> & pos, const hop::mat3<Q> & R, T half, Color face, Color wire) {
 	Vector3 c[8];
 	for (int i = 0; i < 8; ++i) {
 		hop::vec3<T> local((i & 1) ? half : -half, (i & 2) ? half : -half, (i & 4) ? half : -half);
@@ -104,7 +105,7 @@ static void update_and_draw_sparks(float dt) {
 	}
 }
 
-template <typename T> void spark_on_collision(const hop::collision<T> & c) {
+template <typename T, typename Q> void spark_on_collision(const hop::collision<T, Q> & c) {
 	Vector3 p = to_raylib(c.impact);
 	// Scale spark count by collision speed
 	float speed = hop::scalar_traits<T>::to_float(hop::length(c.velocity));
@@ -115,50 +116,29 @@ template <typename T> void spark_on_collision(const hop::collision<T> & c) {
 }
 
 // Helper: create a wall solid (infinite mass, no gravity, positioned at `pos`)
-template <typename T>
-std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
+template <typename T, typename Q>
+std::shared_ptr<hop::solid<T, Q>> make_wall(hop::simulator<T, Q> & sim,
                                          const hop::aa_box<T> & box,
                                          const hop::vec3<T> & pos) {
 	using tr = hop::scalar_traits<T>;
-	auto wall = std::make_shared<hop::solid<T>>();
+	auto wall = std::make_shared<hop::solid<T, Q>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
 	hop::material<T> wall_mat;
 	wall_mat.restitution = tr::one();
 	wall->set_material(wall_mat);
-	auto sh = std::make_shared<hop::shape<T>>(box);
+	auto sh = std::make_shared<hop::shape<T, Q>>(box);
 	wall->add_shape(sh);
 	wall->set_position(pos);
 	sim.add_solid(wall);
 	return wall;
 }
 
-// Build a regular octahedron centered at the origin, vertex distance `r` from
-// the center. 8 face planes — the dual of an axis-aligned cube.
-template <typename T> static hop::convex_solid<T> make_octahedron(T r) {
-	using tr = hop::scalar_traits<T>;
-	hop::convex_solid<T> cs;
-	// Face normals point at the 8 octants. Each face plane satisfies
-	// dot(n, vertex) = r/√3 for the axis-vertices, so distance = r/√3.
-	T inv_sqrt3 = tr::one() / tr::sqrt(tr::from_int(3));
-	T n = inv_sqrt3;
-	T d = r * inv_sqrt3;
-	cs.planes.push_back({ {  n,  n,  n }, d });
-	cs.planes.push_back({ {  n,  n, -n }, d });
-	cs.planes.push_back({ {  n, -n,  n }, d });
-	cs.planes.push_back({ {  n, -n, -n }, d });
-	cs.planes.push_back({ { -n,  n,  n }, d });
-	cs.planes.push_back({ { -n,  n, -n }, d });
-	cs.planes.push_back({ { -n, -n,  n }, d });
-	cs.planes.push_back({ { -n, -n, -n }, d });
-	return cs;
-}
-
 // Draw a regular octahedron of radius r, oriented by R at hop position pos. The 6
 // vertices are built in hop space (pos + R·(±r·axis)) and mapped to raylib, so the
 // body's spin is visible.
-template <typename T>
-static void draw_octahedron(const hop::vec3<T> & pos, const hop::mat3<T> & R, T r, Color fill, Color wire) {
+template <typename T, typename Q>
+static void draw_octahedron(const hop::vec3<T> & pos, const hop::mat3<Q> & R, T r, Color fill, Color wire) {
 	auto vert = [&](T x, T y, T z) {
 		hop::vec3<T> w;
 		hop::mul(w, R, hop::vec3<T>(x, y, z));
@@ -251,10 +231,10 @@ static const char * capture_dir = nullptr;
 // to detect which bodies are currently inside the zone.
 static constexpr int TRIGGER_BIT = 0x100;
 
-template <typename T> void run() {
+template <typename T, typename Q> void run() {
 	using tr = hop::scalar_traits<T>;
 
-	hop::simulator<T> sim;
+	hop::simulator<T, Q> sim;
 
 	// Room dimensions: 6x6x6, centered at origin, floor at z=0, ceiling at z=6
 	const T half_size = tr::from_int(3);
@@ -304,13 +284,13 @@ template <typename T> void run() {
 	const T pad_half = tr::from_milli(1100);   // 1.1 m half-extent in XY
 	const T pad_height = tr::from_milli(200);  // 20 cm tall
 	const T pad_corner = -tr::from_milli(1700); // center at (-1.7, -1.7)
-	auto zone = std::make_shared<hop::solid<T>>();
+	auto zone = std::make_shared<hop::solid<T, Q>>();
 	zone->set_infinite_mass();
 	zone->set_coefficient_of_gravity(T {});
 	zone->set_collision_scope(TRIGGER_BIT);
 	zone->set_collide_with_scope(0);
 	zone->set_trigger_scope(TRIGGER_BIT);
-	zone->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(
+	zone->add_shape(std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>(
 	    hop::vec3<T>(-pad_half, -pad_half, zero),
 	    hop::vec3<T>(pad_half, pad_half, pad_height))));
 	zone->set_position(hop::vec3<T>(pad_corner, pad_corner, zero));
@@ -324,7 +304,7 @@ template <typename T> void run() {
 	const T cor = tr::one();
 	const T fric_zero = T {};
 
-	auto set_common = [&](const std::shared_ptr<hop::solid<T>> & s) {
+	auto set_common = [&](const std::shared_ptr<hop::solid<T, Q>> & s) {
 		s->set_mass(tr::one());
 		auto s_mat = s->get_material();
 		s_mat.restitution = cor;
@@ -337,9 +317,9 @@ template <typename T> void run() {
 
 	// ── Shape: aa_box ────────────────────────────────────────────────────────
 	// Free-bouncing 1x1x1 box. No constraint.
-	auto box_solid = std::make_shared<hop::solid<T>>();
+	auto box_solid = std::make_shared<hop::solid<T, Q>>();
 	set_common(box_solid);
-	box_solid->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(
+	box_solid->add_shape(std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>(
 	    hop::vec3<T>(-tr::half(), -tr::half(), -tr::half()),
 	    hop::vec3<T>(tr::half(), tr::half(), tr::half()))));
 	// Finite inertia (unit box, m=1 → I = m/12·(1²+1²) = 1/6 per axis) so
@@ -352,12 +332,12 @@ template <typename T> void run() {
 	// ── Shape: capsule + Constraint: spring → anchor ─────────────────────────
 	// Vertical capsule on a spring "pendulum" from the ceiling — bilateral
 	// force pulls when stretched, pushes when compressed.
-	auto pendulum_solid = std::make_shared<hop::solid<T>>();
+	auto pendulum_solid = std::make_shared<hop::solid<T, Q>>();
 	set_common(pendulum_solid);
 	// Spine centered on the solid origin (= COM / rotation pivot), so it spins about
 	// its middle rather than one end: from local z=−0.75 to +0.75.
 	hop::capsule<T> pendulum_shape(hop::vec3<T>(zero, zero, -tr::from_milli(750)), hop::vec3<T>(zero, zero, tr::from_milli(1500)), tr::from_milli(400));
-	pendulum_solid->add_shape(std::make_shared<hop::shape<T>>(pendulum_shape));
+	pendulum_solid->add_shape(std::make_shared<hop::shape<T, Q>>(pendulum_shape));
 	// Finite inertia (anisotropic — easy spin about the spine = local z).
 	pendulum_solid->set_inertia(hop::vec3<T>(tr::half(), tr::half(), tr::from_milli(100)));
 	pendulum_solid->set_position(hop::vec3<T>(tr::from_int(2), zero, tr::from_int(3)));
@@ -365,8 +345,8 @@ template <typename T> void run() {
 	sim.add_solid(pendulum_solid);
 
 	hop::vec3<T> pendulum_anchor(tr::from_milli(1500), zero, size);
-	auto pendulum_spring = std::make_shared<hop::constraint<T>>(pendulum_solid, pendulum_anchor);
-	pendulum_spring->set_type(hop::constraint<T>::type::spring);
+	auto pendulum_spring = std::make_shared<hop::constraint<T, Q>>(pendulum_solid, pendulum_anchor);
+	pendulum_spring->set_type(hop::constraint<T, Q>::type::spring);
 	pendulum_spring->set_rest_length(tr::from_int(2));
 	pendulum_spring->set_spring_constant(tr::from_int(6));
 	pendulum_spring->set_damping_constant(T {});
@@ -377,11 +357,11 @@ template <typename T> void run() {
 	// ── Shape: capsule + Constraint: rope → anchor ───────────────────────────
 	// Horizontal capsule leashed to a ceiling anchor — falls and bounces freely
 	// until the rope hits its max length, then snaps back.
-	auto leash_capsule = std::make_shared<hop::solid<T>>();
+	auto leash_capsule = std::make_shared<hop::solid<T, Q>>();
 	set_common(leash_capsule);
 	// Spine centered on the solid origin (= COM), so it spins about its middle.
 	hop::capsule<T> leash_shape(hop::vec3<T>(-tr::from_milli(900), zero, zero), hop::vec3<T>(tr::from_milli(1800), zero, zero), tr::from_milli(300));
-	leash_capsule->add_shape(std::make_shared<hop::shape<T>>(leash_shape));
+	leash_capsule->add_shape(std::make_shared<hop::shape<T, Q>>(leash_shape));
 	// Finite inertia (anisotropic — easy spin about the spine = local x).
 	leash_capsule->set_inertia(hop::vec3<T>(tr::from_milli(100), tr::half(), tr::half()));
 	leash_capsule->set_position(hop::vec3<T>(-tr::from_int(2), -tr::from_int(1), tr::from_int(2)));
@@ -389,8 +369,8 @@ template <typename T> void run() {
 	sim.add_solid(leash_capsule);
 
 	hop::vec3<T> leash_anchor(-tr::from_milli(1500), -tr::from_milli(1000), size);
-	auto leash_rope = std::make_shared<hop::constraint<T>>(leash_capsule, leash_anchor);
-	leash_rope->set_type(hop::constraint<T>::type::rope);
+	auto leash_rope = std::make_shared<hop::constraint<T, Q>>(leash_capsule, leash_anchor);
+	leash_rope->set_type(hop::constraint<T, Q>::type::rope);
 	leash_rope->set_rest_length(tr::from_int(3));
 	leash_rope->set_spring_constant(tr::from_int(20));
 	leash_rope->set_damping_constant(T {});
@@ -401,24 +381,24 @@ template <typename T> void run() {
 	// ── Shape: convex_solid + sphere + Constraint: spring → solid ────────────
 	// Octahedron coupled to a sphere by a spring — the pair oscillates as
 	// they tumble around the room.
-	auto octa_solid = std::make_shared<hop::solid<T>>();
+	auto octa_solid = std::make_shared<hop::solid<T, Q>>();
 	set_common(octa_solid);
-	octa_solid->add_shape(std::make_shared<hop::shape<T>>(make_octahedron<T>(tr::from_milli(500))));
+	octa_solid->add_shape(std::make_shared<hop::shape<T, Q>>(scenes::make_octahedron<T>(tr::from_milli(500))));
 	octa_solid->set_inertia(hop::vec3<T>(tr::from_milli(100), tr::from_milli(100), tr::from_milli(100))); // finite inertia: tumbles off hits
 	octa_solid->set_position(hop::vec3<T>(-tr::from_int(1), tr::from_int(1), tr::from_int(5)));
 	octa_solid->set_velocity(hop::vec3<T>(tr::from_int(2), -tr::one(), zero));
 	sim.add_solid(octa_solid);
 
-	auto partner_sphere = std::make_shared<hop::solid<T>>();
+	auto partner_sphere = std::make_shared<hop::solid<T, Q>>();
 	set_common(partner_sphere);
-	partner_sphere->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(tr::from_milli(400))));
+	partner_sphere->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(tr::from_milli(400))));
 	partner_sphere->set_inertia(hop::vec3<T>(tr::from_milli(64), tr::from_milli(64), tr::from_milli(64))); // 2/5 m r², r=0.4: rolls under friction
 	partner_sphere->set_position(hop::vec3<T>(tr::from_milli(500), tr::from_int(1), tr::from_int(5)));
 	partner_sphere->set_velocity(hop::vec3<T>(-tr::one(), tr::from_int(2), tr::from_int(1)));
 	sim.add_solid(partner_sphere);
 
-	auto pair_spring = std::make_shared<hop::constraint<T>>(octa_solid, partner_sphere);
-	pair_spring->set_type(hop::constraint<T>::type::spring);
+	auto pair_spring = std::make_shared<hop::constraint<T, Q>>(octa_solid, partner_sphere);
+	pair_spring->set_type(hop::constraint<T, Q>::type::spring);
 	pair_spring->set_rest_length(tr::from_milli(1500));
 	pair_spring->set_spring_constant(tr::from_int(8));
 	pair_spring->set_damping_constant(T {});
@@ -426,37 +406,37 @@ template <typename T> void run() {
 
 	// ── Shape: sphere + Constraint: rope → solid ─────────────────────────────
 	// Two spheres tethered by a rope — a "bola" that swings around itself.
-	auto bola_a = std::make_shared<hop::solid<T>>();
+	auto bola_a = std::make_shared<hop::solid<T, Q>>();
 	set_common(bola_a);
-	bola_a->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(tr::from_milli(350))));
+	bola_a->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(tr::from_milli(350))));
 	bola_a->set_inertia(hop::vec3<T>(tr::from_milli(49), tr::from_milli(49), tr::from_milli(49)));
 	bola_a->set_position(hop::vec3<T>(tr::from_int(1), tr::from_int(2), tr::from_int(2)));
 	bola_a->set_velocity(hop::vec3<T>(tr::from_int(3), -tr::from_int(2), tr::from_int(2)));
 	sim.add_solid(bola_a);
 
-	auto bola_b = std::make_shared<hop::solid<T>>();
+	auto bola_b = std::make_shared<hop::solid<T, Q>>();
 	set_common(bola_b);
-	bola_b->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(tr::from_milli(350))));
+	bola_b->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(tr::from_milli(350))));
 	bola_b->set_inertia(hop::vec3<T>(tr::from_milli(49), tr::from_milli(49), tr::from_milli(49)));
 	bola_b->set_position(hop::vec3<T>(tr::from_int(2), tr::from_milli(1500), tr::from_int(2)));
 	bola_b->set_velocity(hop::vec3<T>(-tr::from_int(2), tr::from_int(3), tr::one()));
 	sim.add_solid(bola_b);
 
-	auto bola_rope = std::make_shared<hop::constraint<T>>(bola_a, bola_b);
-	bola_rope->set_type(hop::constraint<T>::type::rope);
+	auto bola_rope = std::make_shared<hop::constraint<T, Q>>(bola_a, bola_b);
+	bola_rope->set_type(hop::constraint<T, Q>::type::rope);
 	bola_rope->set_rest_length(tr::from_milli(1400));
 	bola_rope->set_spring_constant(tr::from_int(25));
 	bola_rope->set_damping_constant(T {});
 	sim.add_constraint(bola_rope);
 
 	// Collision sparks — everything dynamic.
-	box_solid->set_collision_callback(spark_on_collision<T>);
-	pendulum_solid->set_collision_callback(spark_on_collision<T>);
-	leash_capsule->set_collision_callback(spark_on_collision<T>);
-	octa_solid->set_collision_callback(spark_on_collision<T>);
-	partner_sphere->set_collision_callback(spark_on_collision<T>);
-	bola_a->set_collision_callback(spark_on_collision<T>);
-	bola_b->set_collision_callback(spark_on_collision<T>);
+	box_solid->set_collision_callback(spark_on_collision<T, Q>);
+	pendulum_solid->set_collision_callback(spark_on_collision<T, Q>);
+	leash_capsule->set_collision_callback(spark_on_collision<T, Q>);
+	octa_solid->set_collision_callback(spark_on_collision<T, Q>);
+	partner_sphere->set_collision_callback(spark_on_collision<T, Q>);
+	bola_a->set_collision_callback(spark_on_collision<T, Q>);
+	bola_b->set_collision_callback(spark_on_collision<T, Q>);
 
 	// Raylib window
 	int win_w = capture_dir ? 400 : 800;
@@ -466,15 +446,15 @@ template <typename T> void run() {
 	SetTargetFPS(60);
 
 	float cam_angle = 0.0f;
-	const char * mode_label = ex::scalar_name<T>();
+	const char * mode_label = ex::scalar_name<T, Q>();
 	int frame_num = 0;
 
 	// Static-overlap probe: ask "is this body currently inside any solid that
 	// broadcasts on TRIGGER_BIT?" by tracing a zero-direction segment with the
 	// trigger channel as the only listened-for bit. The trace ignores walls
 	// and other dynamic bodies because their trigger_scope is 0.
-	auto in_trigger_zone = [&](const std::shared_ptr<hop::solid<T>> & body) -> bool {
-		hop::collision<T> r;
+	auto in_trigger_zone = [&](const std::shared_ptr<hop::solid<T, Q>> & body) -> bool {
+		hop::collision<T, Q> r;
 		hop::segment<T> probe;
 		probe.set_start_dir(body->get_position(), hop::vec3<T>());
 		sim.trace_solid(r, body.get(), probe, {TRIGGER_BIT});
@@ -536,7 +516,7 @@ template <typename T> void run() {
 		// Spring pendulum capsule — spine endpoints rotated by the solid orientation.
 		{
 			auto & p = pendulum_solid->get_position();
-			const hop::mat3<T> & R = pendulum_solid->get_orientation();
+			const hop::mat3<Q> & R = pendulum_solid->get_orientation();
 			auto along = [&](T s) { hop::vec3<T> o, w; hop::mul(o, R, hop::vec3<T>(zero, zero, s)); hop::add(w, p, o); return w; };
 			Vector3 bot_rl = to_raylib(along(-tr::from_milli(750))); // spine ends, centered on the COM
 			Vector3 top_rl = to_raylib(along(tr::from_milli(750)));
@@ -550,7 +530,7 @@ template <typename T> void run() {
 		// Rope-leashed horizontal capsule — spine endpoints rotated by the orientation.
 		{
 			auto & p = leash_capsule->get_position();
-			const hop::mat3<T> & R = leash_capsule->get_orientation();
+			const hop::mat3<Q> & R = leash_capsule->get_orientation();
 			auto along = [&](T s) { hop::vec3<T> o, w; hop::mul(o, R, hop::vec3<T>(s, zero, zero)); hop::add(w, p, o); return w; };
 			Vector3 a = to_raylib(along(-tr::from_milli(900))); // spine ends, centered on the COM
 			Vector3 b = to_raylib(along(tr::from_milli(900)));
@@ -607,10 +587,10 @@ template <typename T> void run() {
 }
 
 int main(int argc, char * argv[]) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
 	for (int i = 1; i < argc; ++i)
 		if (std::strcmp(argv[i], "--capture") == 0 && i + 1 < argc)
 			capture_dir = argv[++i];
-	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
+	ex::with_scalars(kind, [](auto tag, auto qtag) { run<typename decltype(tag)::type, typename decltype(qtag)::type>(); });
 	return 0;
 }

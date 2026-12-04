@@ -68,9 +68,9 @@ int exact_count(double ratio) {
 	}
 }
 
-template <typename T> struct blocks {
-	hop::simulator<T> sim;
-	std::shared_ptr<hop::solid<T>> wall, small, big;
+template <typename T, typename Q> struct blocks {
+	hop::simulator<T, Q> sim;
+	std::shared_ptr<hop::solid<T, Q>> wall, small, big;
 
 	blocks(double ratio, hop::contact_mode mode, bool tuned, double small_mass = 1) {
 		sim.set_gravity({ T {}, T {}, T {} });
@@ -91,8 +91,8 @@ template <typename T> struct blocks {
 		big->set_stay_active(true);
 	}
 
-	std::shared_ptr<hop::solid<T>> add(double mass, double x, double half) {
-		auto s = std::make_shared<hop::solid<T>>();
+	std::shared_ptr<hop::solid<T, Q>> add(double mass, double x, double half) {
+		auto s = std::make_shared<hop::solid<T, Q>>();
 		if (mass > 0)
 			s->set_mass(num<T>(mass));
 		else
@@ -104,7 +104,7 @@ template <typename T> struct blocks {
 		s_mat.dynamic_friction = T {};
 		s->set_material(s_mat);
 		const T h = num<T>(half);
-		s->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>({ -h, -h, -h }, { h, h, h })));
+		s->add_shape(std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>({ -h, -h, -h }, { h, h, h })));
 		s->set_position({ num<T>(x), T {}, T {} });
 		sim.add_solid(s);
 		return s;
@@ -117,11 +117,11 @@ template <typename T> struct blocks {
 	}
 };
 
-template <typename T>
+template <typename T, typename Q = T>
 std::string run(double ratio, double hz, hop::contact_mode mode, bool tuned, double small_mass = 1) {
-	blocks<T> b(ratio, mode, tuned, small_mass);
+	blocks<T, Q> b(ratio, mode, tuned, small_mass);
 	int collisions = 0;
-	b.small->set_collision_callback([&](const hop::collision<T> &) { ++collisions; });
+	b.small->set_collision_callback([&](const hop::collision<T, Q> &) { ++collisions; });
 	const T dt = num<T>(1 / hz);
 	int separating = 0;
 	for (long tick = 0; tick < hz * 20 && separating < hz; ++tick) {
@@ -200,8 +200,8 @@ void run_tables() {
 
 // The tuned speculative run, drawn: 1-4 pick the mass ratio, Up/Down change the time scale,
 // Space pauses, R restarts.
-template <typename T> struct view_scene {
-	blocks<T> b;
+template <typename T, typename Q> struct view_scene {
+	blocks<T, Q> b;
 	int wall_hits = 0, block_hits = 0;
 	int separating = 0;
 	double accum = 0;
@@ -209,7 +209,7 @@ template <typename T> struct view_scene {
 
 	explicit view_scene(int r)
 	    : b(ratios[r], hop::contact_mode::speculative, true, tuned_small_mass<T>(r)) {
-		b.small->set_collision_callback([this](const hop::collision<T> & c) {
+		b.small->set_collision_callback([this](const hop::collision<T, Q> & c) {
 			if (c.collider == b.wall.get()) {
 				++wall_hits;
 				wall_flash = 1;
@@ -222,7 +222,7 @@ template <typename T> struct view_scene {
 	int collisions() const { return wall_hits + block_hits; }
 };
 
-template <typename T> void run_view() {
+template <typename T, typename Q> void run_view() {
 	const int width = 1280, height = 600;
 	SetConfigFlags(FLAG_MSAA_4X_HINT);
 	InitWindow(width, height, "Hop Physics - Pi Blocks");
@@ -232,7 +232,7 @@ template <typename T> void run_view() {
 	int exact = exact_count(ratios[r]);
 	double time_scale = 1.0 / 16;
 	bool paused = false;
-	auto s = std::make_unique<view_scene<T>>(r);
+	auto s = std::make_unique<view_scene<T, Q>>(r);
 
 	const float px = 160; // pixels per unit
 	const float wall_x = 120;
@@ -244,11 +244,11 @@ template <typename T> void run_view() {
 			if (IsKeyPressed(KEY_ONE + k)) {
 				r = k;
 				exact = exact_count(ratios[r]);
-				s = std::make_unique<view_scene<T>>(r);
+				s = std::make_unique<view_scene<T, Q>>(r);
 			}
 		}
 		if (IsKeyPressed(KEY_R))
-			s = std::make_unique<view_scene<T>>(r);
+			s = std::make_unique<view_scene<T, Q>>(r);
 		if (IsKeyPressed(KEY_SPACE))
 			paused = !paused;
 		if (IsKeyPressed(KEY_UP))
@@ -277,7 +277,7 @@ template <typename T> void run_view() {
 		DrawRectangle(0, 0, (int)wall_x, (int)floor_y, ColorLerp(DARKGRAY, ORANGE, (float)s->wall_flash));
 		DrawLine(0, (int)floor_y, width, (int)floor_y, DARKGRAY);
 
-		auto draw_block = [&](const std::shared_ptr<hop::solid<T>> & b, double half, Color c) {
+		auto draw_block = [&](const std::shared_ptr<hop::solid<T, Q>> & b, double half, Color c) {
 			double x = dbl(b->get_position().x);
 			float w = (float)(2 * half) * px;
 			Rectangle rect = { sx(x - half), floor_y - w, w, w };
@@ -304,7 +304,7 @@ template <typename T> void run_view() {
 			DrawText(pi, 420, 490, 50, s->collisions() == exact ? DARKGREEN : RED);
 		}
 
-		DrawText(TextFormat("mass ratio %.0f   %.0f Hz   %s   time x%g%s", ratios[r], hz, ex::scalar_name<T>(),
+		DrawText(TextFormat("mass ratio %.0f   %.0f Hz   %s   time x%g%s", ratios[r], hz, ex::scalar_name<T, Q>(),
 		                    time_scale, paused ? "   PAUSED" : ""),
 		         20, 20, 20, DARKGRAY);
 		DrawText(TextFormat("small v %+.2f   big v %+.4f", dbl(s->b.small->get_velocity().x),
@@ -322,7 +322,7 @@ template <typename T> void run_view() {
 } // namespace
 
 int main(int argc, char ** argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv, ex::scalar_kind::double_);
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv, ex::scalar_kind::double_);
 	bool headless = false;
 	for (int i = 1; i < argc; ++i)
 		if (std::strcmp(argv[i], "--headless") == 0)
@@ -330,6 +330,6 @@ int main(int argc, char ** argv) {
 	if (headless)
 		run_tables();
 	else
-		ex::with_scalar(kind, [](auto tag) { run_view<typename decltype(tag)::type>(); });
+		ex::with_scalars(kind, [](auto tag, auto qtag) { run_view<typename decltype(tag)::type, typename decltype(qtag)::type>(); });
 	return 0;
 }

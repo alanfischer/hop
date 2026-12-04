@@ -790,8 +790,8 @@ inline bool stopped_against_sky(const hull &h, const hull_trace &tr, int blockin
 
 // ---------------------------------------------------------------------------
 
-template <typename T>
-class HopBspTraceable : public hop::traceable<T> {
+template <typename T, typename Q>
+class HopBspTraceable : public hop::traceable<T, Q> {
 	using tr = hop::scalar_traits<T>;
 
 public:
@@ -840,9 +840,9 @@ public:
 
 	void get_bound(hop::aa_box<T> &result) override { result = bound_; }
 
-	void trace_segment(hop::collision<T> &result,
+	void trace_segment(hop::collision<T, Q> &result,
 	                   const hop::vec3<T> &position,
-	                   const hop::mat3<T> &orientation,
+	                   const hop::mat3<Q> &orientation,
 	                   const hop::segment<T> &seg, const hop::trace_query &) override {
 		if (model_ == nullptr) return;
 		hop::vec3<T> lo, ld;
@@ -932,10 +932,10 @@ public:
 	// out[0] is the hull trace's answer. With room for more and a speculative margin,
 	// the six axis probes add each other surface the body is within the margin of
 	// (traceable.h): in a corner, the floor and both walls.
-	int trace_solid(hop::collision<T> out[], int max_out,
-	                hop::solid<T> *s,
+	int trace_solid(hop::collision<T, Q> out[], int max_out,
+	                hop::solid<T, Q> *s,
 	                const hop::vec3<T> &position,
-	                const hop::mat3<T> &orientation,
+	                const hop::mat3<Q> &orientation,
 	                const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
 		if (max_out < 1) return 0;
 		out[0].reset();
@@ -957,10 +957,10 @@ private:
 		double margin_gs = 0;
 	};
 
-	void trace_one(hop::collision<T> &result,
-	               hop::solid<T> *s,
+	void trace_one(hop::collision<T, Q> &result,
+	               hop::solid<T, Q> *s,
 	               const hop::vec3<T> &position,
-	               const hop::mat3<T> &orientation,
+	               const hop::mat3<Q> &orientation,
 	               const hop::segment<T> &seg, T margin, probe_frame *frame) {
 		if (model_ == nullptr) return;
 
@@ -1366,11 +1366,11 @@ private:
 	// Only the offset rotates. The tree's own expansion stays in model space, where the
 	// compiler baked it — which is why a tipped plate collides fat on its thin axis in
 	// GoldSrc too.
-	void rotate_offset_to_local(const hop::mat3<T> &orientation, double offset[3]) const {
-		static const hop::mat3<T> identity;
+	void rotate_offset_to_local(const hop::mat3<Q> &orientation, double offset[3]) const {
+		static const hop::mat3<Q> identity;
 		if (orientation == identity) return;
 		const hop::vec3<T> w = gs_dir_to_godot(offset[0], offset[1], offset[2]);
-		hop::mat3<T> Rt;
+		hop::mat3<Q> Rt;
 		hop::transpose(Rt, orientation);
 		hop::vec3<T> l;
 		hop::mul(l, Rt, w);
@@ -1381,13 +1381,13 @@ private:
 	}
 
 	void to_local(const hop::vec3<T> &origin, const hop::vec3<T> &dir,
-	              const hop::vec3<T> &position, const hop::mat3<T> &orientation,
+	              const hop::vec3<T> &position, const hop::mat3<Q> &orientation,
 	              hop::vec3<T> &lo, hop::vec3<T> &ld) const {
-		static const hop::mat3<T> identity;
+		static const hop::mat3<Q> identity;
 		hop::vec3<T> rel;
 		hop::sub(rel, origin, position);
 		if (orientation != identity) {
-			hop::mat3<T> Rt;
+			hop::mat3<Q> Rt;
 			hop::transpose(Rt, orientation);
 			hop::mul(lo, Rt, rel);
 			hop::mul(ld, Rt, dir);
@@ -1399,8 +1399,8 @@ private:
 
 	// Just the rotation half of to_world, for a report whose contact point is the query
 	// point itself and so needs no round trip through the traceable's frame.
-	hop::vec3<T> to_world_dir(const hop::vec3<T> &n_local, const hop::mat3<T> &orientation) const {
-		static const hop::mat3<T> identity;
+	hop::vec3<T> to_world_dir(const hop::vec3<T> &n_local, const hop::mat3<Q> &orientation) const {
+		static const hop::mat3<Q> identity;
 		if (orientation == identity)
 			return n_local;
 		hop::vec3<T> out;
@@ -1409,9 +1409,9 @@ private:
 	}
 
 	void to_world(const hop::vec3<T> &p_local, const hop::vec3<T> &n_local,
-	              const hop::vec3<T> &position, const hop::mat3<T> &orientation,
+	              const hop::vec3<T> &position, const hop::mat3<Q> &orientation,
 	              hop::vec3<T> &p_out, hop::vec3<T> &n_out) const {
-		static const hop::mat3<T> identity;
+		static const hop::mat3<Q> identity;
 		if (orientation != identity) {
 			hop::mul(p_out, orientation, p_local);
 			hop::add(p_out, position);
@@ -1434,14 +1434,14 @@ private:
 	// gate is load-bearing beyond mere caution — an oriented mover is forced onto hull 0
 	// (see trace_solid), so letting a player's capsule through here would take players
 	// off the sized hulls they are built for.
-	hopbsp::mover_basis mover_basis_gs(hop::solid<T> *s, const hop::mat3<T> &orientation) const {
+	hopbsp::mover_basis mover_basis_gs(hop::solid<T, Q> *s, const hop::mat3<Q> &orientation) const {
 		hopbsp::mover_basis b;
 		if (s == nullptr || !s->rotates_dynamically()) return b;
 
-		hop::mat3<T> Rm = s->get_orientation();
-		static const hop::mat3<T> identity;
+		hop::mat3<Q> Rm = s->get_orientation();
+		static const hop::mat3<Q> identity;
 		if (orientation != identity) {
-			hop::mat3<T> Rt, rel;
+			hop::mat3<Q> Rt, rel;
 			hop::transpose(Rt, orientation);
 			hop::mul(rel, Rt, Rm);
 			Rm = rel;
@@ -1452,8 +1452,8 @@ private:
 		// once, `Rm` is the mover's axes full stop and every case below reads it the
 		// same way — hop_triangle_collision.h composes the same product for the same
 		// reason. A shape with no turn of its own multiplies through exactly.
-		if (const hop::shape<T> *only = single_centred_shape(s)) {
-			hop::mat3<T> full;
+		if (const hop::shape<T, Q> *only = single_centred_shape(s)) {
+			hop::mat3<Q> full;
 			hop::mul(full, Rm, only->get_local_rotation());
 			Rm = full;
 		}
@@ -1488,9 +1488,10 @@ private:
 			static const int COL[3] = { 0, 2, 1 };  // gs x,y,z <- Godot local x,z,y
 			for (int j = 0; j < 3; ++j) {
 				const int c = COL[j];
-				b.axis[0][j] = -(double)Rm.at(0, c);
-				b.axis[1][j] = (double)Rm.at(2, c);
-				b.axis[2][j] = (double)Rm.at(1, c);
+				// Through hop's scalar_cast: the rotation scalar may be fixed point.
+				b.axis[0][j] = -hop::scalar_cast<double>(Rm.at(0, c));
+				b.axis[1][j] = hop::scalar_cast<double>(Rm.at(2, c));
+				b.axis[2][j] = hop::scalar_cast<double>(Rm.at(1, c));
 			}
 		}
 		b.oriented = true;
@@ -1502,15 +1503,15 @@ private:
 	// the body's own origin. Everything the hull can carry exactly is of this form: an
 	// expanded hull holds ONE symmetric offset per plane, which an off-centre shape (or a
 	// second shape) has no way to be. The three cases below all start here.
-	hop::shape<T> *single_centred_shape(hop::solid<T> *s, hop::shape_type want) const {
-		hop::shape<T> *sh = single_centred_shape(s);
+	hop::shape<T, Q> *single_centred_shape(hop::solid<T, Q> *s, hop::shape_type want) const {
+		hop::shape<T, Q> *sh = single_centred_shape(s);
 		return (sh != nullptr && sh->get_type() == want) ? sh : nullptr;
 	}
 
-	hop::shape<T> *single_centred_shape(hop::solid<T> *s) const {
+	hop::shape<T, Q> *single_centred_shape(hop::solid<T, Q> *s) const {
 		const auto &shapes = s->get_shapes();
 		if (shapes.size() != 1) return nullptr;
-		hop::shape<T> *sh = shapes[0].get();
+		hop::shape<T, Q> *sh = shapes[0].get();
 		const hop::vec3<T> &lp = sh->get_local_position();
 		if (!(lp.x == T {} && lp.y == T {} && lp.z == T {})) return nullptr;
 		return sh;
@@ -1519,8 +1520,8 @@ private:
 	// Half-extents of a solid that IS one centred box, in GoldSrc axis order. False for
 	// anything else. The caller pairs these with Rm's columns, which carry the box's own
 	// rotation, so the extents stay in the shape's frame where they are authored.
-	bool single_centred_box_hext(hop::solid<T> *s, double hext[3]) const {
-		hop::shape<T> *sh = single_centred_shape(s, hop::shape_type::box);
+	bool single_centred_box_hext(hop::solid<T, Q> *s, double hext[3]) const {
+		hop::shape<T, Q> *sh = single_centred_shape(s, hop::shape_type::box);
 		if (sh == nullptr) return false;
 		const hop::aa_box<T> &box = sh->get_box();
 		hop::vec3<T> centre;
@@ -1538,8 +1539,8 @@ private:
 	// out by the same radius. Traced as its bounding box instead (which is what it got
 	// before), a ball rests on the box's corner reach: exact on a level floor, and a
 	// whole 58% of its radius high on a 45-degree slope.
-	bool single_centred_sphere(hop::solid<T> *s, hopbsp::mover_basis &b) const {
-		hop::shape<T> *sh = single_centred_shape(s, hop::shape_type::sphere);
+	bool single_centred_sphere(hop::solid<T, Q> *s, hopbsp::mover_basis &b) const {
+		hop::shape<T, Q> *sh = single_centred_shape(s, hop::shape_type::sphere);
 		if (sh == nullptr) return false;
 		const hop::sphere<T> &sp = sh->get_sphere();
 		if (!(sp.origin.x == T {} && sp.origin.y == T {} && sp.origin.z == T {})) return false;
@@ -1558,9 +1559,9 @@ private:
 	// spine out of a fixed local slot gives one of them a zero-length spine — the
 	// contact then lands under the centre, the lever arm vanishes, and a gib stands
 	// exactly as it did before while the other axis's test passes.
-	bool single_centred_capsule(hop::solid<T> *s, const hop::mat3<T> &Rm,
+	bool single_centred_capsule(hop::solid<T, Q> *s, const hop::mat3<Q> &Rm,
 	                            hopbsp::mover_basis &b) const {
-		hop::shape<T> *sh = single_centred_shape(s, hop::shape_type::capsule);
+		hop::shape<T, Q> *sh = single_centred_shape(s, hop::shape_type::capsule);
 		if (sh == nullptr) return false;
 		const hop::capsule<T> &c = sh->get_capsule();
 		hop::vec3<T> spine_half(c.direction);
@@ -1590,7 +1591,7 @@ private:
 	// The mover's own box, in GoldSrc units. hop maintains this union for us and
 	// folds in each shape's local position/rotation, which a hand-rolled loop over
 	// the intrinsic shape bounds would miss — and the box is what picks the hull.
-	void solid_box_gs(hop::solid<T> *s, double mins[3], double maxs[3]) const {
+	void solid_box_gs(hop::solid<T, Q> *s, double mins[3], double maxs[3]) const {
 		hop::aa_box<T> box;
 		if (s != nullptr) box = s->get_local_bound();
 		else { box.mins.set(T {}, T {}, T {}); box.maxs.set(T {}, T {}, T {}); }
@@ -1606,8 +1607,8 @@ private:
 	// normal, the deepest of each, appended to out[0..n) as static overlaps; one with
 	// out[0]'s normal is out[0]'s own. With no out[0], the deepest leads. Returns the
 	// new count.
-	int add_surfaces(hop::collision<T> out[], int n, int max_out, const probe_frame &f, const hop::vec3<T> &origin,
-	                 const hop::vec3<T> &position, const hop::mat3<T> &orientation) const {
+	int add_surfaces(hop::collision<T, Q> out[], int n, int max_out, const probe_frame &f, const hop::vec3<T> &origin,
+	                 const hop::vec3<T> &position, const hop::mat3<Q> &orientation) const {
 		static const double axes[6][3] = {
 			{ 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }
 		};
@@ -1634,7 +1635,7 @@ private:
 		}
 		const int had = n;
 		for (int k = 0; k < nh && n < max_out; ++k) {
-			hop::collision<T> c;
+			hop::collision<T, Q> c;
 			c.time = T {};
 			c.depth = (T)(hits[k].depth * scale_);
 			hop::vec3<T> n_local = gs_dir_to_godot(hits[k].n[0], hits[k].n[1], hits[k].n[2]);

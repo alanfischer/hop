@@ -212,15 +212,16 @@ const int kFloorScope = 1;
 const float kDensity = 900.0f;  // flesh, near enough
 
 // Everything that touches the simulation, once per scalar type.
-template <typename T> struct demo {
+template <typename T, typename Q> struct demo {
 using tr = scalar_traits<T>;
 
-static T num(float f) { return ex::num<T>(f); }
+// num<Q> for rotations, which are in the rotation scalar Q.
+template <typename X = T> static X num(float f) { return ex::num<X>(f); }
 static vec3<T> v3(float x, float y, float z) { return vec3<T>(num(x), num(y), num(z)); }
-static quat<T> to_t(const quat<float> & q) { return quat<T>(num(q.x), num(q.y), num(q.z), num(q.w)); }
+static quat<Q> to_q(const quat<float> & q) { return quat<Q>(num<Q>(q.x), num<Q>(q.y), num<Q>(q.z), num<Q>(q.w)); }
 // Measurements are read back in float — the same arithmetic the float build always did,
-// and in fixed point it keeps a squared millimetre from rounding to zero.
-static float fl(T v) { return static_cast<float>(ex::dbl(v)); }
+// and in fixed point it keeps a squared millimetre from rounding to zero. T or Q.
+template <typename X> static float fl(X v) { return static_cast<float>(ex::dbl(v)); }
 static float len(const vec3<T> & v) {
 	const float x = fl(v.x), y = fl(v.y), z = fl(v.z);
 	return std::sqrt(x * x + y * y + z * z);
@@ -232,26 +233,26 @@ static float dist_squared(const vec3<T> & a, const vec3<T> & b) {
 static float dist(const vec3<T> & a, const vec3<T> & b) { return std::sqrt(dist_squared(a, b)); }
 
 struct ragdoll {
-	std::vector<std::shared_ptr<solid<T>>> bones;
-	std::vector<std::shared_ptr<constraint<T>>> joints;
+	std::vector<std::shared_ptr<solid<T, Q>>> bones;
+	std::vector<std::shared_ptr<constraint<T, Q>>> joints;
 };
 
 // One corpse, dropped in at `origin` with every bone carrying `launch`. `limited` builds
 // the limited corpse: the same twenty pins, each with a cone and a twist span on it.
-static ragdoll build(simulator<T> & sim, const vec3<T> & origin, const vec3<T> & launch,
+static ragdoll build(simulator<T, Q> & sim, const vec3<T> & origin, const vec3<T> & launch,
                      bool limited = false) {
 	ragdoll r;
 	r.bones.resize(kBoneCount);
 	for (int i = 0; i < kBoneCount; ++i) {
 		const bone_def & b = kBones[i];
-		auto s = std::make_shared<solid<T>>();
+		auto s = std::make_shared<solid<T, Q>>();
 		const float mass = 8.0f * b.hx * b.hy * b.hz * kDensity;
 		const float sx = 2.0f * b.hx, sy = 2.0f * b.hy, sz = 2.0f * b.hz;
 		s->set_mass(num(mass));
 		s->set_inertia(v3(mass * (sy * sy + sz * sz) / 12.0f,
 		                  mass * (sx * sx + sz * sz) / 12.0f,
 		                  mass * (sx * sx + sy * sy) / 12.0f));
-		s->add_shape(std::make_shared<shape<T>>(
+		s->add_shape(std::make_shared<shape<T, Q>>(
 		    aa_box<T>(v3(-b.hx, -b.hy, -b.hz), v3(b.hx, b.hy, b.hz))));
 		s->set_position(vec3<T>(origin.x + num(b.x), origin.y + num(b.y), origin.z + num(b.z)));
 		s->set_velocity(launch);
@@ -273,24 +274,24 @@ static ragdoll build(simulator<T> & sim, const vec3<T> & origin, const vec3<T> &
 		// The pin sits between the two bone centres — near enough to the real joint for
 		// a corpse, and exactly what PhysicalBone3D hands the server.
 		vec3<float> anchor((b.x + p.x) * 0.5f, (b.y + p.y) * 0.5f, (b.z + p.z) * 0.5f);
-		auto c = std::make_shared<constraint<T>>(r.bones[b.parent], r.bones[i]);
-		c->set_type(constraint<T>::type::rigid);
+		auto c = std::make_shared<constraint<T, Q>>(r.bones[b.parent], r.bones[i]);
+		c->set_type(constraint<T, Q>::type::rigid);
 		c->set_local_anchor_a(v3(anchor.x - p.x, anchor.y - p.y, anchor.z - p.z));
 		c->set_local_anchor_b(v3(anchor.x - b.x, anchor.y - b.y, anchor.z - b.z));
 		if (limited) {
 			// Every bone starts identity-oriented, so a frame written in world is a frame
 			// written in either body's local space, and the rest pose is zero swing.
 			const quat<float> aligned = align_x_to(vec3<float>(b.dx, b.dy, b.dz));
-			c->set_frame_b(to_t(aligned));
+			c->set_frame_b(to_q(aligned));
 			if (b.centre != 0.0f) {
 				// Aim the parent's frame off the rest pose, so the rest pose sits at the
 				// EDGE of the cone and the joint can only travel one way out of it.
 				quat<float> off, centred;
 				set_quat_from_axis_angle(off, vec3<float>(b.bx, b.by, b.bz), b.centre * kDeg);
 				mul(centred, off, aligned);
-				c->set_frame_a(to_t(centred));
+				c->set_frame_a(to_q(centred));
 			} else {
-				c->set_frame_a(to_t(aligned));
+				c->set_frame_a(to_q(aligned));
 			}
 			c->set_swing_span(num(b.swing < 0.0f ? -1.0f : b.swing * kDeg));
 			c->set_twist_span(num(b.twist < 0.0f ? -1.0f : b.twist * kDeg));
@@ -304,7 +305,7 @@ static ragdoll build(simulator<T> & sim, const vec3<T> & origin, const vec3<T> &
 // Corpse number `drop` of kDrops: dropped on his feet, shoved, and flung. One drop is not a
 // measurement — a ragdoll on a floor is chaos — and every table that reports a mean walks
 // the SAME 32 deaths, which is what makes two tables' numbers comparable.
-static ragdoll drop_spread(simulator<T> & sim, int drop, bool limited) {
+static ragdoll drop_spread(simulator<T, Q> & sim, int drop, bool limited) {
 	const float turn = drop * 1.7f;
 	return build(sim, v3(0.0f, 0.05f + 0.35f * (drop % 3), 0.0f),
 	             v3(1.6f * std::cos(turn) * (drop % 4),
@@ -312,11 +313,11 @@ static ragdoll drop_spread(simulator<T> & sim, int drop, bool limited) {
 	                1.6f * std::sin(turn) * (drop % 4)), limited);
 }
 
-static void add_floor(simulator<T> & sim) {
-	auto floor = std::make_shared<solid<T>>();
+static void add_floor(simulator<T, Q> & sim) {
+	auto floor = std::make_shared<solid<T, Q>>();
 	floor->set_infinite_mass();
 	floor->set_coefficient_of_gravity(T {});  // infinite mass still falls without this
-	floor->add_shape(std::make_shared<shape<T>>(
+	floor->add_shape(std::make_shared<shape<T, Q>>(
 	    aa_box<T>(v3(-50.0f, -1.0f, -50.0f), v3(50.0f, 0.0f, 50.0f))));
 	floor->set_position(vec3<T>());
 	sim.add_solid(floor);
@@ -324,7 +325,7 @@ static void add_floor(simulator<T> & sim) {
 	floor->set_collide_with_scope(0);
 }
 
-static vec3<T> anchor_world(const solid<T> * s, const vec3<T> & local) {
+static vec3<T> anchor_world(const solid<T, Q> * s, const vec3<T> & local) {
 	vec3<T> lever, out;
 	mul(lever, s->get_orientation(), local);
 	add(out, s->get_position(), lever);
@@ -407,21 +408,21 @@ static bool sane(const ragdoll & r) {
 // The control for Table 2: one box, no joints, no ragdoll. Returns the mean |ω| over the
 // second half of a ten-second run, long after it has landed.
 static float resting_box_spin(float half, float tilt, bool * slept_out = nullptr) {
-	simulator<T> sim;
+	simulator<T, Q> sim;
 	sim.set_gravity(v3(0.0f, -20.0f, 0.0f));
 	add_floor(sim);
-	auto b = std::make_shared<solid<T>>();
+	auto b = std::make_shared<solid<T, Q>>();
 	const float m = 8.0f * half * half * half * kDensity;
 	const float side = 2.0f * half;
 	b->set_mass(num(m));
 	b->set_inertia(v3(m * (side * side + side * side) / 12.0f,
 	                  m * (side * side + side * side) / 12.0f,
 	                  m * (side * side + side * side) / 12.0f));
-	b->add_shape(std::make_shared<shape<T>>(
+	b->add_shape(std::make_shared<shape<T, Q>>(
 	    aa_box<T>(v3(-half, -half, -half), v3(half, half, half))));
 	if (tilt != 0.0f) {
-		mat3<T> r;
-		set_mat3_from_axis_angle(r, v3(0.5774f, 0.5774f, 0.5774f), num(tilt));
+		mat3<Q> r;
+		set_mat3_from_axis_angle(r, vec3<Q>(num<Q>(0.5774f), num<Q>(0.5774f), num<Q>(0.5774f)), num<Q>(tilt));
 		b->set_orientation(r);
 	}
 	b->set_position(v3(0.0f, 0.5f, 0.0f));
@@ -448,10 +449,10 @@ static int run_tables() {
 	const T dt = tr::from_milli(16);
 
 	// ── TABLE 1: the chain holds ────────────────────────────────────────────
-	printf("Scalar: %s\n\n", ex::scalar_name<T>());
+	printf("Scalar: %s\n\n", ex::scalar_name<T, Q>());
 	printf("Table 1: one corpse dropped from 1.2 m, thrown backwards at 4 m/s.\n");
 	printf("  %6s  %10s  %10s  %8s\n", "tick", "worst_err", "pelvis_y", "awake");
-	simulator<T> sim;
+	simulator<T, Q> sim;
 	sim.set_gravity(v3(0.0f, -20.0f, 0.0f));  // the game's world gravity
 	add_floor(sim);
 	ragdoll doll = build(sim, v3(0.0f, 1.2f, 0.0f), v3(0.0f, 1.0f, -4.0f));
@@ -548,7 +549,7 @@ static int run_tables() {
 		float worst_pin = 0.0f;
 		int never = 0;
 		for (int drop = 0; drop < kDrops; ++drop) {
-			simulator<T> s3;
+			simulator<T, Q> s3;
 			s3.set_gravity(v3(0.0f, -20.0f, 0.0f));
 			add_floor(s3);
 			ragdoll d = drop_spread(s3, drop, limited);
@@ -671,7 +672,7 @@ static int run_tables() {
 		const float projection = pass == 0 ? 0.0f : 1.0f;
 		double pin_sum = 0.0, span_sum = 0.0, drag_sum = 0.0;
 		for (int drop = 0; drop < kDrops; ++drop) {
-			simulator<T> s5;
+			simulator<T, Q> s5;
 			s5.set_gravity(v3(0.0f, -20.0f, 0.0f));
 			auto config = s5.get_config();
 			config.joint_projection = num(projection);
@@ -738,7 +739,7 @@ static int run_tables() {
 	for (int pass = 0; pass < 2; ++pass) {
 		const bool limited = pass == 1;
 		for (int corpses : { 1, 2, 4, 8 }) {
-			simulator<T> s2;
+			simulator<T, Q> s2;
 			s2.set_gravity(v3(0.0f, -20.0f, 0.0f));
 			add_floor(s2);
 			std::vector<ragdoll> dolls;
@@ -802,8 +803,8 @@ static Vector3 to_rl(const vec3<T> & v) {
 	return { fl(v.x), fl(v.y), fl(v.z) };
 }
 
-static void draw_bone(const solid<T> & s, const bone_def & b, Color face, Color wire) {
-	const mat3<T> & R = s.get_orientation();
+static void draw_bone(const solid<T, Q> & s, const bone_def & b, Color face, Color wire) {
+	const mat3<Q> & R = s.get_orientation();
 	const vec3<T> & p = s.get_position();
 	// Column-major, which is what rlMultMatrixf takes.
 	const float m[16] = {
@@ -820,12 +821,12 @@ static void draw_bone(const solid<T> & s, const bone_def & b, Color face, Color 
 }
 
 struct scene {
-	std::unique_ptr<simulator<T>> sim;
+	std::unique_ptr<simulator<T, Q>> sim;
 	ragdoll doll;
 };
 
 static void drop(scene & sc, int throw_index, bool limited, float projection) {
-	sc.sim = std::make_unique<simulator<T>>();
+	sc.sim = std::make_unique<simulator<T, Q>>();
 	sc.sim->set_gravity(v3(0.0f, -20.0f, 0.0f));
 	auto config = sc.sim->get_config();
 	config.joint_projection = num(projection);
@@ -924,7 +925,7 @@ static void run_view() {
 		DrawText(TextFormat("Worst pin:  %.4f m", worst_joint_error(sc.doll)), 12, 84, 20, WHITE);
 		DrawText(TextFormat("Awake:      %d / %d bones", awake, kBoneCount), 12, 108, 20, WHITE);
 		DrawText(TextFormat("Physics:    %.2f ms", phys_ms), 12, 132, 20, WHITE);
-		DrawText(TextFormat("Scalar:     %s", ex::scalar_name<T>()), 12, 156, 20, WHITE);
+		DrawText(TextFormat("Scalar:     %s", ex::scalar_name<T, Q>()), 12, 156, 20, WHITE);
 		if (paused)
 			DrawText("PAUSED", 580, 330, 40, { 255, 220, 60, 220 });
 		DrawText("Space : pause   . : step   R : drop again   N : next throw   L : limits   "
@@ -939,13 +940,13 @@ static void run_view() {
 } // namespace
 
 int main(int argc, char ** argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
 	bool headless = false;
 	for (int i = 1; i < argc; ++i)
 		if (std::strcmp(argv[i], "--headless") == 0)
 			headless = true;
-	return ex::with_scalar(kind, [&](auto tag) {
-		using D = demo<typename decltype(tag)::type>;
+	return ex::with_scalars(kind, [&](auto tag, auto qtag) {
+		using D = demo<typename decltype(tag)::type, typename decltype(qtag)::type>;
 		if (!headless) {
 			D::run_view();
 			return 0;
