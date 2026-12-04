@@ -18,8 +18,20 @@ endif()
 # Examples
 option(HOP_BUILD_EXAMPLES "Build example programs" OFF)
 
+# Each example compiles a simulator for every position/rotation scalar pairing it can
+# run (see examples/example_common.h): float, fixed16 and fixed8 by default (9
+# pairings); ON adds double, fixed12 and fixed32 (36), at about four times the build.
+option(HOP_EXAMPLES_ALL_SCALARS "Build the examples with every scalar type" OFF)
+
 if(HOP_BUILD_EXAMPLES)
     find_package(raylib REQUIRED)
+    if(HOP_EXAMPLES_ALL_SCALARS)
+        add_compile_definitions(HOP_EXAMPLES_ALL_SCALARS)
+    endif()
+    # A simulator per scalar pairing overflows MSVC's default section limit.
+    if(MSVC)
+        add_compile_options(/bigobj)
+    endif()
     add_executable(demo_bounce examples/demo_bounce.cpp)
     target_link_libraries(demo_bounce PRIVATE hop raylib)
     add_executable(demo_stress examples/demo_stress.cpp)
@@ -56,6 +68,9 @@ if(HOP_BUILD_EXAMPLES)
     target_link_libraries(headless_micro PRIVATE hop)
     add_executable(headless_stress examples/headless_stress.cpp)
     target_link_libraries(headless_stress PRIVATE hop)
+    # Every position/rotation scalar pairing against double (simulator<T, Q>).
+    add_executable(headless_scalars examples/headless_scalars.cpp)
+    target_link_libraries(headless_scalars PRIVATE hop)
 endif()
 
 # ReactPhysics3D port of demo_bounce — side-by-side performance comparison.

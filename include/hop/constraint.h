@@ -1,13 +1,12 @@
 #pragma once
 
+#include <hop/fwd.h>
+#include <hop/math/mixed.h>
 #include <hop/math/quat.h>
 #include <hop/math/support.h>
 #include <memory>
 
 namespace hop {
-
-template <typename T> class solid;
-template <typename T> class simulator;
 
 // Swing-twist decomposition of a relative orientation about local +X.
 //
@@ -25,29 +24,33 @@ template <typename T> class simulator;
 // +X as the twist axis is Bullet's convention and therefore Godot's, so a cone-twist
 // built for GodotPhysics3D or Jolt means the same thing here and the editor's gizmo
 // still points where the limit actually is.
-template <typename T>
-inline void decompose_swing_twist(const quat<T> & q_rel,
+template <typename T, typename Q>
+inline void decompose_swing_twist(const quat<Q> & q_rel,
                                   T & swing,
                                   vec3<T> & swing_axis,
                                   T & twist,
                                   T epsilon) {
-	using tr = scalar_traits<T>;
-	quat<T> q(q_rel);
+	using qtr = scalar_traits<Q>;
+	// The split is done in the rotation scalar; the angles and axis come back in T.
+	const Q qeps = rotation_epsilon<Q>(epsilon);
+	quat<Q> q(q_rel);
 	// -q is the same rotation; canonicalizing to w >= 0 picks the short way round, so a
 	// joint 1 degree from its rest pose never reads as 359 degrees of swing.
-	if (q.w < T {})
+	if (q.w < Q {})
 		neg(q);
-	quat<T> q_twist(q.x, T {}, T {}, q.w);
+	quat<Q> q_twist(q.x, Q {}, Q {}, q.w);
 	// Degenerate at a swing of pi, where the twist axis has been folded onto its own
 	// negative and the split is genuinely undefined. Call it no twist and let the swing
 	// limit — which is wide awake at pi — be the one that answers.
-	if (!normalize_carefully(q_twist, epsilon))
+	if (!normalize_carefully(q_twist, qeps))
 		q_twist.reset();
-	quat<T> q_twist_inv, q_swing;
+	quat<Q> q_twist_inv, q_swing;
 	conjugate(q_twist_inv, q_twist);  // unit, so the conjugate is the inverse
 	mul(q_swing, q, q_twist_inv);
-	swing = get_axis_angle_from_quat(swing_axis, q_swing, epsilon);
-	twist = tr::atan2(q_twist.x, q_twist.w) * tr::two();
+	vec3<Q> axis;
+	swing = scalar_cast<T>(get_axis_angle_from_quat(axis, q_swing, qeps));
+	swing_axis = vec3_cast<T>(axis);
+	twist = scalar_cast<T>(qtr::atan2(q_twist.x, q_twist.w) * qtr::two());
 }
 
 // The child's joint frame expressed in the parent's — exactly the input
@@ -60,14 +63,14 @@ inline void decompose_swing_twist(const quat<T> & q_rel,
 // numbers for is_loaded and for what the tests and demo tables report. If those two ever
 // disagreed about the frame convention, the corpse would be held to limits the tests could
 // not see.
-template <typename T>
-inline void joint_relative_orientation(quat<T> & parent_world,
-                                       quat<T> & q_rel,
-                                       const quat<T> & orient_a,
-                                       const quat<T> & frame_a,
-                                       const quat<T> * orient_b,
-                                       const quat<T> & frame_b) {
-	quat<T> qb, qa_inv;
+template <typename Q>
+inline void joint_relative_orientation(quat<Q> & parent_world,
+                                       quat<Q> & q_rel,
+                                       const quat<Q> & orient_a,
+                                       const quat<Q> & frame_a,
+                                       const quat<Q> * orient_b,
+                                       const quat<Q> & frame_b) {
+	quat<Q> qb, qa_inv;
 	mul(parent_world, orient_a, frame_a);
 	if (orient_b)
 		mul(qb, *orient_b, frame_b);
@@ -77,9 +80,9 @@ inline void joint_relative_orientation(quat<T> & parent_world,
 	mul(q_rel, qa_inv, qb);
 }
 
-template <typename T> class constraint {
+template <typename T, typename Q> class constraint {
 public:
-	using ptr = std::shared_ptr<constraint<T>>;
+	using ptr = std::shared_ptr<constraint<T, Q>>;
 	using tr = scalar_traits<T>;
 
 	// Behavior of the distance term.
@@ -102,13 +105,13 @@ public:
 
 	constraint() { reset(); }
 
-	constraint(std::shared_ptr<solid<T>> start, std::shared_ptr<solid<T>> end) {
+	constraint(std::shared_ptr<solid<T, Q>> start, std::shared_ptr<solid<T, Q>> end) {
 		reset();
 		set_start_solid(start);
 		set_end_solid(end);
 	}
 
-	constraint(std::shared_ptr<solid<T>> start, const vec3<T> & end_point) {
+	constraint(std::shared_ptr<solid<T, Q>> start, const vec3<T> & end_point) {
 		reset();
 		set_start_solid(start);
 		set_end_point(end_point);
@@ -156,7 +159,7 @@ public:
 	}
 	type get_type() const { return type_; }
 
-	void set_start_solid(std::shared_ptr<solid<T>> s) {
+	void set_start_solid(std::shared_ptr<solid<T, Q>> s) {
 		activate_endpoints();
 		if (start_solid_) {
 			start_solid_->internal_remove_constraint(this);
@@ -168,9 +171,9 @@ public:
 			start_solid_ = s;
 		}
 	}
-	solid<T> * get_start_solid() const { return start_solid_.get(); }
+	solid<T, Q> * get_start_solid() const { return start_solid_.get(); }
 
-	void set_end_solid(std::shared_ptr<solid<T>> s) {
+	void set_end_solid(std::shared_ptr<solid<T, Q>> s) {
 		activate_endpoints();
 		if (end_solid_) {
 			end_solid_->internal_remove_constraint(this);
@@ -182,7 +185,7 @@ public:
 			end_solid_ = s;
 		}
 	}
-	solid<T> * get_end_solid() const { return end_solid_.get(); }
+	solid<T, Q> * get_end_solid() const { return end_solid_.get(); }
 
 	void set_end_point(const vec3<T> & p) {
 		activate_endpoints();
@@ -249,12 +252,12 @@ public:
 	// so the cone is CENTRED on the middle of the arc a joint actually travels turns a
 	// symmetric primitive into a one-sided hinge, and that is the difference between a
 	// corpse with knees and a corpse with tentacles.
-	void set_frame_a(const quat<T> & q) { frame_a_ = q; }
-	void set_frame_a(const mat3<T> & m) { set_quat_from_mat3(frame_a_, m); }
-	const quat<T> & get_frame_a() const { return frame_a_; }
-	void set_frame_b(const quat<T> & q) { frame_b_ = q; }
-	void set_frame_b(const mat3<T> & m) { set_quat_from_mat3(frame_b_, m); }
-	const quat<T> & get_frame_b() const { return frame_b_; }
+	void set_frame_a(const quat<Q> & q) { frame_a_ = q; }
+	void set_frame_a(const mat3<Q> & m) { set_quat_from_mat3(frame_a_, m); }
+	const quat<Q> & get_frame_a() const { return frame_a_; }
+	void set_frame_b(const quat<Q> & q) { frame_b_ = q; }
+	void set_frame_b(const mat3<Q> & m) { set_quat_from_mat3(frame_b_, m); }
+	const quat<Q> & get_frame_b() const { return frame_b_; }
 
 	// Half-angle of the cone the child's twist axis may tilt through, and how far it may
 	// spin about that axis, both in radians. NEGATIVE MEANS NO LIMIT, which is what keeps
@@ -354,7 +357,7 @@ public:
 	bool measure_limits(T & swing, T & twist, T epsilon) const {
 		if (!start_solid_)
 			return false;
-		quat<T> parent_world, q_rel;
+		quat<Q> parent_world, q_rel;
 		joint_relative_orientation(parent_world, q_rel,
 		                           start_solid_->get_orientation_quat(), frame_a_,
 		                           end_solid_ ? &end_solid_->get_orientation_quat() : nullptr,
@@ -438,11 +441,11 @@ private:
 			end_solid_->activate();
 	}
 
-	void internal_set_simulator(simulator<T> * s) { simulator_ = s; }
+	void internal_set_simulator(simulator<T, Q> * s) { simulator_ = s; }
 
 	type type_ {};
-	std::shared_ptr<solid<T>> start_solid_;
-	std::shared_ptr<solid<T>> end_solid_;
+	std::shared_ptr<solid<T, Q>> start_solid_;
+	std::shared_ptr<solid<T, Q>> end_solid_;
 	vec3<T> local_anchor_a_;
 	vec3<T> local_anchor_b_;
 	vec3<T> end_point_;
@@ -452,8 +455,8 @@ private:
 	T damping_constant_ {};
 	T bias_ {};
 	T impulse_clamp_ {};
-	quat<T> frame_a_;
-	quat<T> frame_b_;
+	quat<Q> frame_a_;
+	quat<Q> frame_b_;
 	T swing_span_ {};
 	T twist_span_ {};
 	T limit_bias_ {};
@@ -503,10 +506,10 @@ private:
 	T window_swing_ {};
 	T window_twist_ {};
 
-	simulator<T> * simulator_ = nullptr;
+	simulator<T, Q> * simulator_ = nullptr;
 
-	friend class solid<T>;
-	friend class simulator<T>;
+	friend class solid<T, Q>;
+	friend class simulator<T, Q>;
 };
 
 } // namespace hop

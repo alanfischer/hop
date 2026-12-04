@@ -11,10 +11,6 @@
 
 namespace hop {
 
-template <typename T> class constraint;
-template <typename T> class simulator;
-template <typename T> class manager;
-
 // How two contacting bodies' coefficients of restitution are combined into the
 // single COR used to resolve the contact. Each body carries its own mode; when
 // the two differ, the higher-precedence one governs, precedence being ascending
@@ -67,9 +63,9 @@ template <typename T> struct material {
 //    A new solid starts here, and add_solid resolves it; a body never runs as inherit.
 enum class contact_mode { speculative, sweep_slide, inherit };
 
-template <typename T> class solid : public std::enable_shared_from_this<solid<T>> {
+template <typename T, typename Q> class solid : public std::enable_shared_from_this<solid<T, Q>> {
 public:
-	using ptr = std::shared_ptr<solid<T>>;
+	using ptr = std::shared_ptr<solid<T, Q>>;
 	using tr = scalar_traits<T>;
 
 	// A single persistent contact slot: one per PARTNER this solid has hit recently,
@@ -103,7 +99,7 @@ public:
 			T       separation {};    // signed gap along normal at discovery: 0 touching, <0 penetrating (speculative target)
 			uint32_t id = 0;          // feature ID; the warm-start key across ticks
 		};
-		solid<T> * partner = nullptr;
+		solid<T, Q> * partner = nullptr;
 		// Which of the partner's surfaces: a body in a corner of one mesh holds a slot
 		// for the floor and one for each wall. 0 for a partner with one surface.
 		uint32_t   surface = 0;
@@ -251,7 +247,7 @@ public:
 	// Static orientation: a fixed body rotation the narrowphase honors (traceable
 	// + GJK paths). No angular velocity / torque — see the rotation design notes.
 	// Identity by default, in which case it is an exact no-op everywhere.
-	void set_orientation(const mat3<T> & r) {
+	void set_orientation(const mat3<Q> & r) {
 		orientation_ = r;
 		set_quat_from_mat3(orientation_q_, r); // keep the integrated quat in sync with external writes
 		orientation_changed();
@@ -259,14 +255,14 @@ public:
 	// Commit an integrated quat (dynamic spin): single writer of the
 	// "both representations + world AABB are now consistent" transition, so the
 	// mat3/quat invariant can't silently desync. set_orientation is its mat3-in twin.
-	void set_orientation_from_quat(const quat<T> & q) {
+	void set_orientation_from_quat(const quat<Q> & q) {
 		orientation_q_ = q;
 		set_mat3_from_quat(orientation_, q);
 		orientation_changed();
 	}
-	const mat3<T> & get_orientation() const { return orientation_; }
+	const mat3<Q> & get_orientation() const { return orientation_; }
 	bool is_oriented() const { return oriented_; }
-	const quat<T> & get_orientation_quat() const { return orientation_q_; }
+	const quat<Q> & get_orientation_quat() const { return orientation_q_; }
 	void set_velocity(const vec3<T> & vel) {
 		velocity_.set(vel);
 		activate();
@@ -312,16 +308,31 @@ public:
 	// non-rotating body (inv_inertia == 0 ⇒ M == 0).
 	const mat3<T> & get_inv_inertia_world() const { return inv_inertia_world_; }
 	void update_inv_inertia_world() {
-		mat3<T> d; // diag(inv_inertia_); default-constructed to identity, so clear it
-		d.data[0] = inv_inertia_.x;
-		d.data[4] = inv_inertia_.y;
-		d.data[8] = inv_inertia_.z;
-		d.data[1] = d.data[2] = d.data[3] = T {};
-		d.data[5] = d.data[6] = d.data[7] = T {};
-		mat3<T> rt, rd;
-		transpose(rt, orientation_);
-		mul(rd, orientation_, d);
-		mul(inv_inertia_world_, rd, rt);
+		if constexpr (std::is_same_v<T, Q>) {
+			mat3<T> d; // diag(inv_inertia_); default-constructed to identity, so clear it
+			d.data[0] = inv_inertia_.x;
+			d.data[4] = inv_inertia_.y;
+			d.data[8] = inv_inertia_.z;
+			d.data[1] = d.data[2] = d.data[3] = T {};
+			d.data[5] = d.data[6] = d.data[7] = T {};
+			mat3<T> rt, rd;
+			transpose(rt, orientation_);
+			mul(rd, orientation_, d);
+			mul(inv_inertia_world_, rd, rt);
+		} else {
+			// R·D scales R's columns by the inverse inertias (a rotation in Q times values
+			// in T, so in T); then (R·D)·Rᵀ, reading Rᵀ off R. The same bits as the full
+			// products, without the zeros.
+			const T inv[3] = { inv_inertia_.x, inv_inertia_.y, inv_inertia_.z };
+			const Q * r = orientation_.data;
+			mat3<T> rd;
+			for (int i = 0; i < 9; ++i)
+				rd.data[i] = mul_as<T>(r[i], inv[i / 3]);
+			for (int row = 0; row < 3; ++row)
+				for (int col = 0; col < 3; ++col)
+					inv_inertia_world_.data[row + col * 3] =
+					    dot3_as<T>(r[col], rd.data[row], r[col + 3], rd.data[row + 3], r[col + 6], rd.data[row + 6]);
+		}
 	}
 	// True iff the body integrates orientation under torque (any inv_inertia axis
 	// non-zero). The integrator early-outs on false, so the cost is a single compare
@@ -355,14 +366,14 @@ public:
 	T get_coefficient_of_angular_damping() const { return coefficient_of_angular_damping_; }
 
 	// Shapes
-	void add_shape(typename shape<T>::ptr s) {
+	void add_shape(typename shape<T, Q>::ptr s) {
 		shapes_.push_back(s);
 		s->solid_ = this;
 		update_local_bound();
 		activate();
 	}
 
-	void remove_shape(typename shape<T>::ptr s) {
+	void remove_shape(typename shape<T, Q>::ptr s) {
 		shapes_.erase(std::remove(shapes_.begin(), shapes_.end(), s), shapes_.end());
 		s->solid_ = nullptr;
 		update_local_bound();
@@ -374,7 +385,7 @@ public:
 		update_local_bound();
 		activate();
 	}
-	const std::vector<typename shape<T>::ptr> & get_shapes() const { return shapes_; }
+	const std::vector<typename shape<T, Q>::ptr> & get_shapes() const { return shapes_; }
 
 	// The pair-ordering key (see solve_id_); the manifold generator orders its two
 	// solids by it so the manifold is a function of the pair, not of who asked.
@@ -400,13 +411,13 @@ public:
 	int get_touch_count() const { return touch_count_; }
 	const touch & get_touch(int i) const { return touches_[i]; }
 
-	using collision_fn = std::function<void(const collision<T> &)>;
+	using collision_fn = std::function<void(const collision<T, Q> &)>;
 	void set_collision_callback(collision_fn fn) { collision_callback_ = std::move(fn); }
 	const collision_fn & get_collision_callback() const { return collision_callback_; }
 
-	using collision_filter_fn = std::function<bool(solid<T> *)>;
+	using collision_filter_fn = std::function<bool(solid<T, Q> *)>;
 	void set_collision_filter(collision_filter_fn fn) { collision_filter_ = std::move(fn); }
-	bool should_collide(solid<T> * other) const { return !collision_filter_ || (other && collision_filter_(other)); }
+	bool should_collide(solid<T, Q> * other) const { return !collision_filter_ || (other && collision_filter_(other)); }
 
 	void set_user_data(void * d) { user_data_ = d; }
 	void * get_user_data() const { return user_data_; }
@@ -470,9 +481,9 @@ public:
 	}
 
 private:
-	void internal_set_simulator(simulator<T> * s) { simulator_ = s; }
-	void internal_add_constraint(constraint<T> * c) { constraints_.push_back(c); }
-	void internal_remove_constraint(constraint<T> * c) {
+	void internal_set_simulator(simulator<T, Q> * s) { simulator_ = s; }
+	void internal_add_constraint(constraint<T, Q> * c) { constraints_.push_back(c); }
+	void internal_remove_constraint(constraint<T, Q> * c) {
 		constraints_.erase(std::remove(constraints_.begin(), constraints_.end(), c), constraints_.end());
 	}
 
@@ -496,13 +507,13 @@ private:
 	// The single follow-up to every orientation_ write: the cached flag, the world
 	// inverse inertia and the world AABB all depend on it.
 	void orientation_changed() {
-		oriented_ = orientation_ != mat3<T>();
+		oriented_ = orientation_ != mat3<Q>();
 		update_inv_inertia_world();
 		recompute_world_bound();
 	}
 
 	// A shape's AABB in this solid's frame: its own bound through its local pose.
-	static void shape_bound_in_solid(aa_box<T> & out, const shape<T> & sh) {
+	static void shape_bound_in_solid(aa_box<T> & out, const shape<T, Q> & sh) {
 		sh.get_bound(out);
 		if (sh.is_rotated())
 			rotate_aabb(out, out, sh.get_local_rotation());
@@ -516,8 +527,8 @@ private:
 	bool oriented_ = false;       // orientation_ != identity, cached by orientation_changed()
 	int scope_ = -1;
 	vec3<T> position_;
-	mat3<T> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
-	quat<T> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
+	mat3<Q> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
+	quat<Q> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
 	vec3<T> velocity_;
 	vec3<T> angular_velocity_;    // world-frame ω (axis·rate about position_); zero by default = no-op. Kinematic scripted spin OR dynamically integrated
 	vec3<T> force_;
@@ -539,7 +550,7 @@ private:
 	contact_mode contact_mode_ = contact_mode::inherit;  // positioning strategy (see contact_mode)
 	aa_box<T> world_bound_;       // broad phase reads this
 	aa_box<T> local_bound_;
-	std::vector<typename shape<T>::ptr> shapes_;
+	std::vector<typename shape<T, Q>::ptr> shapes_;
 	T mass_ {};
 	T inv_mass_ {};
 	T coefficient_of_gravity_ {};
@@ -552,7 +563,7 @@ private:
 	int collide_with_scope_ = -1;
 	int trigger_scope_ = 0;
 	int deactivate_count_ = 0;
-	simulator<T> * simulator_ = nullptr;
+	simulator<T, Q> * simulator_ = nullptr;
 	// Stable, monotonic id assigned by the simulator at add time. The contact
 	// solver canonicalizes each pair as a<b by this id rather than by raw
 	// pointer: heap addresses vary run-to-run (ASLR), and in low-precision
@@ -581,18 +592,18 @@ private:
 	touch touches_[max_touches];
 	int touch_count_ = 0;
 
-	std::vector<constraint<T> *> constraints_;
+	std::vector<constraint<T, Q> *> constraints_;
 
 	collision_fn collision_callback_;
 	collision_filter_fn collision_filter_;
 	void * user_data_ = nullptr;
 
-	friend class constraint<T>;
-	friend class shape<T>;
-	friend class simulator<T>;
+	friend class constraint<T, Q>;
+	friend class shape<T, Q>;
+	friend class simulator<T, Q>;
 };
 
-template <typename T> inline void solid<T>::set_position(const vec3<T> & pos) {
+template <typename T, typename Q> inline void solid<T, Q>::set_position(const vec3<T> & pos) {
 	set_position_direct(pos);
 	activate();
 }

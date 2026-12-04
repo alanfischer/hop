@@ -117,19 +117,19 @@ static bool button(Button &b) {
 // ---------------------------------------------------------------------------
 
 // Everything that touches the simulation, once per scalar type.
-template <typename T> struct demo {
+template <typename T, typename Q> struct demo {
 using V = hop::vec3<T>;
 
-// The BSP traceable (a verbatim hop-godot copy) casts through double, so it exists only
-// for floating-point scalars.
+// The BSP traceable (a hop-godot copy) casts positions through double, so it exists
+// only for a floating-point position scalar; the rotation scalar may be anything.
 static constexpr bool HAS_BSP = std::is_floating_point_v<T>;
 
 static T num(double d) { return ex::num<T>(d); }
-static double dbl(T v) { return ex::dbl(v); }
+template <typename X> static double dbl(X v) { return ex::dbl(v); } // T or the rotation scalar Q
 static V vec(double x, double y, double z) { return V(num(x), num(y), num(z)); }
 
 struct Gib {
-	std::shared_ptr<hop::solid<T>> solid;
+	std::shared_ptr<hop::solid<T, Q>> solid;
 	V half;            // half-extents of the box the collider spans
 	double radius = 0; // capsule only
 	bool capsule = false;
@@ -154,7 +154,7 @@ static V capsule_inertia(double half_len, double r, double m) {
 // raylib names its Matrix fields by ROW (m0,m4,m8,m12 is the first row) while storing
 // them column-major, which is what rlMultMatrixf wants. hop's mat3 is column-major too
 // and is addressed at(row, col).
-static Matrix to_matrix(const hop::mat3<T> &R, const V &p) {
+static Matrix to_matrix(const hop::mat3<Q> &R, const V &p) {
 	Matrix m = MatrixIdentity();
 	m.m0 = (float)dbl(R.at(0, 0)); m.m4 = (float)dbl(R.at(0, 1)); m.m8  = (float)dbl(R.at(0, 2)); m.m12 = (float)dbl(p.x);
 	m.m1 = (float)dbl(R.at(1, 0)); m.m5 = (float)dbl(R.at(1, 1)); m.m9  = (float)dbl(R.at(1, 2)); m.m13 = (float)dbl(p.y);
@@ -165,15 +165,15 @@ static Matrix to_matrix(const hop::mat3<T> &R, const V &p) {
 // ---------------------------------------------------------------------------
 
 struct World {
-	hop::simulator<T> sim;
-	std::shared_ptr<hop::solid<T>> floor;
+	hop::simulator<T, Q> sim;
+	std::shared_ptr<hop::solid<T, Q>> floor;
 	std::vector<uint8_t> blob;                       // kept alive for the traceable
 	std::vector<Gib> gibs;
 	bool bsp = true;
 
 	void build(bool use_bsp) {
 		gibs.clear();
-		sim = hop::simulator<T>();
+		sim = hop::simulator<T, Q>();
 		sim.set_gravity(vec(0, -GRAVITY, 0));
 		// hop-godot gives every dynamic body speculative contacts, so the demo must too
 		// or it is not reproducing the game's path.
@@ -182,7 +182,7 @@ struct World {
 		sim.set_config(config);
 
 		bsp = use_bsp;
-		floor = std::make_shared<hop::solid<T>>();
+		floor = std::make_shared<hop::solid<T, Q>>();
 		floor->set_infinite_mass();
 		floor->set_coefficient_of_gravity(T {});
 		hop::material<T> floor_mat;
@@ -197,9 +197,9 @@ struct World {
 				const double gs = FLOOR_HALF / SCALE;
 				const double mins[3] = { -gs, -gs, -64 }, maxs[3] = { gs, gs, 0 };
 				blob = bsp_blob::make_box_map(mins, maxs);
-				auto tr = std::make_unique<HopBspTraceable<T>>();
+				auto tr = std::make_unique<HopBspTraceable<T, Q>>();
 				tr->build(blob.data(), blob.size(), 0, (T)SCALE, hopbsp::BLOCK_SOLID);
-				floor->add_shape(std::make_shared<hop::shape<T>>(std::move(tr)));
+				floor->add_shape(std::make_shared<hop::shape<T, Q>>(std::move(tr)));
 				built = true;
 			}
 		}
@@ -208,7 +208,7 @@ struct World {
 			hop::aa_box<T> box;
 			box.mins = vec(-FLOOR_HALF, -1, -FLOOR_HALF);
 			box.maxs = vec(FLOOR_HALF, 0, FLOOR_HALF);
-			floor->add_shape(std::make_shared<hop::shape<T>>(box));
+			floor->add_shape(std::make_shared<hop::shape<T, Q>>(box));
 		}
 		sim.add_solid(floor);
 	}
@@ -220,7 +220,7 @@ struct World {
 			gib.capsule = capsules;
 			gib.half = vec(g.x * 0.5, g.y * 0.5, g.z * 0.5);
 
-			auto s = std::make_shared<hop::solid<T>>();
+			auto s = std::make_shared<hop::solid<T, Q>>();
 			if (capsules) {
 				// Same length, rounded off: radius from the thinner cross-section, so a
 				// bone stays a bone rather than becoming a sausage.
@@ -228,14 +228,14 @@ struct World {
 				const double hl = std::fmax(0.5 * g.x - r, 0.001);
 				gib.radius = r;
 				gib.half = vec(hl + r, r, r);
-				s->add_shape(std::make_shared<hop::shape<T>>(
+				s->add_shape(std::make_shared<hop::shape<T, Q>>(
 					hop::capsule<T>(vec(-hl, 0, 0), vec(2 * hl, 0, 0), num(r))));
 				s->set_inertia(capsule_inertia(hl, r, GIB_MASS));
 			} else {
 				hop::aa_box<T> b;
 				b.mins.set(-gib.half.x, -gib.half.y, -gib.half.z);
 				b.maxs.set(gib.half.x, gib.half.y, gib.half.z);
-				s->add_shape(std::make_shared<hop::shape<T>>(b));
+				s->add_shape(std::make_shared<hop::shape<T, Q>>(b));
 				s->set_inertia(box_inertia(gib.half, GIB_MASS));
 			}
 			s->set_mass(num(GIB_MASS));
@@ -249,11 +249,11 @@ struct World {
 
 			// A random attitude, and a tumble about an axis ACROSS the long axis — a
 			// thrown stick turns end over end.
-			hop::quat<T> q;
+			hop::quat<Q> q;
 			V axis = vec(frand(-1, 1), frand(-1, 1), frand(-1, 1));
 			if (dbl(hop::length(axis)) < 1e-3) axis = vec(0, 1, 0);
 			hop::mul(axis, num(1.0 / dbl(hop::length(axis))));
-			hop::set_quat_from_axis_angle(q, axis, num(frand(0, 6.28f)));
+			hop::set_quat_from_axis_angle(q, hop::vec3_cast<Q>(axis), ex::num<Q>(frand(0, 6.28f)));
 			s->set_orientation_from_quat(q);
 			s->set_angular_velocity(vec(frand(-4, 4), frand(6, 14), frand(-4, 4)));
 
@@ -318,7 +318,7 @@ static int selftest() {
 	const int FIRST_UNSTABLE = 3;
 	const V half = vec(0.060, 0.012, 0.035);  // the bone, half-extents
 
-	printf("Scalar: %s%s\n\n", ex::scalar_name<T>(),
+	printf("Scalar: %s%s\n\n", ex::scalar_name<T, Q>(),
 	       HAS_BSP ? "" : " (no BSP traceable in fixed point: BSP column is n/a)");
 	printf("A box resting on each floor, from five attitudes.\n");
 	printf("A real floor gives each face rest its own height; half-Y is %.4f, half-X %.4f.\n\n",
@@ -333,11 +333,11 @@ static int selftest() {
 		for (int c = 0; c < NCASES; ++c) {
 			World w;
 			w.build(/*use_bsp=*/floor_kind == 0);
-			auto s = std::make_shared<hop::solid<T>>();
+			auto s = std::make_shared<hop::solid<T, Q>>();
 			hop::aa_box<T> b;
 			b.mins.set(-half.x, -half.y, -half.z);
 			b.maxs.set(half.x, half.y, half.z);
-			s->add_shape(std::make_shared<hop::shape<T>>(b));
+			s->add_shape(std::make_shared<hop::shape<T, Q>>(b));
 			s->set_mass(num(GIB_MASS));
 			s->set_inertia(box_inertia(half, GIB_MASS));
 			hop::material<T> s_mat;
@@ -346,11 +346,11 @@ static int selftest() {
 			s_mat.restitution = T {};
 			s->set_material(s_mat);
 			s->set_position(vec(0, 0.35, 0));
-			hop::quat<T> q;
+			hop::quat<Q> q;
 			const Case & cs = cases[c];
 			const double inv = 1.0 / std::sqrt(cs.ax * cs.ax + cs.ay * cs.ay + cs.az * cs.az);
 			const V ax = vec(cs.ax * inv, cs.ay * inv, cs.az * inv);
-			hop::set_quat_from_axis_angle(q, ax, num(cs.angle));
+			hop::set_quat_from_axis_angle(q, hop::vec3_cast<Q>(ax), ex::num<Q>(cs.angle));
 			s->set_orientation_from_quat(q);
 			w.sim.add_solid(s);
 			for (int i = 0; i < 600; ++i) w.sim.update(num(DT));
@@ -358,7 +358,7 @@ static int selftest() {
 			slept[c][floor_kind] = !s->active();
 			// How far the body's own Y axis ended up from world up: 0 deg means it is
 			// lying flat, 90 means it is standing on a side.
-			const hop::mat3<T> &R = s->get_orientation();
+			const hop::mat3<Q> &R = s->get_orientation();
 			const double uy = dbl(R.at(1, 1));
 			tilt[c][floor_kind] = std::acos(std::fmax(-1.0, std::fmin(1.0, std::fabs(uy)))) * 180.0 / M_PI;
 		}
@@ -465,13 +465,13 @@ static int run_view() {
 
 		for (const Gib &g : world.gibs) {
 			const V p = g.solid->get_position();
-			const hop::mat3<T> &R = g.solid->get_orientation();
+			const hop::mat3<Q> &R = g.solid->get_orientation();
 			const Color c = g.solid->active() ? g.color
 			                                  : (Color){ 130, 130, 130, 255 };
 
 			if (g.capsule) {
 				// Endpoints of the spine, turned with the body.
-				V ax(R.at(0, 0), R.at(1, 0), R.at(2, 0));  // body +x in world
+				V ax = hop::vec3_cast<T>(hop::vec3<Q>(R.at(0, 0), R.at(1, 0), R.at(2, 0)));  // body +x in world
 				const double hl = dbl(g.half.x) - g.radius;
 				V a = p, bb = p;
 				V d = ax; hop::mul(d, num(hl));
@@ -518,7 +518,7 @@ static int run_view() {
 
 		// --- HUD ---
 		DrawRectangle(0, 0, 420, 232, Fade(BLACK, 0.55f));
-		DrawText(TextFormat("gibs on a BSP floor vs a box floor  [%s]", ex::scalar_name<T>()), 16, 16, 20, RAYWHITE);
+		DrawText(TextFormat("gibs on a BSP floor vs a box floor  [%s]", ex::scalar_name<T, Q>()), 16, 16, 20, RAYWHITE);
 
 		if (button(b_floor)) world.build(!world.bsp);
 		if (button(b_boxes)) world.spawn(false);
@@ -560,7 +560,7 @@ static int run_view() {
 			// which is the same support sum the trace now does. Lying flat this is
 			// half-Y; on end it is half-X. It used to be half-Y whatever the attitude.
 			const hop::aa_box<T> &lb = g.solid->get_local_bound();
-			const hop::mat3<T> &Rg = g.solid->get_orientation();
+			const hop::mat3<Q> &Rg = g.solid->get_orientation();
 			const double lh[3] = { 0.5 * dbl(lb.maxs.x - lb.mins.x),
 			                       0.5 * dbl(lb.maxs.y - lb.mins.y),
 			                       0.5 * dbl(lb.maxs.z - lb.mins.z) };
@@ -587,12 +587,12 @@ static int run_view() {
 }; // struct demo
 
 int main(int argc, char **argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv, ex::scalar_kind::double_);
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv, ex::scalar_kind::double_);
 	bool selftest = false;
 	for (int i = 1; i < argc; ++i)
 		if (strcmp(argv[i], "--selftest") == 0) selftest = true;
-	return ex::with_scalar(kind, [&](auto tag) {
-		using D = demo<typename decltype(tag)::type>;
+	return ex::with_scalars(kind, [&](auto tag, auto qtag) {
+		using D = demo<typename decltype(tag)::type, typename decltype(qtag)::type>;
 		return selftest ? D::selftest() : D::run_view();
 	});
 }

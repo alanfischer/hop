@@ -32,8 +32,8 @@ template <typename T> static Vector3 to_raylib(const hop::vec3<T> & v) {
 // Draw a box by its 8 orientation-transformed world corners: faces (translucent,
 // both windings so nothing culls) + bright wire edges. Reading the tilt off the
 // real transformed geometry avoids any matrix-stack / axis-swap ambiguity.
-template <typename T>
-static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<T> & R,
+template <typename T, typename Q>
+static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<Q> & R,
                               const hop::vec3<T> & half, Color face, Color wire) {
 	Vector3 c[8];
 	for (int i = 0; i < 8; ++i) {
@@ -65,17 +65,17 @@ static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<T> & R,
 				DrawLine3D(c[i], c[i ^ b], wire);
 }
 
-template <typename T> static void run() {
+template <typename T, typename Q> static void run() {
 	using tr = hop::scalar_traits<T>;
 	const T zero = T {};
 
-	hop::simulator<T> sim; // default gravity -Z
+	hop::simulator<T, Q> sim; // default gravity -Z
 
 	// Floor: an infinite-mass box, top face at z=0.
-	auto floor = std::make_shared<hop::solid<T>>();
+	auto floor = std::make_shared<hop::solid<T, Q>>();
 	floor->set_infinite_mass();
 	floor->set_coefficient_of_gravity(zero);
-	floor->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(
+	floor->add_shape(std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>(
 	    hop::vec3<T>(-tr::from_int(6), -tr::from_int(6), -tr::one()),
 	    hop::vec3<T>(tr::from_int(6), tr::from_int(6), zero))));
 	floor->set_position(hop::vec3<T>());
@@ -83,12 +83,12 @@ template <typename T> static void run() {
 
 	const hop::vec3<T> half(tr::half(), tr::half(), tr::half());
 	auto unit_box = [&]() {
-		return std::make_shared<hop::shape<T>>(hop::aa_box<T>(
+		return std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>(
 		    hop::vec3<T>(-tr::half(), -tr::half(), -tr::half()),
 		    hop::vec3<T>(tr::half(), tr::half(), tr::half())));
 	};
-	auto drop = [&](const hop::vec3<T> & pos, const hop::mat3<T> & R) {
-		auto s = std::make_shared<hop::solid<T>>();
+	auto drop = [&](const hop::vec3<T> & pos, const hop::mat3<Q> & R) {
+		auto s = std::make_shared<hop::solid<T, Q>>();
 		s->set_mass(tr::one());
 		hop::material<T> s_mat;
 		s_mat.restitution = tr::from_milli(50); // settle, don't bounce
@@ -102,16 +102,18 @@ template <typename T> static void run() {
 		return s;
 	};
 
-	hop::mat3<T> identity;
-	hop::mat3<T> diamond, corner;
+	hop::mat3<Q> identity;
+	hop::mat3<Q> diamond, corner;
 	// 45° about Y (hop up-in-plane is Z; Y rotation tilts the X-Z cross-section
 	// into a diamond resting on its edge).
-	hop::set_mat3_from_axis_angle(diamond, hop::vec3<T>(zero, tr::one(), zero),
-	                              tr::from_milli(785)); // ~π/4
+	// The rotations are built in the rotation scalar Q.
+	using qtr = hop::scalar_traits<Q>;
+	hop::set_mat3_from_axis_angle(diamond, hop::vec3<Q>(Q {}, qtr::one(), Q {}),
+	                              qtr::from_milli(785)); // ~π/4
 	// Tilt about a diagonal axis so it lands on a corner/edge.
-	hop::vec3<T> diag(tr::one(), tr::one(), zero);
-	hop::normalize_carefully(diag, tr::from_milli(1));
-	hop::set_mat3_from_axis_angle(corner, diag, tr::from_milli(700));
+	hop::vec3<Q> diag(qtr::one(), qtr::one(), Q {});
+	hop::normalize_carefully(diag, qtr::from_milli(1));
+	hop::set_mat3_from_axis_angle(corner, diag, qtr::from_milli(700));
 
 	auto ctrl = drop(hop::vec3<T>(-tr::from_int(2), zero, tr::from_int(3)), identity);
 	auto dia = drop(hop::vec3<T>(zero, zero, tr::from_int(3)), diamond);
@@ -120,7 +122,7 @@ template <typename T> static void run() {
 	// A freely-spinning box. Finite (asymmetric) inertia + an initial ω about a
 	// tilted axis → hop integrates its orientation and it tumbles in place.
 	// Gravity off and collision off, so it just spins.
-	auto spinner = std::make_shared<hop::solid<T>>();
+	auto spinner = std::make_shared<hop::solid<T, Q>>();
 	spinner->set_mass(tr::one());
 	spinner->set_inertia(hop::vec3<T>(tr::one(), tr::two(), tr::from_int(3))); // asymmetric → visible wobble
 	spinner->set_coefficient_of_gravity(zero);
@@ -166,7 +168,7 @@ template <typename T> static void run() {
 		EndMode3D();
 
 		DrawText("static orientation in collision + dynamic spin", 14, 12, 20, RAYWHITE);
-		DrawText(TextFormat("scalar: %s   |   gray=axis-aligned (rests z=0.50)", ex::scalar_name<T>()),
+		DrawText(TextFormat("scalar: %s   |   gray=axis-aligned (rests z=0.50)", ex::scalar_name<T, Q>()),
 		         14, 38, 16, LIGHTGRAY);
 		DrawText(TextFormat("red 45 deg balances on edge: center z=%.3f (AABB would be 0.500)",
 		                    (double)hop::scalar_traits<T>::to_float(dia->get_position().z)),
@@ -179,7 +181,7 @@ template <typename T> static void run() {
 }
 
 int main(int argc, char ** argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
-	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
+	ex::with_scalars(kind, [](auto tag, auto qtag) { run<typename decltype(tag)::type, typename decltype(qtag)::type>(); });
 	return 0;
 }
