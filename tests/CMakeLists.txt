@@ -138,4 +138,8 @@ add_test(NAME test_mesh_sweeps COMMAND test_mesh_sweeps)
 # simulator<T, Q>: positions in T, orientations in Q, and the mixed arithmetic between them.
 add_executable(test_mixed_scalar test_mixed_scalar.cpp)
 target_link_libraries(test_mixed_scalar PRIVATE hop)
+# It instantiates every class for ten pairings: past MSVC's default section limit.
+if(MSVC)
+    target_compile_options(test_mixed_scalar PRIVATE /bigobj)
+endif()
 add_test(NAME test_mixed_scalar COMMAND test_mixed_scalar)
