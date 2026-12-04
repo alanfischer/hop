@@ -4,7 +4,7 @@
 // Usage: headless_scalars [--dt <seconds>] [--seconds <s>]
 //
 // A simulator<T, Q> keeps positions, velocities and masses in T and orientations in Q.
-// This runs a few scenes in every pairing listed in main() and reports, per pairing:
+// This runs a few scenes in every pairing (all 36) and reports, per pairing:
 //
 //   spin°   free isotropic spin for 60 s (ω = 1.2 rad/s about a tilted axis, no
 //           contacts): worst angle between the body's orientation and the exact
@@ -225,18 +225,24 @@ int main(int argc, char ** argv) {
 	}
 	std::printf("step %.4f s, bounce %.0f s\n\n", dt_s, seconds);
 	std::printf("%-20s %8s %6s %7s %8s %8s %5s %8s\n", "position / rotation", "spin°", "rate", "escaped", "energy", "sink mm", "lost", "carried");
-	row<double, double>();
-	row<float, float>();
-	row<float, double>();
-	row<hop::fixed32, hop::fixed32>();
-	row<hop::fixed16, hop::fixed16>();
-	row<hop::fixed16, hop::fixed32>();
-	row<hop::fixed12, hop::fixed12>();
-	row<hop::fixed12, hop::fixed16>();
-	row<hop::fixed12, hop::fixed32>();
-	row<hop::fixed8, hop::fixed8>();
-	row<hop::fixed8, hop::fixed12>();
-	row<hop::fixed8, hop::fixed16>();
-	row<hop::fixed8, hop::fixed32>();
+	// Every pairing: each position scalar with each rotation scalar, its own first.
+	auto each = [](auto f) {
+		f(double {});
+		f(float {});
+		f(hop::fixed32 {});
+		f(hop::fixed16 {});
+		f(hop::fixed12 {});
+		f(hop::fixed8 {});
+	};
+	each([&](auto t) {
+		using T = decltype(t);
+		row<T, T>();
+		each([&](auto q) {
+			using Q = decltype(q);
+			if constexpr (!std::is_same_v<T, Q>)
+				row<T, Q>();
+		});
+		std::printf("\n");
+	});
 	return 0;
 }

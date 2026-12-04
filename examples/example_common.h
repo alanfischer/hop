@@ -11,14 +11,14 @@
 //   --fixed    same as --fixed16
 //
 // That is the position scalar: positions, velocities, masses. Orientations can be
-// kept in a second, more precise one (simulator<T, Q>; see hop/math/mixed.h):
+// kept in a second one, usually more precise (simulator<T, Q>; see hop/math/mixed.h):
 //
-//   --rot-double, --rot-fixed12, --rot-fixed16, --rot-fixed32
+//   --rot-float, --rot-double, --rot-fixed8, --rot-fixed12, --rot-fixed16, --rot-fixed32
 //
-// Without one, rotation uses the position scalar, as hop always has. Only pairings
-// whose rotation scalar is at least as precise as the position scalar are built
-// (fixed8 with fixed12/16/32, fixed12 with fixed16/32, fixed16 with fixed32, float
-// with double); scalar_pairs_usage() lists them.
+// Without one, rotation uses the position scalar, as hop always has. Every pairing
+// is built (36 simulators per example), including the unpromising ones such as a
+// rotation scalar coarser than the position scalar, or floating point beside fixed
+// point (which gives up cross-platform determinism): the flags are there to try.
 //
 // The flags may appear anywhere on the command line; parse_scalars() removes them
 // from argv, so an example's own argument handling (including positional
@@ -83,8 +83,7 @@ template <typename T, typename Q> const char * scalar_name() {
 
 inline const char * scalar_usage() { return "--float | --double | --fixed8 | --fixed12 | --fixed16 | --fixed32 | --fixed (= --fixed16)"; }
 inline const char * scalar_pairs_usage() {
-	return "rotation: --rot-double (with --float), --rot-fixed12 (with --fixed8), --rot-fixed16 (with --fixed8, --fixed12), "
-	       "--rot-fixed32 (with --fixed8, --fixed12, --fixed16)";
+	return "--rot-float | --rot-double | --rot-fixed8 | --rot-fixed12 | --rot-fixed16 | --rot-fixed32 (default: the position scalar)";
 }
 
 // Reads and removes any scalar flag from argv (argc is updated to match).
@@ -168,30 +167,9 @@ inline scalar_pair parse_scalars(int & argc, char ** argv, scalar_kind def = sca
 	return { pos, rot_given ? rot : pos };
 }
 
-// Calls f(scalar_tag<T>{}, scalar_tag<Q>{}) for the pairing `kinds` names. A pairing
-// that is not built prints the ones that are and exits.
+// Calls f(scalar_tag<T>{}, scalar_tag<Q>{}) for the pairing `kinds` names.
 template <typename F> auto with_scalars(scalar_pair kinds, F && f) {
-	using K = scalar_kind;
-	if (kinds.rotation != kinds.position) {
-		const K p = kinds.position, r = kinds.rotation;
-		if (p == K::float_ && r == K::double_)
-			return f(scalar_tag<float> {}, scalar_tag<double> {});
-		if (p == K::fixed8 && r == K::fixed12)
-			return f(scalar_tag<hop::fixed8> {}, scalar_tag<hop::fixed12> {});
-		if (p == K::fixed8 && r == K::fixed16)
-			return f(scalar_tag<hop::fixed8> {}, scalar_tag<hop::fixed16> {});
-		if (p == K::fixed8 && r == K::fixed32)
-			return f(scalar_tag<hop::fixed8> {}, scalar_tag<hop::fixed32> {});
-		if (p == K::fixed12 && r == K::fixed16)
-			return f(scalar_tag<hop::fixed12> {}, scalar_tag<hop::fixed16> {});
-		if (p == K::fixed12 && r == K::fixed32)
-			return f(scalar_tag<hop::fixed12> {}, scalar_tag<hop::fixed32> {});
-		if (p == K::fixed16 && r == K::fixed32)
-			return f(scalar_tag<hop::fixed16> {}, scalar_tag<hop::fixed32> {});
-		std::fprintf(stderr, "that position/rotation pairing is not built; %s\n", scalar_pairs_usage());
-		std::exit(2);
-	}
-	return with_scalar(kinds.position, [&](auto tag) { return f(tag, tag); });
+	return with_scalar(kinds.position, [&](auto t) { return with_scalar(kinds.rotation, [&](auto q) { return f(t, q); }); });
 }
 
 // A literal in any scalar type: ex::num<T>(0.75). Fixed-point goes through

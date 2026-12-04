@@ -1488,9 +1488,10 @@ private:
 			static const int COL[3] = { 0, 2, 1 };  // gs x,y,z <- Godot local x,z,y
 			for (int j = 0; j < 3; ++j) {
 				const int c = COL[j];
-				b.axis[0][j] = -(double)Rm.at(0, c);
-				b.axis[1][j] = (double)Rm.at(2, c);
-				b.axis[2][j] = (double)Rm.at(1, c);
+				// Through hop's scalar_cast: the rotation scalar may be fixed point.
+				b.axis[0][j] = -hop::scalar_cast<double>(Rm.at(0, c));
+				b.axis[1][j] = hop::scalar_cast<double>(Rm.at(2, c));
+				b.axis[2][j] = hop::scalar_cast<double>(Rm.at(1, c));
 			}
 		}
 		b.oriented = true;
