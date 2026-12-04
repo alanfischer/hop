@@ -18,8 +18,8 @@
 
 namespace hop {
 
-template <typename T>
-class trimesh_traceable : public traceable<T> {
+template <typename T, typename Q = T>
+class trimesh_traceable : public traceable<T, Q> {
 	using tr = hop::scalar_traits<T>;
 
 public:
@@ -88,7 +88,7 @@ public:
 		result = total_bound_;
 	}
 
-	void trace_segment(hop::collision<T> & result,
+	void trace_segment(hop::collision<T, Q> & result,
 	                   const hop::vec3<T> & position,
 	                   const hop::mat3<T> & orientation,
 	                   const hop::segment<T> & seg,
@@ -135,8 +135,8 @@ public:
 		});
 	}
 
-	int trace_solid(hop::collision<T> out[], int max_out,
-	                hop::solid<T> * s,
+	int trace_solid(hop::collision<T, Q> out[], int max_out,
+	                hop::solid<T, Q> * s,
 	                const hop::vec3<T> & position,
 	                const hop::mat3<T> & orientation,
 	                const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {

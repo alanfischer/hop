@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hop/fwd.h>
+
 #include <hop/collision.h>
 #include <hop/math/mat3.h>
 #include <hop/math/segment.h>
@@ -7,7 +9,6 @@
 
 namespace hop {
 
-template <typename T> class solid;
 
 // Interface for custom collision geometry that a solid can be swept against.
 //
@@ -93,7 +94,7 @@ template <typename T> class solid;
 // FEATURE ID: on a hit, set `result.user_id` to whatever names the feature hit (a
 // triangle index, a cell, a pointer). It is the value `query.accepts` is asked
 // about; hop never reads it.
-template <typename T> class traceable {
+template <typename T, typename Q> class traceable {
 public:
 	virtual ~traceable() = default;
 	virtual void get_bound(aa_box<T> & result) = 0;
@@ -101,10 +102,10 @@ public:
 	// shape_local_rotation). The geometry is authored in the traceable's local
 	// frame; implementors transform the query into that frame with its transpose
 	// and map results back. Identity (the common case) is an exact no-op.
-	virtual void trace_segment(collision<T> & result, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
+	virtual void trace_segment(collision<T, Q> & result, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
 	                           const trace_query & query) = 0;
 	// Fills out[0..count) and returns count, at most max_out; see SEVERAL SURFACES.
-	virtual int trace_solid(collision<T> out[], int max_out, solid<T> * s, const vec3<T> & position,
+	virtual int trace_solid(collision<T, Q> out[], int max_out, solid<T, Q> * s, const vec3<T> & position,
 	                        const mat3<T> & orientation, const segment<T> & seg, T margin,
 	                        const trace_query & query) = 0;
 };

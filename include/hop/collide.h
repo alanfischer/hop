@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hop/fwd.h>
+
 #include <hop/collision.h>
 #include <hop/math/bounding.h>
 #include <hop/math/gjk.h>
@@ -26,8 +28,8 @@
 
 namespace hop {
 
-template <typename T>
-void trace_aa_box(collision<T> & c, const segment<T> & seg, const aa_box<T> & box) {
+template <typename T, typename Q>
+void trace_aa_box(collision<T, Q> & c, const segment<T> & seg, const aa_box<T> & box) {
 	if (test_inside(box, seg.origin)) {
 		T dix = scalar_traits<T>::abs(seg.origin.x - box.mins.x);
 		T diy = scalar_traits<T>::abs(seg.origin.y - box.mins.y);
@@ -85,8 +87,8 @@ void trace_aa_box(collision<T> & c, const segment<T> & seg, const aa_box<T> & bo
 // starts touching is blocked only if it heads INTO the sphere, as in trace_aa_box.
 // Margin-shell discovery (speculative) passes false and keeps reporting a contact the
 // mover is not leaving by more than epsilon — that is what discovering it means.
-template <typename T>
-void trace_sphere(collision<T> & c, const segment<T> & seg, const sphere<T> & sph, T epsilon, bool exact = false) {
+template <typename T, typename Q>
+void trace_sphere(collision<T, Q> & c, const segment<T> & seg, const sphere<T> & sph, T epsilon, bool exact = false) {
 	using tr = scalar_traits<T>;
 	if (test_inside(sph, seg.origin)) {
 		vec3<T> n;
@@ -119,8 +121,8 @@ void trace_sphere(collision<T> & c, const segment<T> & seg, const sphere<T> & sp
 	}
 }
 
-template <typename T>
-void trace_capsule(collision<T> & c, const segment<T> & seg, const capsule<T> & cap, T epsilon, bool exact = false) {
+template <typename T, typename Q>
+void trace_capsule(collision<T, Q> & c, const segment<T> & seg, const capsule<T> & cap, T epsilon, bool exact = false) {
 	vec3<T> p1, p2;
 	segment<T> s;
 	s.origin.set(cap.origin);
@@ -131,8 +133,8 @@ void trace_capsule(collision<T> & c, const segment<T> & seg, const capsule<T> & 
 	trace_sphere(c, seg, sph, epsilon, exact);
 }
 
-template <typename T>
-void trace_capsule_capsule(collision<T> & c,
+template <typename T, typename Q>
+void trace_capsule_capsule(collision<T, Q> & c,
                            const segment<T> & seg,
                            const vec3<T> & base,
                            const vec3<T> & D1,
@@ -154,7 +156,7 @@ void trace_capsule_capsule(collision<T> & c,
 	c.time = one;
 
 	capsule<T> edge_cap;
-	collision<T> edge_col;
+	collision<T, Q> edge_col;
 	auto trace_edge = [&](const vec3<T> & origin, const vec3<T> & dir) {
 		edge_cap.set(origin, dir, radius);
 		edge_col.reset();
@@ -284,8 +286,8 @@ void trace_capsule_capsule(collision<T> & c,
 	}
 }
 
-template <typename T>
-void trace_convex_solid(collision<T> & c, const segment<T> & seg, const convex_solid<T> & cs, T epsilon) {
+template <typename T, typename Q>
+void trace_convex_solid(collision<T, Q> & c, const segment<T> & seg, const convex_solid<T> & cs, T epsilon) {
 	using tr = scalar_traits<T>;
 	const T one = tr::one();
 	T zero_val {};
@@ -405,8 +407,8 @@ void build_convex_convex_minkowski(convex_solid<T> & out, const convex_solid<T> 
 //
 // Forward: sh1 is primitive, sh2 is convex. sh1_offset is sh1's reference
 // point in s1's local frame (already includes lp1).
-template <typename T>
-void trace_forward_convex(collision<T> & col,
+template <typename T, typename Q>
+void trace_forward_convex(collision<T, Q> & col,
                           const segment<T> & seg,
                           const vec3<T> & s2_position,
                           const vec3<T> & lp2,
@@ -430,8 +432,8 @@ void trace_forward_convex(collision<T> & col,
 // Inverted: sh1 is convex, sh2 is primitive. Traces sh2's reference point
 // backwards against sh1's convex. sh2_offset is sh2's reference point in
 // s2's local frame (does NOT include lp_delta — helper adds it).
-template <typename T>
-void trace_inverted_convex(collision<T> & col,
+template <typename T, typename Q>
+void trace_inverted_convex(collision<T, Q> & col,
                            const segment<T> & seg,
                            const vec3<T> & s1_position,
                            const vec3<T> & s2_position,
@@ -446,7 +448,7 @@ void trace_inverted_convex(collision<T> & col,
 	sub(tmp.origin, s1_position);
 	add(tmp.origin, lp_delta);
 	add(tmp.origin, sh2_offset);
-	collision<T> icol;
+	collision<T, Q> icol;
 	icol.time = tr::one();
 	trace_convex_solid(icol, tmp, inflated_cs, epsilon);
 	if (icol.time < tr::one()) {
@@ -509,8 +511,8 @@ inline void convex_from_box(convex_solid<T> & out, const aa_box<T> & b) {
 // caller's scratch (six planes); a convex_solid is returned as-is. Lets the rounded
 // backstops below serve both, so a rotated box and a rotated convex get the same
 // orientation-aware treatment.
-template <typename T>
-inline const convex_solid<T> & polytope_of(const shape<T> * sh, convex_solid<T> & scratch) {
+template <typename T, typename Q>
+inline const convex_solid<T> & polytope_of(const shape<T, Q> * sh, convex_solid<T> & scratch) {
 	if (sh->get_type() == shape_type::box) {
 		convex_from_box(scratch, sh->get_box());
 		return scratch;
@@ -527,9 +529,9 @@ inline const convex_solid<T> & polytope_of(const shape<T> * sh, convex_solid<T> 
 // placement (Ri = solid_orientation · shape_local_rotation; base = solid_position
 // + solid_orientation · local_position). Under identity orientations this is
 // translation alone, bit for bit.
-template <typename T>
-void trace_rounded_convex_forward(collision<T> & col, const segment<T> & seg,
-                                  solid<T> * s1, solid<T> * s2, shape<T> * sh1, shape<T> * sh2,
+template <typename T, typename Q>
+void trace_rounded_convex_forward(collision<T, Q> & col, const segment<T> & seg,
+                                  solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
                                   const vec3<T> & lp1, const vec3<T> & lp2, T margin, T epsilon) {
 	const bool is_capsule = sh1->get_type() == shape_type::capsule;
 	const T radius = is_capsule ? sh1->get_capsule().radius : sh1->get_sphere().radius;
@@ -553,9 +555,9 @@ void trace_rounded_convex_forward(collision<T> & col, const segment<T> & seg,
 	trace_forward_convex(col, seg, s2->get_position(), lp2w, cs, sh1_offset, epsilon);
 }
 
-template <typename T>
-void trace_rounded_convex_inverted(collision<T> & col, const segment<T> & seg,
-                                   solid<T> * s1, solid<T> * s2, shape<T> * sh1, shape<T> * sh2,
+template <typename T, typename Q>
+void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg,
+                                   solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
                                    const vec3<T> & lp1, const vec3<T> & lp2, T margin, T epsilon) {
 	const bool is_capsule = sh2->get_type() == shape_type::capsule;
 	const T radius = is_capsule ? sh2->get_capsule().radius : sh2->get_sphere().radius;
@@ -584,8 +586,8 @@ void trace_rounded_convex_inverted(collision<T> & col, const segment<T> & seg,
 // `n` points from this shape's solid toward the partner, so centre + n*radius is the
 // point that touches. A capsule contributes whichever end of its segment lies further
 // along n. Needed because the polytope side cannot answer this — see the caller.
-template <typename T>
-inline void rounded_contact_point(const solid<T> * s, const shape<T> * sh, const vec3<T> & lp,
+template <typename T, typename Q>
+inline void rounded_contact_point(const solid<T, Q> * s, const shape<T, Q> * sh, const vec3<T> & lp,
                                   const vec3<T> & n, vec3<T> & out) {
 	mat3<T> R;
 	mul(R, s->get_orientation(), sh->get_local_rotation());
@@ -619,8 +621,8 @@ inline void rounded_contact_point(const solid<T> * s, const shape<T> * sh, const
 // frame. Sphere/capsule contribute only their skeleton (point/segment); their
 // radius is handled by gjk_sweep as a combined margin. Shape-type dispatch that
 // keeps math/gjk.h shape-agnostic.
-template <typename T>
-inline void gjk_local_support(vec3<T> & out, const shape<T> * sh, const vec3<T> & dir) {
+template <typename T, typename Q>
+inline void gjk_local_support(vec3<T> & out, const shape<T, Q> * sh, const vec3<T> & dir) {
 	switch (sh->get_type()) {
 		case shape_type::box:
 			support(out, sh->get_box(), dir);
@@ -645,8 +647,8 @@ inline void gjk_local_support(vec3<T> & out, const shape<T> * sh, const vec3<T> 
 }
 
 // World support, axis-aligned (no rotation): base = solid_position + local_position.
-template <typename T>
-inline void gjk_core_support(vec3<T> & out, const shape<T> * sh, const vec3<T> & base, const vec3<T> & dir) {
+template <typename T, typename Q>
+inline void gjk_core_support(vec3<T> & out, const shape<T, Q> * sh, const vec3<T> & base, const vec3<T> & dir) {
 	gjk_local_support(out, sh, dir);
 	add(out, base);
 }
@@ -656,8 +658,8 @@ inline void gjk_core_support(vec3<T> & out, const shape<T> * sh, const vec3<T> &
 // R·support_local(Rᵀ·d) + base. Used when a solid and/or shape carries a static
 // rotation; the result is in world space, so GJK runs unchanged and its normal
 // comes out world-space too (no post-rotation needed).
-template <typename T>
-inline void gjk_core_support(vec3<T> & out, const shape<T> * sh, const mat3<T> & R, const mat3<T> & Rt,
+template <typename T, typename Q>
+inline void gjk_core_support(vec3<T> & out, const shape<T, Q> * sh, const mat3<T> & R, const mat3<T> & Rt,
                              const vec3<T> & base, const vec3<T> & dir) {
 	vec3<T> ld, ls;
 	mul(ld, Rt, dir);
@@ -666,8 +668,8 @@ inline void gjk_core_support(vec3<T> & out, const shape<T> * sh, const mat3<T> &
 	add(out, base);
 }
 
-template <typename T>
-inline T gjk_core_radius(const shape<T> * sh) {
+template <typename T, typename Q>
+inline T gjk_core_radius(const shape<T, Q> * sh) {
 	switch (sh->get_type()) {
 		case shape_type::sphere:
 			return sh->get_sphere().radius;
@@ -951,16 +953,16 @@ inline bool convex_face_core_closest(const convex_solid<T> & cs, const vec3<T> &
 // whether it is a real rotation. The cached flags settle the common unturned case
 // without touching R (leave it identity); a product of two rotations can still come
 // out identity, so that case is checked too.
-template <typename T> inline bool shape_world_rotation(mat3<T> & R, const solid<T> * s, const shape<T> * sh) {
+template <typename T, typename Q> inline bool shape_world_rotation(mat3<T> & R, const solid<T, Q> * s, const shape<T, Q> * sh) {
 	if (!s->is_oriented() && !sh->is_rotated())
 		return false;
 	mul(R, s->get_orientation(), sh->get_local_rotation());
 	return R != mat3<T>();
 }
 
-template <typename T>
-inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
-                                  solid<T> * s1, solid<T> * s2, shape<T> * sh1, shape<T> * sh2,
+template <typename T, typename Q>
+inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
+                                  solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
                                   const vec3<T> & lp1, const vec3<T> & lp2,
                                   T margin, T epsilon, bool discovery = false) {
 	using tr = scalar_traits<T>;
@@ -1003,8 +1005,8 @@ inline bool trace_pair_gjk(collision<T> & col, const segment<T> & seg,
 		// target. The analytic closest points return the axis outward from the polytope
 		// toward the rounded core, so when the polytope is the mover we negate it
 		// (conservative_advance wants outward from B(target) toward A).
-		shape<T> * rsh = poly_is_target ? sh1 : sh2;
-		const shape<T> * psh = poly_is_target ? sh2 : sh1;
+		shape<T, Q> * rsh = poly_is_target ? sh1 : sh2;
+		const shape<T, Q> * psh = poly_is_target ? sh2 : sh1;
 		const bool is_box = psh->get_type() == shape_type::box;
 		const mat3<T> & Rp = poly_is_target ? Rb : Ra;
 		const mat3<T> & Rr = poly_is_target ? Ra : Rb;
@@ -1202,8 +1204,8 @@ private:
 // vertices/plane-normals, and edge directions as the deduplicated pairwise cross
 // products of its face normals (a safe superset of its true edge directions — see
 // header note).
-template <typename T>
-inline void build_world_polytope(world_polytope<T> & wp, const shape<T> * sh,
+template <typename T, typename Q>
+inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
                                  const mat3<T> & R, const vec3<T> & base, T epsilon) {
 	using tr = scalar_traits<T>;
 	wp.verts.clear();
@@ -1415,9 +1417,9 @@ inline void sweep_cso(gjk_sweep_result<T> & res, convex_solid<T> & cso, const ve
 // (Ri = solid_orientation · shape_local_rotation; base = solid_position +
 // solid_orientation · local_position), builds N relative to the mover's reference
 // (seg.origin) so support magnitudes stay shape-local, then sweeps t·dir through N.
-template <typename T>
-inline void trace_pair_oriented_polytope(collision<T> & col, const segment<T> & seg,
-                                         solid<T> * s1, solid<T> * s2, shape<T> * sh1, shape<T> * sh2,
+template <typename T, typename Q>
+inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T> & seg,
+                                         solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
                                          const vec3<T> & lp1, const vec3<T> & lp2, T margin, T epsilon,
                                          bool discovery = false) {
 	using tr = scalar_traits<T>;
@@ -1471,9 +1473,9 @@ inline void trace_pair_oriented_polytope(collision<T> & col, const segment<T> & 
 // True when any of the pair's solid orientations or shape local rotations is
 // non-identity, i.e. the axis-aligned fast paths would be wrong. Four cached flags,
 // so the identity polytope path stays cheap.
-template <typename T>
-inline bool pair_is_oriented(const solid<T> * s1, const solid<T> * s2,
-                             const shape<T> * sh1, const shape<T> * sh2) {
+template <typename T, typename Q>
+inline bool pair_is_oriented(const solid<T, Q> * s1, const solid<T, Q> * s2,
+                             const shape<T, Q> * sh1, const shape<T, Q> * sh2) {
 	return s1->is_oriented() || s2->is_oriented() || sh1->is_rotated() || sh2->is_rotated();
 }
 
@@ -1529,8 +1531,8 @@ inline uint32_t manifold_feature_id(bool ref_is_partner, int shape_a, int shape_
 // (R·local + base). Boxes give their six faces exactly; a convex_solid gives the plane
 // most aligned with dir and the vertices lying on it, wound about the normal. Returns
 // false for a shape that has no faces (sphere, capsule, traceable) or a degenerate one.
-template <typename T>
-inline bool build_support_face(manifold_face<T> & out, const shape<T> * sh, const mat3<T> & R,
+template <typename T, typename Q>
+inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, const mat3<T> & R,
                                const vec3<T> & base, const vec3<T> & dir, T epsilon) {
 	using tr = scalar_traits<T>;
 	out.count = 0;
@@ -1678,9 +1680,9 @@ inline bool build_support_face(manifold_face<T> & out, const shape<T> * sh, cons
 // always will; no clipping scheme changes that, so those return 0 and are left to the
 // single-contact path and to rolling resistance, which is a different mechanism for a
 // different problem (see the rolling-friction coefficient).
-template <typename T>
+template <typename T, typename Q>
 inline int build_contact_witnesses(vec3<T> * out, int max_out, int * tags, int & face_index,
-                                   const shape<T> * sh, const mat3<T> & R, const vec3<T> & base,
+                                   const shape<T, Q> * sh, const mat3<T> & R, const vec3<T> & base,
                                    const vec3<T> & n, T epsilon) {
 	using tr = scalar_traits<T>;
 	face_index = 0;
@@ -1906,10 +1908,10 @@ inline int reduce_manifold(contact_point<T> * pts, int count, int keep) {
 // narrowphase already computed. `n` runs from s2 toward s1 (partner → self), the
 // convention a touch slot stores. Points are produced in the frame of `origin` (the
 // mover's position) and returned in world space. Returns how many were written.
-template <typename T>
+template <typename T, typename Q>
 inline int clip_manifold(contact_point<T> * out, int max_out,
-                         const shape<T> * sh1, const mat3<T> & R1, const vec3<T> & base1, int shape_index_1,
-                         const shape<T> * sh2, const mat3<T> & R2, const vec3<T> & base2, int shape_index_2,
+                         const shape<T, Q> * sh1, const mat3<T> & R1, const vec3<T> & base1, int shape_index_1,
+                         const shape<T, Q> * sh2, const mat3<T> & R2, const vec3<T> & base2, int shape_index_2,
                          const vec3<T> & n, const vec3<T> & origin, T keep_gap, T epsilon) {
 	using tr = scalar_traits<T>;
 	if (max_out <= 0)
@@ -1991,12 +1993,12 @@ inline int clip_manifold(contact_point<T> * out, int max_out,
 //
 // `n` runs from the geometry toward the mover; `depth` only sets how far clear of the
 // surface the probes start.
-template <typename T>
+template <typename T, typename Q>
 inline int manifold_for_traceable(contact_point<T> * out, int max_out,
                                   const vec3<T> & n, T depth,
-                                  const shape<T> * mover_shape, const mat3<T> & mover_R,
+                                  const shape<T, Q> * mover_shape, const mat3<T> & mover_R,
                                   const vec3<T> & mover_base, int mover_shape_index,
-                                  traceable<T> * geom, const vec3<T> & geom_position,
+                                  traceable<T, Q> * geom, const vec3<T> & geom_position,
                                   const mat3<T> & geom_orientation, int geom_shape_index,
                                   const vec3<T> & origin, T margin, T epsilon,
                                   const trace_query & query) {
@@ -2030,7 +2032,7 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 	const T same_surface = tr::from_milli(700);  // within ~45 degrees of the contact normal
 
 	// A probe that finds the same surface under `world_point` fills `hit`.
-	collision<T> hit;
+	collision<T, Q> hit;
 	auto supported = [&](const vec3<T> & world_point) {
 		segment<T> probe;
 		vec3<T> up;
@@ -2073,7 +2075,7 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 		vec3<T> in = held[i] ? world_vert[i] : world_vert[j];
 		vec3<T> out_v = held[i] ? world_vert[j] : world_vert[i];
 		bool found = false;
-		collision<T> best;
+		collision<T, Q> best;
 		for (int k = 0; k < 10; ++k) {
 			vec3<T> mid;
 			add(mid, in, out_v);
@@ -2105,10 +2107,10 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 // TESTED against the reference face's side planes instead of clipped to it. A witness
 // past the edge of the face has no support under it and is dropped, exactly as a clipped
 // vertex would be.
-template <typename T>
+template <typename T, typename Q>
 inline int witnesses_against_face(contact_point<T> * out, int max_out,
-                                  const shape<T> * sh1, const mat3<T> & R1, const vec3<T> & base1, int shape_index_1,
-                                  const shape<T> * sh2, const mat3<T> & R2, const vec3<T> & base2, int shape_index_2,
+                                  const shape<T, Q> * sh1, const mat3<T> & R1, const vec3<T> & base1, int shape_index_1,
+                                  const shape<T, Q> * sh2, const mat3<T> & R2, const vec3<T> & base2, int shape_index_2,
                                   const vec3<T> & n, const vec3<T> & origin, T keep_gap, T epsilon) {
 	using tr = scalar_traits<T>;
 	if (max_out <= 0)
@@ -2179,10 +2181,10 @@ inline void flip_manifold_normals(contact_point<T> * pts, int count) {
 // Which shape is the REFERENCE follows from what the shapes are — a traceable can only
 // be probed, a capsule can only offer witnesses — so each case is written once and the
 // roles are swapped into it. That is what makes the result a function of the pair.
-template <typename T>
+template <typename T, typename Q>
 inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
-                                   const shape<T> * sa, const mat3<T> & Ra, const vec3<T> & base_a, int index_a,
-                                   const shape<T> * sb, const mat3<T> & Rb, const vec3<T> & base_b, int index_b,
+                                   const shape<T, Q> * sa, const mat3<T> & Ra, const vec3<T> & base_a, int index_a,
+                                   const shape<T, Q> * sb, const mat3<T> & Rb, const vec3<T> & base_b, int index_b,
                                    const vec3<T> & n, const vec3<T> & origin, T margin, T epsilon,
                                    const trace_query & query) {
 	const shape_type ta = sa->get_type();
@@ -2245,9 +2247,9 @@ inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
 // ids and everything downstream is written in terms of that order, so both bodies of a
 // contact get one answer rather than two. A caller whose own solid sorts second gets the
 // same points back with the normals reversed, which is what its touch slot stores.
-template <typename T>
-inline int manifold_for_solids(contact_point<T> * out, int max_out, const collision<T> & col,
-                               solid<T> * s1, solid<T> * s2, T margin, T epsilon,
+template <typename T, typename Q>
+inline int manifold_for_solids(contact_point<T> * out, int max_out, const collision<T, Q> & col,
+                               solid<T, Q> * s1, solid<T, Q> * s2, T margin, T epsilon,
                                const trace_query & query = default_trace_query) {
 	if (!s1 || !s2 || max_out <= 0)
 		return 0;
@@ -2283,8 +2285,8 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 	// asserting on it, so the day it is fixed the number moves in plain sight.
 
 	const bool flip = s2->get_solve_id() < s1->get_solve_id();
-	solid<T> * a = flip ? s2 : s1;
-	solid<T> * b = flip ? s1 : s2;
+	solid<T, Q> * a = flip ? s2 : s1;
+	solid<T, Q> * b = flip ? s1 : s2;
 	vec3<T> n;  // b -> a for everything below, whichever of them the caller is
 	if (flip)
 		neg(n, col.normal);
@@ -2311,7 +2313,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 	int nscratch = 0;
 
 	for (int i = 0; i < na && nscratch < scratch_cap; ++i) {
-		const shape<T> * sa = shapes_a[i].get();
+		const shape<T, Q> * sa = shapes_a[i].get();
 		if (sa->get_type() == shape_type::sphere)
 			continue;  // one point however it is asked; nothing to clip
 		mat3<T> Ra;
@@ -2319,7 +2321,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 		vec3<T> base_a;
 		mul(base_a, a->get_orientation(), sa->get_local_position());
 		for (int j = 0; j < nb && nscratch < scratch_cap; ++j) {
-			const shape<T> * sb = shapes_b[j].get();
+			const shape<T, Q> * sb = shapes_b[j].get();
 			if (sb->get_type() == shape_type::sphere)
 				continue;
 			mat3<T> Rb;
@@ -2368,8 +2370,8 @@ enum class intra_merge { average, deepest };
 // (inter-solid), equal-time hits are folded per `mode` above rather than always
 // being averaged. `modify_scope` is held across the per-pair loop and gates
 // whether trigger_scope bits accumulate.
-template <typename T>
-void merge_intra_pair(collision<T> & result, const collision<T> & col, T epsilon, bool & modify_scope,
+template <typename T, typename Q>
+void merge_intra_pair(collision<T, Q> & result, const collision<T, Q> & col, T epsilon, bool & modify_scope,
                       intra_merge mode = intra_merge::average) {
 	using tr = scalar_traits<T>;
 	int trigger_scope = result.trigger_scope;
@@ -2393,11 +2395,11 @@ void merge_intra_pair(collision<T> & result, const collision<T> & col, T epsilon
 	result.trigger_scope = modify_scope ? (trigger_scope | col.trigger_scope) : trigger_scope;
 }
 
-template <typename T>
-void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T epsilon,
+template <typename T, typename Q>
+void test_segment(collision<T, Q> & result, const segment<T> & seg, solid<T, Q> * s, T epsilon,
                   const trace_query & query = default_trace_query) {
 	using tr = scalar_traits<T>;
-	collision<T> col;
+	collision<T, Q> col;
 	col.collider = s;
 	const T one = tr::one();
 
@@ -2528,20 +2530,20 @@ void test_segment(collision<T> & result, const segment<T> & seg, solid<T> * s, T
 // near contacts (see trace_sphere's `exact`). Everything else (sweep_slide, public
 // queries) is an exact swept query. An explicit flag rather than `margin > 0`, so a
 // speculative_margin of 0 doesn't silently switch speculative bodies to the exact path.
-template <typename T>
-void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, solid<T> * s2, T epsilon, T margin = T {}, bool use_gjk = true,
+template <typename T, typename Q>
+void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & seg, solid<T, Q> * s2, T epsilon, T margin = T {}, bool use_gjk = true,
                 intra_merge mode = intra_merge::average, bool discovery = false,
-                const trace_query & query = default_trace_query, contact_list<T> * extras = nullptr) {
+                const trace_query & query = default_trace_query, contact_list<T, Q> * extras = nullptr) {
 	using tr = scalar_traits<T>;
-	collision<T> col;
+	collision<T, Q> col;
 	col.collider = s2;
 	// A traceable's answer: out[0] into `col` (keeping who is who), and when s2 owns
 	// the traceable, its other surfaces into `extras`. Each traceable branch declares
 	// its own `out` array: hoisted here, every pair (traceable or not) would pay to
 	// zero-construct nine collisions on every call.
-	auto take = [&](collision<T> * out, int n, bool keep_rest) {
-		solid<T> * collider = col.collider;
-		solid<T> * collidee = col.collidee;
+	auto take = [&](collision<T, Q> * out, int n, bool keep_rest) {
+		solid<T, Q> * collider = col.collider;
+		solid<T, Q> * collidee = col.collidee;
 		if (n > 0) {
 			col = out[0];
 		} else {
@@ -2550,7 +2552,7 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 		}
 		col.collider = collider;
 		col.collidee = collidee;
-		for (int k = 1; keep_rest && k < n && extras->count < contact_list<T>::capacity; ++k) {
+		for (int k = 1; keep_rest && k < n && extras->count < contact_list<T, Q>::capacity; ++k) {
 			out[k].collider = s2;
 			out[k].collidee = nullptr;
 			extras->items[extras->count++] = out[k];
@@ -2633,7 +2635,7 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
 				add(tr_origin, seg.origin, roff);
-				collision<T> out[1];
+				collision<T, Q> out[1];
 				take(out, sh1->get_traceable()->trace_solid(out, 1, s2, tr_origin, R, iseg, margin, query), false);
 				col.invert();
 				sub(iseg.origin, col.point);
@@ -2645,8 +2647,8 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 				vec3<T> tr_origin, roff;
 				mul(roff, s2->get_orientation(), lp2);
 				add(tr_origin, s2->get_position(), roff);
-				const int room = extras ? contact_list<T>::capacity - extras->count : 0;
-				collision<T> out[1 + contact_list<T>::capacity];
+				const int room = extras ? contact_list<T, Q>::capacity - extras->count : 0;
+				collision<T, Q> out[1 + contact_list<T, Q>::capacity];
 				take(out, sh2->get_traceable()->trace_solid(out, 1 + room, s1, tr_origin, R, seg, margin, query), room > 0);
 				modify_scope = true;
 			}
@@ -2921,8 +2923,8 @@ void test_solid(collision<T> & result, solid<T> * s1, const segment<T> & seg, so
 // first collider's; this hands callers (the contact solver) that collider's
 // un-blended normal so they can resolve along the true pair direction without
 // re-testing. Kept in lockstep with result.collider — set on every result.set(col).
-template <typename T>
-void merge_collision(collision<T> & result, const collision<T> & col, T epsilon, bool average_normals,
+template <typename T, typename Q>
+void merge_collision(collision<T, Q> & result, const collision<T, Q> & col, T epsilon, bool average_normals,
                      vec3<T> * unblended_normal = nullptr) {
 	using tr = scalar_traits<T>;
 	int trigger_scope = result.trigger_scope;

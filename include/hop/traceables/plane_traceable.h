@@ -6,8 +6,8 @@
 
 namespace hop {
 
-template <typename T>
-class plane_traceable : public traceable<T> {
+template <typename T, typename Q = T>
+class plane_traceable : public traceable<T, Q> {
 	using tr = hop::scalar_traits<T>;
 
 public:
@@ -23,7 +23,7 @@ public:
 		result.maxs = { big, big, big };
 	}
 
-	void trace_segment(hop::collision<T> &result,
+	void trace_segment(hop::collision<T, Q> &result,
 	                   const hop::vec3<T> &position,
 	                   const hop::mat3<T> &orientation,
 	                   const hop::segment<T> &seg, const hop::trace_query &) override {
@@ -67,21 +67,21 @@ public:
 	}
 
 	// One surface, so out[0] is all there is to report.
-	int trace_solid(hop::collision<T> out[], int max_out,
-	                hop::solid<T> *s,
+	int trace_solid(hop::collision<T, Q> out[], int max_out,
+	                hop::solid<T, Q> *s,
 	                const hop::vec3<T> &position,
 	                const hop::mat3<T> &orientation,
 	                const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
 		if (max_out < 1)
 			return 0;
-		hop::collision<T> &result = out[0];
+		hop::collision<T, Q> &result = out[0];
 		result.reset();
 		sweep(result, s, position, orientation, seg, margin);
 		return result.time < tr::one() || result.depth > T {} ? 1 : 0;
 	}
 
 private:
-	void sweep(hop::collision<T> &result, hop::solid<T> *s, const hop::vec3<T> &position,
+	void sweep(hop::collision<T, Q> &result, hop::solid<T, Q> *s, const hop::vec3<T> &position,
 	           const hop::mat3<T> &orientation, const hop::segment<T> &seg, T margin) const {
 		hop::vec3<T> normal = world_normal(orientation);
 

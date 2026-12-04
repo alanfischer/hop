@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hop/fwd.h>
+
 #include <hop/bvh.h>
 #include <hop/manager.h>
 #include <hop/math/intersect.h>
@@ -44,13 +46,13 @@ namespace hop {
 // degrading query precision; rebuild_dynamic() is exposed for callers
 // who want to recover quality periodically.
 
-template <typename T> class bvh_manager : public manager<T> {
+template <typename T, typename Q = T> class bvh_manager : public manager<T, Q> {
 public:
 	// Register `s` in the static or the dynamic tree. The simulator does this itself
 	// for every solid it holds (see solid_added), classifying by mass; call it to put a
 	// solid in the other tree. Registering a solid already in the asked-for tree does
 	// nothing, and one in the other tree moves.
-	void add_solid(solid<T> * s, bool is_static) {
+	void add_solid(solid<T, Q> * s, bool is_static) {
 		auto [found, inserted] = tree_of_.try_emplace(s, is_static);
 		if (!inserted) {
 			if (found->second == is_static)
@@ -71,7 +73,7 @@ public:
 	}
 
 	// Called by the simulator; calling it again for a solid already gone is harmless.
-	void remove_solid(solid<T> * s) {
+	void remove_solid(solid<T, Q> * s) {
 		auto found = tree_of_.find(s);
 		if (found == tree_of_.end())
 			return;
@@ -111,7 +113,7 @@ public:
 	// Never a rebuild: a caller that moves solids between queries refits once per
 	// query, many times a tick, and drift is a matter of ticks, not queries.
 	void refit_dynamic() {
-		dynamic_bvh_.refit([](solid<T> * s) { return s->get_world_bound(); });
+		dynamic_bvh_.refit([](solid<T, Q> * s) { return s->get_world_bound(); });
 		dynamic_moved_ = false;
 	}
 
@@ -173,7 +175,7 @@ public:
 	int get_static_count() const { return static_cast<int>(static_solids_.size()); }
 	int get_dynamic_count() const { return static_cast<int>(dynamic_solids_.size()); }
 
-	// ---- manager<T> interface ----
+	// ---- manager<T, Q> interface ----
 
 	// Below this static-count, skip the BVH and scan inline — a tree traversal
 	// of 10-15 nodes loses to iterating ~20 AABBs in a flat array (virtual
@@ -190,20 +192,20 @@ public:
 	// cost is ~1 ms/build at N=10000, well below the savings).
 	static constexpr int dynamic_rebuild_period = 16;
 
-	int find_solids_in_aa_box(const aa_box<T> & box, solid<T> * solids[], int max_solids,
+	int find_solids_in_aa_box(const aa_box<T> & box, solid<T, Q> * solids[], int max_solids,
 	                          int collide_with_bits = -1) override {
 		// -1 means "no filter", not "all bits": it must keep reporting scope-0 solids,
 		// which a bitwise test against -1 would drop.
 		const bool filter = collide_with_bits != -1;
 		int count = 0;
-		auto accepts = [&](solid<T> * s) {
+		auto accepts = [&](solid<T, Q> * s) {
 			return !filter || (collide_with_bits & s->get_collision_scope()) != 0;
 		};
 
 		if (static_cast<int>(static_solids_.size()) >= linear_scan_threshold) {
 			if (dirty_)
 				rebuild();
-			bvh_.query_aabb(box, [&](solid<T> * s) {
+			bvh_.query_aabb(box, [&](solid<T, Q> * s) {
 				if (count < max_solids && accepts(s)) {
 					solids[count] = s;
 					count++;
@@ -233,7 +235,7 @@ public:
 			} else if (dynamic_moved_) {
 				refit_dynamic();
 			}
-			dynamic_bvh_.query_aabb(box, [&](solid<T> * s) {
+			dynamic_bvh_.query_aabb(box, [&](solid<T, Q> * s) {
 				if (count < max_solids && accepts(s)) {
 					solids[count] = s;
 					count++;
@@ -259,9 +261,9 @@ public:
 	// simulator's scan, but this manager contributes no geometry of its own.
 	// trace_segment / trace_solid stay no-ops; engine integrations that want
 	// to merge in external geometry (level BSP, heightfield, static trimesh)
-	// should subclass manager<T> directly and override these. See manager.h.
-	void trace_segment(collision<T> &, const segment<T> &, const trace_query &) override {}
-	int trace_solid(collision<T>[], int, solid<T> *, const segment<T> &, const trace_query &, T) override { return 0; }
+	// should subclass manager<T, Q> directly and override these. See manager.h.
+	void trace_segment(collision<T, Q> &, const segment<T> &, const trace_query &) override {}
+	int trace_solid(collision<T, Q>[], int, solid<T, Q> *, const segment<T> &, const trace_query &, T) override { return 0; }
 
 	// Refresh the dynamic BVH at the start of every tick. Rebuild when
 	// topology is stale (adds/removes since last rebuild) or every
@@ -289,30 +291,30 @@ public:
 			rebuild_dynamic();
 			ticks_since_dynamic_rebuild_ = 0;
 		} else {
-			dynamic_bvh_.refit([](solid<T> * s) { return s->get_world_bound(); });
+			dynamic_bvh_.refit([](solid<T, Q> * s) { return s->get_world_bound(); });
 			dynamic_moved_ = false;
 		}
 	}
 	void post_update(T dt) override {}
-	void pre_update(solid<T> * s, T dt) override {}
-	void intra_update(solid<T> * s, T dt) override {}
-	bool collision_response(solid<T> * s, vec3<T> & position, vec3<T> & remainder, collision<T> & col) override {
+	void pre_update(solid<T, Q> * s, T dt) override {}
+	void intra_update(solid<T, Q> * s, T dt) override {}
+	bool collision_response(solid<T, Q> * s, vec3<T> & position, vec3<T> & remainder, collision<T, Q> & col) override {
 		return false;
 	}
-	void post_update(solid<T> * s, T dt) override {}
+	void post_update(solid<T, Q> * s, T dt) override {}
 
 	// The simulator's membership notifications (manager.h): register by mass, unless
 	// the caller already chose a tree for this solid.
-	void solid_added(solid<T> * s) override {
+	void solid_added(solid<T, Q> * s) override {
 		if (tree_of_.count(s) == 0)
 			add_solid(s, s->has_infinite_mass());
 	}
-	void solid_removed(solid<T> * s) override { remove_solid(s); }
+	void solid_removed(solid<T, Q> * s) override { remove_solid(s); }
 
 	// Spatial-locality iteration order. Returned when the dynamic BVH is in
 	// active use — below that threshold the linear-scan fallback wouldn't
 	// have a meaningful order to suggest.
-	const std::vector<solid<T> *> * get_iteration_order() const override {
+	const std::vector<solid<T, Q> *> * get_iteration_order() const override {
 		if (static_cast<int>(dynamic_solids_.size()) < linear_scan_threshold)
 			return nullptr;
 		return &iteration_order_;
@@ -322,7 +324,7 @@ private:
 	// Take `s` out of the tree's list (not tree_of_). Lists hold solids oldest first;
 	// searching from the back makes simulator::set_manager's newest-first detach O(1)
 	// per solid instead of O(n).
-	void remove_from_tree(solid<T> * s, bool is_static) {
+	void remove_from_tree(solid<T, Q> * s, bool is_static) {
 		auto & list = is_static ? static_solids_ : dynamic_solids_;
 		auto it = std::find(list.rbegin(), list.rend(), s);
 		if (it == list.rend())
@@ -334,14 +336,14 @@ private:
 		order_dirty_ = true;
 	}
 
-	std::vector<solid<T> *> static_solids_;
-	std::vector<solid<T> *> dynamic_solids_;
-	std::vector<solid<T> *> iteration_order_;
-	std::vector<std::pair<aa_box<T>, solid<T> *>> entries_; // rebuild scratch
-	std::unordered_map<solid<T> *, bool> tree_of_;  // every registered solid -> is it in the static tree
+	std::vector<solid<T, Q> *> static_solids_;
+	std::vector<solid<T, Q> *> dynamic_solids_;
+	std::vector<solid<T, Q> *> iteration_order_;
+	std::vector<std::pair<aa_box<T>, solid<T, Q> *>> entries_; // rebuild scratch
+	std::unordered_map<solid<T, Q> *, bool> tree_of_;  // every registered solid -> is it in the static tree
 	std::vector<aa_box<T>> static_bounds_;  // static_solids_' world bounds when the static tree was built
-	bvh<T, solid<T> *> bvh_;
-	bvh<T, solid<T> *> dynamic_bvh_;
+	bvh<T, solid<T, Q> *> bvh_;
+	bvh<T, solid<T, Q> *> dynamic_bvh_;
 	bool dirty_ = false;
 	bool dynamic_dirty_ = false;
 	bool order_dirty_ = false;

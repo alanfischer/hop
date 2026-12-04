@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hop/fwd.h>
+
 #include <algorithm>
 #include <functional>
 #include <hop/collision.h>
@@ -11,9 +13,6 @@
 
 namespace hop {
 
-template <typename T> class constraint;
-template <typename T> class simulator;
-template <typename T> class manager;
 
 // How two contacting bodies' coefficients of restitution are combined into the
 // single COR used to resolve the contact. Each body carries its own mode; when
@@ -67,9 +66,9 @@ template <typename T> struct material {
 //    A new solid starts here, and add_solid resolves it; a body never runs as inherit.
 enum class contact_mode { speculative, sweep_slide, inherit };
 
-template <typename T> class solid : public std::enable_shared_from_this<solid<T>> {
+template <typename T, typename Q> class solid : public std::enable_shared_from_this<solid<T, Q>> {
 public:
-	using ptr = std::shared_ptr<solid<T>>;
+	using ptr = std::shared_ptr<solid<T, Q>>;
 	using tr = scalar_traits<T>;
 
 	// A single persistent contact slot: one per PARTNER this solid has hit recently,
@@ -103,7 +102,7 @@ public:
 			T       separation {};    // signed gap along normal at discovery: 0 touching, <0 penetrating (speculative target)
 			uint32_t id = 0;          // feature ID; the warm-start key across ticks
 		};
-		solid<T> * partner = nullptr;
+		solid<T, Q> * partner = nullptr;
 		// Which of the partner's surfaces: a body in a corner of one mesh holds a slot
 		// for the floor and one for each wall. 0 for a partner with one surface.
 		uint32_t   surface = 0;
@@ -355,14 +354,14 @@ public:
 	T get_coefficient_of_angular_damping() const { return coefficient_of_angular_damping_; }
 
 	// Shapes
-	void add_shape(typename shape<T>::ptr s) {
+	void add_shape(typename shape<T, Q>::ptr s) {
 		shapes_.push_back(s);
 		s->solid_ = this;
 		update_local_bound();
 		activate();
 	}
 
-	void remove_shape(typename shape<T>::ptr s) {
+	void remove_shape(typename shape<T, Q>::ptr s) {
 		shapes_.erase(std::remove(shapes_.begin(), shapes_.end(), s), shapes_.end());
 		s->solid_ = nullptr;
 		update_local_bound();
@@ -374,7 +373,7 @@ public:
 		update_local_bound();
 		activate();
 	}
-	const std::vector<typename shape<T>::ptr> & get_shapes() const { return shapes_; }
+	const std::vector<typename shape<T, Q>::ptr> & get_shapes() const { return shapes_; }
 
 	// The pair-ordering key (see solve_id_); the manifold generator orders its two
 	// solids by it so the manifold is a function of the pair, not of who asked.
@@ -400,13 +399,13 @@ public:
 	int get_touch_count() const { return touch_count_; }
 	const touch & get_touch(int i) const { return touches_[i]; }
 
-	using collision_fn = std::function<void(const collision<T> &)>;
+	using collision_fn = std::function<void(const collision<T, Q> &)>;
 	void set_collision_callback(collision_fn fn) { collision_callback_ = std::move(fn); }
 	const collision_fn & get_collision_callback() const { return collision_callback_; }
 
-	using collision_filter_fn = std::function<bool(solid<T> *)>;
+	using collision_filter_fn = std::function<bool(solid<T, Q> *)>;
 	void set_collision_filter(collision_filter_fn fn) { collision_filter_ = std::move(fn); }
-	bool should_collide(solid<T> * other) const { return !collision_filter_ || (other && collision_filter_(other)); }
+	bool should_collide(solid<T, Q> * other) const { return !collision_filter_ || (other && collision_filter_(other)); }
 
 	void set_user_data(void * d) { user_data_ = d; }
 	void * get_user_data() const { return user_data_; }
@@ -470,9 +469,9 @@ public:
 	}
 
 private:
-	void internal_set_simulator(simulator<T> * s) { simulator_ = s; }
-	void internal_add_constraint(constraint<T> * c) { constraints_.push_back(c); }
-	void internal_remove_constraint(constraint<T> * c) {
+	void internal_set_simulator(simulator<T, Q> * s) { simulator_ = s; }
+	void internal_add_constraint(constraint<T, Q> * c) { constraints_.push_back(c); }
+	void internal_remove_constraint(constraint<T, Q> * c) {
 		constraints_.erase(std::remove(constraints_.begin(), constraints_.end(), c), constraints_.end());
 	}
 
@@ -502,7 +501,7 @@ private:
 	}
 
 	// A shape's AABB in this solid's frame: its own bound through its local pose.
-	static void shape_bound_in_solid(aa_box<T> & out, const shape<T> & sh) {
+	static void shape_bound_in_solid(aa_box<T> & out, const shape<T, Q> & sh) {
 		sh.get_bound(out);
 		if (sh.is_rotated())
 			rotate_aabb(out, out, sh.get_local_rotation());
@@ -539,7 +538,7 @@ private:
 	contact_mode contact_mode_ = contact_mode::inherit;  // positioning strategy (see contact_mode)
 	aa_box<T> world_bound_;       // broad phase reads this
 	aa_box<T> local_bound_;
-	std::vector<typename shape<T>::ptr> shapes_;
+	std::vector<typename shape<T, Q>::ptr> shapes_;
 	T mass_ {};
 	T inv_mass_ {};
 	T coefficient_of_gravity_ {};
@@ -552,7 +551,7 @@ private:
 	int collide_with_scope_ = -1;
 	int trigger_scope_ = 0;
 	int deactivate_count_ = 0;
-	simulator<T> * simulator_ = nullptr;
+	simulator<T, Q> * simulator_ = nullptr;
 	// Stable, monotonic id assigned by the simulator at add time. The contact
 	// solver canonicalizes each pair as a<b by this id rather than by raw
 	// pointer: heap addresses vary run-to-run (ASLR), and in low-precision
@@ -581,18 +580,18 @@ private:
 	touch touches_[max_touches];
 	int touch_count_ = 0;
 
-	std::vector<constraint<T> *> constraints_;
+	std::vector<constraint<T, Q> *> constraints_;
 
 	collision_fn collision_callback_;
 	collision_filter_fn collision_filter_;
 	void * user_data_ = nullptr;
 
-	friend class constraint<T>;
-	friend class shape<T>;
-	friend class simulator<T>;
+	friend class constraint<T, Q>;
+	friend class shape<T, Q>;
+	friend class simulator<T, Q>;
 };
 
-template <typename T> inline void solid<T>::set_position(const vec3<T> & pos) {
+template <typename T, typename Q> inline void solid<T, Q>::set_position(const vec3<T> & pos) {
 	set_position_direct(pos);
 	activate();
 }
