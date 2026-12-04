@@ -65,7 +65,7 @@ draws the next queued frame into the buffer off the screen: the lines of the fra
 two before it in the queue (the one that buffer shows) XORed again to erase them, its
 own XORed in, the changed sprites copied. On `emu6502.py` every frame is shown exactly
 4 refreshes after the last, on raster line 255; a drawing interrupt takes 16,300
-cycles on average and up to 22,200, a little over a refresh, which only delays the
+cycles on average and up to 22,100, a little over a refresh, which only delays the
 next refresh's interrupt, one with nothing to do. The queue stays nearly full, so the
 VIC's bad lines (about 5% of the cycles in bitmap mode, which neither emulator
 counts) leave room to spare. The interrupt is assembly because one in C costs the

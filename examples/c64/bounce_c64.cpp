@@ -43,15 +43,12 @@ static_assert(sizeof(c64_frame) == 79 && offsetof(c64_frame, page) == 17 && offs
 // (three and a half ticks, to ride out runs of slow ones). In a named section: out of
 // the zero page, which LTO would otherwise take from main's stack frame.
 constexpr uint8_t queue_size = 16, queue_room = queue_size - 2;
+static_assert(queue_size == 16 && c64r::sprite_bytes == 63, "c64_start.s's C64_QUEUE_SIZE and memcpy length");
 extern "C" {
 __attribute__((section(".bss.c64_irq"))) c64_frame c64_queue[queue_size];
 __attribute__((section(".bss.c64_irq"))) volatile uint8_t c64_queue_head, c64_queue_tail;
 __attribute__((section(".bss.c64_irq"))) volatile uint8_t c64_pending; // a frame drawn, not yet shown
-extern c64_frame * const c64_queue_at[queue_size] = {
-	c64_queue,      c64_queue + 1,  c64_queue + 2,  c64_queue + 3,  c64_queue + 4,  c64_queue + 5,
-	c64_queue + 6,  c64_queue + 7,  c64_queue + 8,  c64_queue + 9,  c64_queue + 10, c64_queue + 11,
-	c64_queue + 12, c64_queue + 13, c64_queue + 14, c64_queue + 15,
-};
+extern c64_frame * const c64_queue_at[queue_size]; // c64_start.s: each slot's address
 }
 
 namespace {
@@ -81,15 +78,15 @@ alignas(scene_t) uint8_t scene_storage[sizeof(scene_t)]; // in bss: not part of 
 // KERNAL), bank 2's at the start of the program's second part ($8400, c64.ld).
 alignas(64) uint8_t sprites_a[c64r::n_sprites - 3][64];
 alignas(64) __attribute__((section(".sprites_b"))) uint8_t sprites_b[c64r::n_sprites - 3][64];
-// The circles, in the RAM below the program that the KERNAL no longer needs.
-__attribute__((section(".noinit.sprite_circles"))) c64r::sprite_circles circles;
 uint8_t * sprite_at[2][c64r::n_sprites];  // where each buffer's sprite i is
 uint8_t sprite_shape[2][c64r::n_sprites]; // what each has drawn in it
+// The circles, in the RAM below the program that the KERNAL no longer needs.
+__attribute__((section(".noinit.sprite_circles"))) c64r::sprite_circles circles;
 
 // Adds buffer b's frame showing v to the queue, waiting for room.
 __attribute__((minsize, noinline)) void queue_frame(uint8_t b, const c64r::scene_view & v) {
 	while (uint8_t(c64_queue_tail - c64_queue_head) >= queue_room) {}
-	c64_frame & f = c64_queue[c64_queue_tail % queue_size];
+	c64_frame & f = *c64_queue_at[c64_queue_tail % queue_size];
 	c64r::build_lines(f.lines, v);
 	c64r::sprite_view sv[c64r::n_sprites];
 	c64r::place_sprites(v, sv);

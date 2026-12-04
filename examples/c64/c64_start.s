@@ -2,7 +2,7 @@
 ; with the I/O registers), so the program can read the RAM under them (c64.ld), and
 ; the VIC's raster interrupt the only one left on. Nothing uses the KERNAL after this.
 ; The RESTORE key's NMI, which can't be masked, now reads its vector from RAM: point
-; it at an RTI. The raster interrupt itself is c64_irq, in bounce_c64.cpp.
+; it at an RTI.
 ;
 ; Not an .init section: the C runtime's own startup still calls the KERNAL after
 ; those (to pick the character set). Until main, the RAM under the KERNAL is only
@@ -43,22 +43,21 @@ c64_take_over:
 ; next queued frame (bounce_c64.cpp's c64_frame) into the buffer off the screen: the
 ; lines of the frame two slots back (what that buffer shows) XORed again to erase
 ; them, its own XORed in, and the sprites' pixels that change copied. A buffer
-; switched in the border is seen from the next frame's top, whole.
+; switched in the border is seen from the next frame's top, whole. The frame to show
+; is read from its slot (head - 1), which main leaves alone.
 ;
 ; draw_lines and memcpy use llvm-mos's caller-saved registers __rc2-__rc18: saved
 ; here, with __rc19/20 (the frame's address) and __rc21 (the copy at hand).
 
-	.ifndef C64_REFRESHES_PER_FRAME
 	C64_REFRESHES_PER_FRAME = 4
-	.endif
 	C64_QUEUE_SIZE = 16		; bounce_c64.cpp's queue_size
+	C64_FRAME_BYTES = 79		; sizeof(c64_frame)
 	C64_FRAME_N = 0
 	C64_FRAME_LINES = 1
 	C64_FRAME_PAGE = 17
 	C64_FRAME_COPIES = 18
 	C64_FRAME_COPY = 19		; to (2 bytes), from (2) each
-	C64_FRAME_SHOW = 51		; the sprite registers (26), bank, $D018: copied to .Lshow
-	C64_SHOW_BYTES = 28
+	C64_FRAME_REGS = 51		; the sprite registers (26), then the bank and $D018
 	C64_SAVED = 20			; __rc2-__rc21
 
 	.section .text.c64_irq,"ax",@progbits
@@ -78,33 +77,59 @@ c64_irq:
 	inc .Lsince
 	bne 1f
 	dec .Lsince		; held at 255
-1:
-	lda c64_pending
-	bne 2f
-	jmp .Ldraw
-2:	lda .Lsince
+1:	lda c64_pending
+	beq 2f
+	lda .Lsince
 	cmp #C64_REFRESHES_PER_FRAME
-	bcs 9f
-	jmp .Ldone		; drawn, not due yet
-9:
-	.irp k, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-	lda .Lshow+\k
-	sta $d000+\k
-	.endr
-	lda .Lshow+16
+	bcs .Lwork		; drawn and due
+	jmp .Ldone
+2:	lda c64_queue_head
+	cmp c64_queue_tail
+	bne .Lwork		; one to draw
+	jmp .Ldone
+
+.Lwork:
+	ldx #0
+3:	lda mos8(__rc2),x
+	pha
+	inx
+	cpx #C64_SAVED
+	bne 3b
+	lda c64_pending
+	beq .Ldraw
+
+	lda c64_queue_head	; show the frame drawn last
+	sec
+	sbc #1
+	jsr .Lslot
+	ldy #C64_FRAME_REGS + 15	; $D000-$D00F
+	ldx #15
+4:	lda (__rc19),y
+	sta $d000,x
+	dey
+	dex
+	bpl 4b
+	ldy #C64_FRAME_REGS + 16
+	lda (__rc19),y
 	sta $d010
-	lda .Lshow+17
+	iny
+	lda (__rc19),y
 	sta $d017
 	sta $d01d
-	.irp k, 0, 1, 2, 3, 4, 5, 6, 7
-	lda .Lshow+18+\k
-	sta $d027+\k
-	.endr
+	ldy #C64_FRAME_REGS + 25	; the colours, $D027-$D02E
+	ldx #7
+5:	lda (__rc19),y
+	sta $d027,x
+	dey
+	dex
+	bpl 5b
+	ldy #C64_FRAME_REGS + 26
 	lda $dd00
 	and #$fc
-	ora .Lshow+26
+	ora (__rc19),y
 	sta $dd00
-	lda .Lshow+27
+	iny
+	lda (__rc19),y
 	sta $d018
 	lda #0
 	sta .Lsince
@@ -113,15 +138,7 @@ c64_irq:
 .Ldraw:
 	lda c64_queue_head
 	cmp c64_queue_tail
-	bne 3f
-	jmp .Ldone		; nothing queued
-3:
-	ldx #0
-4:	lda mos8(__rc2),x
-	pha
-	inx
-	cpx #C64_SAVED
-	bne 4b
+	beq .Lrestore		; nothing queued
 	lda #$34		; all RAM: bitmap A is under the I/O registers
 	sta $01
 	lda c64_queue_head	; erase: the lines of the frame two before
@@ -133,10 +150,10 @@ c64_irq:
 
 	ldy #C64_FRAME_COPIES	; the sprites: memcpy(to, from, 63) each
 	lda (__rc19),y
-	beq 6f
+	beq 7f
 	sta mos8(__rc21)
 	ldy #C64_FRAME_COPY
-5:	lda (__rc19),y
+6:	lda (__rc19),y
 	sta mos8(__rc2)
 	iny
 	lda (__rc19),y
@@ -156,19 +173,12 @@ c64_irq:
 	pla
 	tay
 	dec mos8(__rc21)
-	bne 5b
-6:
-	ldy #C64_FRAME_SHOW + C64_SHOW_BYTES - 1	; what to show, kept for the switch
-	ldx #C64_SHOW_BYTES - 1
-7:	lda (__rc19),y
-	sta .Lshow,x
-	dey
-	dex
-	bpl 7b
-	lda #1
+	bne 6b
+7:	lda #1
 	sta c64_pending
 	inc c64_queue_head
 
+.Lrestore:
 	ldx #C64_SAVED - 1
 8:	pla
 	sta mos8(__rc2),x
@@ -186,19 +196,25 @@ c64_irq:
 .Lrti:
 	rti
 
-; draw_lines(the lines, n, page) of queue slot A (mod C64_QUEUE_SIZE), the frame's
-; address left in __rc19/20.
-.Llines:
+; Queue slot A (mod C64_QUEUE_SIZE)'s address into __rc19/20.
+.Lslot:
 	and #C64_QUEUE_SIZE - 1
 	asl
 	tax
 	lda c64_queue_at,x
 	sta mos8(__rc19)
-	clc
-	adc #C64_FRAME_LINES
-	sta mos8(__rc2)
 	lda c64_queue_at+1,x
 	sta mos8(__rc20)
+	rts
+
+; draw_lines(the lines, n, page) of queue slot A, its address left in __rc19/20.
+.Llines:
+	jsr .Lslot
+	clc
+	lda mos8(__rc19)
+	adc #C64_FRAME_LINES
+	sta mos8(__rc2)
+	lda mos8(__rc20)
 	adc #0
 	sta mos8(__rc3)
 	ldy #C64_FRAME_PAGE
@@ -208,8 +224,14 @@ c64_irq:
 	lda (__rc19),y
 	jmp draw_lines
 
+; Each queue slot's address, for the interrupt and main alike.
+	.section .rodata.c64_queue_at,"a",@progbits
+	.globl c64_queue_at
+c64_queue_at:
+	.irp k, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+	.word c64_queue + \k * C64_FRAME_BYTES
+	.endr
+
 	.section .bss.c64_irq_own,"aw",@nobits
-.Lshow:
-	.zero C64_SHOW_BYTES
 .Lsince:
 	.zero 1
