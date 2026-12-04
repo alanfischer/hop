@@ -1,4 +1,4 @@
-// simulator<T, Q>: positions in T, orientations in Q.
+// simulator<T, Q>: positions in T, orientations and angular velocities in Q.
 //
 // The mixed-scalar arithmetic in hop/math/mixed.h against a double reference; every
 // class instantiated for mixed pairings; and the simulator in mixed pairings: free
@@ -13,6 +13,8 @@
 #include <hop/traceables/plane_traceable.h>
 #include <hop/traceables/trimesh_traceable.h>
 #include <random>
+
+#include "../examples/scenes.h"
 
 using namespace hop;
 
@@ -157,15 +159,12 @@ void test_spin_precision() {
 // it only survives in a rotation scalar that holds angular velocity finely. Returns the
 // seconds until the handle's z axis first points down, or -1.
 template <typename T, typename Q> double handle_first_flip() {
-	simulator<T, Q> sim { vec3<T>() };
-	auto s = std::make_shared<solid<T, Q>>();
-	s->add_shape(std::make_shared<shape<T, Q>>(aa_box<T>(v3<T>(-0.15, -0.6, -0.35), v3<T>(0.15, 0.6, 0.35))));
-	s->set_inertia(v3<T>((0.36 + 0.1225) / 3, (0.0225 + 0.1225) / 3, (0.0225 + 0.36) / 3)); // a solid box, m = 1
-	s->set_angular_velocity(v3<Q>(0.02, 0, 3));
-	sim.add_solid(s);
+	simulator<T, Q> sim;
+	auto sc = scenes::build_spinners(sim); // the web lab's scene; its second body is the handle
+	const auto & handle = *sc.bodies[1];
 	for (int i = 1; i <= 64 * 20; ++i) {
 		sim.update(F<T>(1.0 / 64));
-		if (rotation(*s).data[8] < 0) // body z · world z
+		if (rotation(handle).data[8] < 0) // body z · world z
 			return i / 64.0;
 	}
 	return -1;

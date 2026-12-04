@@ -3,15 +3,16 @@
 // Arithmetic across two scalar types: a simulator's position scalar T and its
 // rotation scalar Q (see simulator<T, Q>).
 //
-// Positions need range and orientations need fraction bits, so a scene can hold
-// positions in one type (fixed8: ±128 m at 3.9 mm) and rotations in another
-// (fixed16: 1.5e-5), and the two meet wherever a rotation acts on a position. The
-// functions here are those meeting points:
+// Positions need range and rotation needs fraction bits, so a scene can hold
+// positions in one type (fixed8: ±128 m at 3.9 mm) and orientations and angular
+// velocities in another (fixed16: 1.5e-5). The two meet wherever a rotation acts on a
+// position, a spin crosses a lever arm, or an impulse changes a spin. The functions
+// here are those meeting points:
 //
 //   scalar_cast<To>(v)        a value in another scalar type
 //   mul_as<To>(a, b)          a·b, of any two scalar types, rounded once into To
 //   div_as<To>(a, b)          a/b, likewise
-//   dot3_as<To>(a0,b0, ...)   a0·b0 + a1·b1 + a2·b2, summed exactly and rounded once
+//   dot2_as, dot3_as<To>      a0·b0 + a1·b1 (+ a2·b2), summed exactly and rounded once
 //
 // When every type involved is the same, each one is exactly the plain expression in
 // that type (a * b, a / b, a0 * b0 + a1 * b1 + a2 * b2), so a simulator<T, T> computes
@@ -22,7 +23,8 @@
 // double.
 //
 // The vec3/mat3/quat overloads at the bottom are the shapes the simulator needs: a
-// rotation in Q acting on a vector in T.
+// rotation in Q acting on a vector in T, an inverse inertia in T turning an impulse
+// into a spin change in Q, a spin in Q crossed with a lever arm in T.
 
 #include <cstdint>
 #include <hop/math/mat3.h>
@@ -98,6 +100,8 @@ constexpr int64_t round_shift64(int64_t v, int s) {
 // which needs one side at most 16 bits (fixed8).
 template <typename A, typename B> constexpr bool narrow_product = sizeof(A::raw) <= 4 && sizeof(B::raw) <= 4;
 template <typename A, typename B> constexpr bool narrow_dot = narrow_product<A, B> && (sizeof(A::raw) <= 2 || sizeof(B::raw) <= 2);
+// Two such products fit unless both raws are full 32 bits (2·(2^31)² overflows).
+template <typename A, typename B> constexpr bool narrow_dot2 = narrow_product<A, B> && (sizeof(A::raw) < 4 || sizeof(B::raw) < 4);
 
 // A raw value of fixed type X from an int64: its low bits, as raw_to below.
 template <typename X> constexpr X raw_to64(int64_t v) {
@@ -209,6 +213,23 @@ template <typename To, typename A, typename B> inline To dot3_as(A a0, B b0, A a
 		                               detail::to_double(a2) * detail::to_double(b2));
 }
 
+// a0·b0 + a1·b1, likewise.
+template <typename To, typename A, typename B> inline To dot2_as(A a0, B b0, A a1, B b1) {
+	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
+		return a0 * b0 + a1 * b1;
+	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>) {
+		constexpr int s = A::bits + B::bits - To::bits;
+		if constexpr (detail::narrow_dot2<A, B>) {
+			const int64_t sum = int64_t(a0.raw) * b0.raw + int64_t(a1.raw) * b1.raw;
+			return detail::raw_to64<To>(detail::round_shift64(sum, s));
+		} else {
+			const detail::wide sum = detail::wide::mul(a0.raw, b0.raw) + detail::wide::mul(a1.raw, b1.raw);
+			return detail::raw_to<To>(detail::round_shift(sum, s));
+		}
+	} else
+		return detail::from_double<To>(detail::to_double(a0) * detail::to_double(b0) + detail::to_double(a1) * detail::to_double(b1));
+}
+
 // The epsilon for work done in the rotation scalar Q, given the simulator's epsilon in
 // T: that epsilon itself when the two are one type, otherwise Q's own default (an
 // epsilon sized for positions is far too coarse for a unit quaternion).
@@ -255,24 +276,28 @@ template <typename To, typename A, typename B> inline void mul_as(vec3<To> & r, 
 	r.z = mul_as<To>(v.z, s);
 }
 
+// r = a·b component-wise (a diagonal inertia times a spin, say), each rounded once
+// into To. Same-type, it is mul(r, a, b).
+template <typename To, typename A, typename B> inline void mul_as(vec3<To> & r, const vec3<A> & a, const vec3<B> & b) {
+	r.x = mul_as<To>(a.x, b.x);
+	r.y = mul_as<To>(a.y, b.y);
+	r.z = mul_as<To>(a.z, b.z);
+}
+
 // a·b of vectors in two scalar types, summed exactly and rounded once into To.
 // Same-type, it is dot(a, b).
 template <typename To, typename A, typename B> inline To dot_as(const vec3<A> & a, const vec3<B> & b) {
-	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
-		return dot(a, b);
-	else
-		return dot3_as<To>(a.x, b.x, a.y, b.y, a.z, b.z);
+	return dot3_as<To>(a.x, b.x, a.y, b.y, a.z, b.z);
 }
 
 // r = a × b with a in Q and b in T, into T: a spin crossed with a lever arm is the
 // velocity of the point at its end. Each component's two products are summed exactly
 // and rounded once. Same-type, the plain cross overload is the better match.
 template <typename T, typename Q> inline void cross(vec3<T> & r, const vec3<Q> & a, const vec3<T> & b) {
-	const vec3<T> bb(b); // r and b may alias
-	const Q ax = a.x, ay = a.y, az = a.z;
-	r.x = dot3_as<T>(ay, bb.z, -az, bb.y, Q {}, T {});
-	r.y = dot3_as<T>(az, bb.x, -ax, bb.z, Q {}, T {});
-	r.z = dot3_as<T>(ax, bb.y, -ay, bb.x, Q {}, T {});
+	const vec3<T> bb(b); // r and b may alias (a, in another type, cannot)
+	r.x = dot2_as<T>(a.y, bb.z, -a.z, bb.y);
+	r.y = dot2_as<T>(a.z, bb.x, -a.x, bb.z);
+	r.z = dot2_as<T>(a.x, bb.y, -a.y, bb.x);
 }
 
 // r = mᵀ·v, without building the transpose.

@@ -13,8 +13,9 @@
 //   --fixed12  12.12 fixed point (24 bits; made for 8-bit targets)
 //   --fixed32  32.32 fixed point
 //
-// That is the position scalar: positions, velocities, masses. Orientations can be
-// kept in a second one, usually more precise (simulator<T, Q>; see hop/math/mixed.h):
+// That is the position scalar: positions, velocities, masses. Orientations and angular
+// velocities can be kept in a second one, usually more precise (simulator<T, Q>; see
+// hop/math/mixed.h):
 //
 //   --rot-float, --rot-fixed8, --rot-fixed16, and with all scalars built --rot-double,
 //   --rot-fixed12, --rot-fixed32

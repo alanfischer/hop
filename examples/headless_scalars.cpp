@@ -3,15 +3,16 @@
 //
 // Usage: headless_scalars [--dt <seconds>] [--seconds <s>]
 //
-// A simulator<T, Q> keeps positions, velocities and masses in T and orientations in Q.
+// A simulator<T, Q> keeps positions, velocities and masses in T, and orientations and
+// angular velocities in Q.
 // This runs a few scenes in every pairing of the types the examples build (float,
 // fixed16 and fixed8; all six with -DHOP_EXAMPLES_ALL_SCALARS=ON) and reports, per pairing:
 //
 //   spin°   free isotropic spin for 60 s (ω = 1.2 rad/s about a tilted axis, no
 //           contacts): worst angle between the body's orientation and the exact
 //           rotation by the ω it held each tick. Pure orientation precision.
-//   rate    that spin's ω after 60 s as a fraction of its start. ω is a velocity, so
-//           it lives in the position scalar; 1.000 is perfect.
+//   rate    that spin's ω after 60 s as a fraction of its start (ω is in the rotation
+//           scalar); 1.000 is perfect.
 //   bounce  scenes::build_bounce for --seconds: bodies that left the room, and the
 //           mechanical energy (kinetic + rotational + gravitational) averaged over the
 //           last 5 s as a fraction of the first 5 s (elastic, so 1.00 is perfect; the

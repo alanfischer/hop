@@ -24,7 +24,9 @@ enum class integrator_type {
 
 // Simulator tuning. Every field carries its default; most scenes change only the
 // first group. Hand it to the constructor or to simulator::set_config.
-template <typename T> struct simulator_config {
+// Q is the rotation scalar (see simulator<T, Q>): the one field it types is the
+// angular-velocity cap, whose default suits the type angular velocity is held in.
+template <typename T, typename Q = T> struct simulator_config {
 	using tr = scalar_traits<T>;
 
 	// --- The ones people change ---
@@ -76,7 +78,7 @@ template <typename T> struct simulator_config {
 
 	T max_position_component = tr::default_max_position_component();
 	T max_velocity_component = tr::default_max_velocity_component();
-	T max_angular_velocity_component = tr::default_max_angular_velocity_component();
+	Q max_angular_velocity_component = scalar_traits<Q>::default_max_angular_velocity_component();
 	T max_force_component = tr::default_max_force_component();
 
 	// --- Solver budgets ---
@@ -103,13 +105,13 @@ template <typename T, typename Q> class simulator {
 public:
 	using tr = scalar_traits<T>;
 	using scalar_type = T;   // positions, velocities, masses: needs range
-	using rotation_type = Q; // orientation (quat and matrix): needs fraction bits
+	using rotation_type = Q; // orientation (quat, matrix) and angular velocity: needs fraction bits
 	using solid_class = solid<T, Q>;
 	using shape_class = shape<T, Q>;
 	using constraint_class = constraint<T, Q>;
 
 	simulator(const vec3<T> & gravity = { T {}, T {}, -tr::from_milli(9810) },
-	          const simulator_config<T> & config = {}) {
+	          const simulator_config<T, Q> & config = {}) {
 		set_gravity(gravity);
 		set_config(config);
 		collisions_.resize(64);
@@ -123,7 +125,7 @@ public:
 	~simulator() = default;
 
 	// Takes effect from the next update. Counts are clamped to their valid range.
-	void set_config(const simulator_config<T> & config) {
+	void set_config(const simulator_config<T, Q> & config) {
 		config_ = config;
 		config_.solver_iterations = std::max(config_.solver_iterations, 1);
 		config_.max_collision_iterations = std::max(config_.max_collision_iterations, 1);
@@ -132,7 +134,7 @@ public:
 		config_.position_iterations = std::max(config_.position_iterations, 0);
 		config_.joint_projection = std::max(config_.joint_projection, T {});
 	}
-	const simulator_config<T> & get_config() const { return config_; }
+	const simulator_config<T, Q> & get_config() const { return config_; }
 
 	void set_fluid_velocity(const vec3<T> & v) { fluid_velocity_ = v; }
 	const vec3<T> & get_fluid_velocity() const { return fluid_velocity_; }
@@ -562,7 +564,7 @@ private:
 		// body (ω == 0), so test that with a cheap dot product and skip the sqrt — only
 		// an actual spinner pays for length().
 		const vec3<Q> & w = s->angular_velocity_;
-		if (dot(w, w) <= Q {})
+		if (is_zero(w) || dot(w, w) <= Q {})
 			return T {};
 		Q sp = length(w);
 		const aa_box<T> & b = s->world_bound_;
@@ -698,7 +700,7 @@ private:
 	                      vec3<T> & result_x,
 	                      vec3<T> & result_v);
 
-	simulator_config<T> config_;
+	simulator_config<T, Q> config_;
 	vec3<T> fluid_velocity_;
 	vec3<T> gravity_;
 	// Set by trace_solid_with_current_spacials: the un-blended normal of the
@@ -1071,6 +1073,17 @@ inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, ve
 	mul(out, s->get_inv_inertia_world(), v);
 }
 
+// The change in s's spin from impulse j at world lever r: I⁻¹·(r × j), in the rotation
+// scalar Q. The joint and contact solvers subtract it from one body and add it to the other.
+template <typename T, typename Q>
+inline vec3<Q> spin_change(const solid<T, Q> * s, const vec3<T> & r, const vec3<T> & j) {
+	vec3<T> rxj;
+	cross(rxj, r, j);
+	vec3<Q> dw;
+	apply_inv_inertia_world(s, rxj, dw);
+	return dw;
+}
+
 // Skew-symmetric cross-product matrix: skew(r)*v == r x v. The building block of a
 // ball-socket's effective mass, where each body's angular contribution to the motion of
 // its anchor is -[r]x I^-1 [r]x.
@@ -1160,11 +1173,13 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	//
 	// ω is in the rotation scalar Q, and so is this step: the per-tick change it makes
 	// (a precession, a gentle torque) is often far below a coarse position scalar's
-	// resolution. The inertias come across from T; the torque stays in T.
+	// resolution. Inertias and torque stay in T; their products with a spin round once
+	// into Q.
 	using qtr = scalar_traits<Q>;
 	const mat3<Q> & R = solid_ptr->orientation_;
 	const Q qdt = scalar_cast<Q>(dt);
-	const vec3<Q> I = vec3_cast<Q>(solid_ptr->inertia_), inv_I = vec3_cast<Q>(solid_ptr->inv_inertia_);
+	const vec3<T> & I = solid_ptr->inertia_;
+	const vec3<T> & inv_I = solid_ptr->inv_inertia_;
 	vec3<Q> wb;
 	vec3<T> tb;
 	mul_transposed(wb, R, solid_ptr->angular_velocity_);
@@ -1181,22 +1196,22 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// ellipsoid restores the invariant exactly and keeps the precession the term is
 	// there for. Isotropic bodies take the same path and hit the e1 == e0 early-out.
 	vec3<Q> Iw, gyro, dwb;
-	mul(Iw, I, wb);           // I·ω (component-wise, body frame)
+	mul_as(Iw, I, wb);        // I·ω (component-wise, body frame)
 	const Q e0 = dot(wb, Iw); // 2·E; the ½ cancels in the ratio below
 	cross(gyro, wb, Iw);
-	mul(dwb, inv_I, gyro); // I⁻¹·(ω×Iω)
+	mul_as(dwb, inv_I, gyro); // I⁻¹·(ω×Iω)
 	mul(dwb, qdt);
 	sub(wb, dwb);
 	vec3<Q> Iw1;
-	mul(Iw1, I, wb);
+	mul_as(Iw1, I, wb);
 	const Q e1 = dot(wb, Iw1);
 	if (e1 > Q {} && e1 != e0)
 		mul(wb, qtr::sqrt(e0 / e1));
 
 	// Applied torque is the half that genuinely changes energy, so it is added after
 	// the projection rather than through it.
-	const vec3<T> & inv_inertia = solid_ptr->inv_inertia_;
-	vec3<Q> dwt(mul_as<Q>(inv_inertia.x, tb.x), mul_as<Q>(inv_inertia.y, tb.y), mul_as<Q>(inv_inertia.z, tb.z)); // I⁻¹·τ
+	vec3<Q> dwt;
+	mul_as(dwt, inv_I, tb); // I⁻¹·τ
 	mul(dwt, qdt);
 	add(wb, dwt);
 
@@ -1216,8 +1231,8 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 
 	vec3<Q> w;
 	mul(w, R, wb);
-	if (config_.max_angular_velocity_component > T {})
-		cap_vec3(w, scalar_cast<Q>(config_.max_angular_velocity_component));
+	if (config_.max_angular_velocity_component > Q {})
+		cap_vec3(w, config_.max_angular_velocity_component);
 	solid_ptr->angular_velocity_.set(w);
 
 	// Exponential orientation step (drift-free for constant ω): q ← dq · q, with dq
@@ -3166,20 +3181,10 @@ void simulator<T, Q>::solve_joints() {
 			mul(d, lambda, r.inv_mb);
 			add(sb.velocity, d);
 		}
-		if (r.a_rotates) {
-			vec3<T> rxj;
-			vec3<Q> dw;
-			cross(rxj, r.r_a, lambda);
-			apply_inv_inertia_world(r.a, rxj, dw);
-			sub(sa.angular_velocity, dw);
-		}
-		if (r.b_rotates) {
-			vec3<T> rxj;
-			vec3<Q> dw;
-			cross(rxj, r.r_b, lambda);
-			apply_inv_inertia_world(r.b, rxj, dw);
-			add(sb.angular_velocity, dw);
-		}
+		if (r.a_rotates)
+			sub(sa.angular_velocity, spin_change(r.a, r.r_a, lambda));
+		if (r.b_rotates)
+			add(sb.angular_velocity, spin_change(r.b, r.r_b, lambda));
 		if (!r.swing.on && !r.twist.on)
 			continue;
 		// The angular limits ride on the pin and are solved AFTER it, so each sees the
@@ -3326,20 +3331,10 @@ inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> 
 	// J; b receives +J). No-op for inv_inertia==0 bodies (the gate keeps the
 	// non-spinning fast path untouched).
 	if (p.has_angular) {
-		if (p.a_rotates) {
-			vec3<T> rxj;
-			vec3<Q> dw;
-			cross(rxj, p.r_a, delta);
-			apply_inv_inertia_world(p.a, rxj, dw);
-			sub(sa.angular_velocity, dw);
-		}
-		if (p.b_rotates) {
-			vec3<T> rxj;
-			vec3<Q> dw;
-			cross(rxj, p.r_b, delta);
-			apply_inv_inertia_world(p.b, rxj, dw);
-			add(sb.angular_velocity, dw);
-		}
+		if (p.a_rotates)
+			sub(sa.angular_velocity, spin_change(p.a, p.r_a, delta));
+		if (p.b_rotates)
+			add(sb.angular_velocity, spin_change(p.b, p.r_b, delta));
 	}
 }
 
@@ -3381,20 +3376,18 @@ inline void simulator<T, Q>::apply_friction_rows(contact_pair & p, T d1, T d2) {
 	mul(c, p.t2, d2);
 	add(delta, c);
 	apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
-	if (p.a_rotates) {
+	// The spin change I⁻¹(r × (d1·t1 + d2·t2)), from the rows' precomputed I⁻¹(r × t).
+	auto spin = [d1, d2](const vec3<T> & ang_t1, const vec3<T> & ang_t2) {
 		vec3<Q> dw, dc;
-		mul_as(dw, p.ang_t1_a, d1);
-		mul_as(dc, p.ang_t2_a, d2);
+		mul_as(dw, ang_t1, d1);
+		mul_as(dc, ang_t2, d2);
 		add(dw, dc);
-		sub(sa.angular_velocity, dw);
-	}
-	if (p.b_rotates) {
-		vec3<Q> dw, dc;
-		mul_as(dw, p.ang_t1_b, d1);
-		mul_as(dc, p.ang_t2_b, d2);
-		add(dw, dc);
-		add(sb.angular_velocity, dw);
-	}
+		return dw;
+	};
+	if (p.a_rotates)
+		sub(sa.angular_velocity, spin(p.ang_t1_a, p.ang_t2_a));
+	if (p.b_rotates)
+		add(sb.angular_velocity, spin(p.ang_t1_b, p.ang_t2_b));
 }
 
 // One clamped normal-constraint solve for a pair: drive the relative normal
@@ -4228,7 +4221,7 @@ void simulator<T, Q>::finalize_solver_velocities(T dt, int nsolids) {
 	// sweeps (rather than inside apply_pair_impulse, which runs per impulse) keeps
 	// the solver's output bounded like integration's for one cheap idempotent pass.
 	const bool do_cap = config_.max_velocity_component > zero_val;
-	const bool do_cap_w = config_.max_angular_velocity_component > zero_val;
+	const bool do_cap_w = config_.max_angular_velocity_component > Q {};
 	auto finalize = [this, do_cap, do_cap_w, dt](solid<T, Q> * s, int index, T inv_m) {
 		// A sleeper was an anchor all tick: nothing to cap.
 		if (!s->active_ || inv_m <= T{})
@@ -4244,7 +4237,7 @@ void simulator<T, Q>::finalize_solver_velocities(T dt, int nsolids) {
 		// bound (max_angular_velocity_component, 0 = off), the rotational twin of the
 		// linear knob. No-op for the non-rotating default (inv_inertia == 0).
 		if (do_cap_w && s->rotates_dynamically())
-			cap_vec3(state.angular_velocity, scalar_cast<Q>(config_.max_angular_velocity_component));
+			cap_vec3(state.angular_velocity, config_.max_angular_velocity_component);
 	};
 	for (auto & p : contact_pairs_) {
 		finalize(p.a, p.index_a, p.inv_ma);

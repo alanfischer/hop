@@ -175,6 +175,7 @@ template <typename Sim> scene<Sim> build_tumble(Sim & sim) {
 // round, and the ones near the rim slide off. Exercises angular carry.
 template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 	using T = typename Sim::scalar_type;
+	using R = typename Sim::rotation_type;
 	using tr = hop::scalar_traits<T>;
 	using solid_t = typename Sim::solid_class;
 	using shape_t = typename Sim::shape_class;
@@ -196,7 +197,7 @@ template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 	table->set_material(tm);
 	table->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-3, -3, -0.25), v3<T>(3, 3, 0.25))));
 	table->set_position(v3<T>(0, 0, -0.25));
-	table->set_angular_velocity(v3<typename Sim::rotation_type>(0, 0, 1));
+	table->set_angular_velocity(v3<R>(0, 0, 1));
 	sim.add_solid(table);
 	sc.bodies.push_back(table);
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
@@ -229,13 +230,13 @@ template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 // the Dzhanibekov effect, which is exquisitely sensitive to rounding; a rod spun
 // about its long axis with a slight wobble precesses.
 template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
+	using R = typename Sim::rotation_type;
 	using T = typename Sim::scalar_type;
 	using solid_t = typename Sim::solid_class;
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	sim.set_gravity(hop::vec3<T>());
-	using Q = typename Sim::rotation_type;
-	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<Q> w) {
+	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<R> w) {
 		auto s = std::make_shared<solid_t>();
 		s->set_mass(hop::scalar_traits<T>::one());
 		hop::vec3<T> lo(-half.x, -half.y, -half.z);
@@ -249,9 +250,9 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 		sim.add_solid(s);
 		sc.bodies.push_back(s);
 	};
-	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<Q>(0.96, 1.2, 1.28));
-	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<Q>(0.02, 0, 3)); // intermediate axis: z
-	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<Q>(0.15, 0, 4));
+	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<R>(0.96, 1.2, 1.28));
+	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<R>(0.02, 0, 3)); // intermediate axis: z
+	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<R>(0.15, 0, 4));
 	return sc;
 }
 
