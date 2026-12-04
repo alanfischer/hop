@@ -212,19 +212,16 @@ const int kFloorScope = 1;
 const float kDensity = 900.0f;  // flesh, near enough
 
 // Everything that touches the simulation, once per scalar type.
-template <typename T, typename Q = T> struct demo {
+template <typename T, typename Q> struct demo {
 using tr = scalar_traits<T>;
 
-static T num(float f) { return ex::num<T>(f); }
+// num<Q> for rotations, which are in the rotation scalar Q.
+template <typename X = T> static X num(float f) { return ex::num<X>(f); }
 static vec3<T> v3(float x, float y, float z) { return vec3<T>(num(x), num(y), num(z)); }
-// Rotations are in the rotation scalar Q.
-static Q qnum(float f) { return ex::num<Q>(f); }
-static vec3<Q> qv3(float x, float y, float z) { return vec3<Q>(qnum(x), qnum(y), qnum(z)); }
-static float qfl(Q v) { return static_cast<float>(ex::dbl(v)); }
-static quat<Q> to_t(const quat<float> & q) { return quat<Q>(qnum(q.x), qnum(q.y), qnum(q.z), qnum(q.w)); }
+static quat<Q> to_q(const quat<float> & q) { return quat<Q>(num<Q>(q.x), num<Q>(q.y), num<Q>(q.z), num<Q>(q.w)); }
 // Measurements are read back in float — the same arithmetic the float build always did,
-// and in fixed point it keeps a squared millimetre from rounding to zero.
-static float fl(T v) { return static_cast<float>(ex::dbl(v)); }
+// and in fixed point it keeps a squared millimetre from rounding to zero. T or Q.
+template <typename X> static float fl(X v) { return static_cast<float>(ex::dbl(v)); }
 static float len(const vec3<T> & v) {
 	const float x = fl(v.x), y = fl(v.y), z = fl(v.z);
 	return std::sqrt(x * x + y * y + z * z);
@@ -285,16 +282,16 @@ static ragdoll build(simulator<T, Q> & sim, const vec3<T> & origin, const vec3<T
 			// Every bone starts identity-oriented, so a frame written in world is a frame
 			// written in either body's local space, and the rest pose is zero swing.
 			const quat<float> aligned = align_x_to(vec3<float>(b.dx, b.dy, b.dz));
-			c->set_frame_b(to_t(aligned));
+			c->set_frame_b(to_q(aligned));
 			if (b.centre != 0.0f) {
 				// Aim the parent's frame off the rest pose, so the rest pose sits at the
 				// EDGE of the cone and the joint can only travel one way out of it.
 				quat<float> off, centred;
 				set_quat_from_axis_angle(off, vec3<float>(b.bx, b.by, b.bz), b.centre * kDeg);
 				mul(centred, off, aligned);
-				c->set_frame_a(to_t(centred));
+				c->set_frame_a(to_q(centred));
 			} else {
-				c->set_frame_a(to_t(aligned));
+				c->set_frame_a(to_q(aligned));
 			}
 			c->set_swing_span(num(b.swing < 0.0f ? -1.0f : b.swing * kDeg));
 			c->set_twist_span(num(b.twist < 0.0f ? -1.0f : b.twist * kDeg));
@@ -425,7 +422,7 @@ static float resting_box_spin(float half, float tilt, bool * slept_out = nullptr
 	    aa_box<T>(v3(-half, -half, -half), v3(half, half, half))));
 	if (tilt != 0.0f) {
 		mat3<Q> r;
-		set_mat3_from_axis_angle(r, qv3(0.5774f, 0.5774f, 0.5774f), qnum(tilt));
+		set_mat3_from_axis_angle(r, vec3<Q>(num<Q>(0.5774f), num<Q>(0.5774f), num<Q>(0.5774f)), num<Q>(tilt));
 		b->set_orientation(r);
 	}
 	b->set_position(v3(0.0f, 0.5f, 0.0f));
@@ -811,9 +808,9 @@ static void draw_bone(const solid<T, Q> & s, const bone_def & b, Color face, Col
 	const vec3<T> & p = s.get_position();
 	// Column-major, which is what rlMultMatrixf takes.
 	const float m[16] = {
-		qfl(R.at(0, 0)), qfl(R.at(1, 0)), qfl(R.at(2, 0)), 0.0f,
-		qfl(R.at(0, 1)), qfl(R.at(1, 1)), qfl(R.at(2, 1)), 0.0f,
-		qfl(R.at(0, 2)), qfl(R.at(1, 2)), qfl(R.at(2, 2)), 0.0f,
+		fl(R.at(0, 0)), fl(R.at(1, 0)), fl(R.at(2, 0)), 0.0f,
+		fl(R.at(0, 1)), fl(R.at(1, 1)), fl(R.at(2, 1)), 0.0f,
+		fl(R.at(0, 2)), fl(R.at(1, 2)), fl(R.at(2, 2)), 0.0f,
 		fl(p.x), fl(p.y), fl(p.z), 1.0f,
 	};
 	rlPushMatrix();

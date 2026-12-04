@@ -117,11 +117,11 @@ static bool button(Button &b) {
 // ---------------------------------------------------------------------------
 
 // Everything that touches the simulation, once per scalar type.
-template <typename T, typename Q = T> struct demo {
+template <typename T, typename Q> struct demo {
 using V = hop::vec3<T>;
 
-// The BSP traceable (a verbatim hop-godot copy) casts through double, so it exists only
-// for floating-point scalars.
+// The BSP traceable (a hop-godot copy) casts positions through double, so it exists
+// only for a floating-point position scalar; the rotation scalar may be anything.
 static constexpr bool HAS_BSP = std::is_floating_point_v<T>;
 
 static T num(double d) { return ex::num<T>(d); }

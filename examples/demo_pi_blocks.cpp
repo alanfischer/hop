@@ -68,7 +68,7 @@ int exact_count(double ratio) {
 	}
 }
 
-template <typename T, typename Q = T> struct blocks {
+template <typename T, typename Q> struct blocks {
 	hop::simulator<T, Q> sim;
 	std::shared_ptr<hop::solid<T, Q>> wall, small, big;
 
@@ -200,7 +200,7 @@ void run_tables() {
 
 // The tuned speculative run, drawn: 1-4 pick the mass ratio, Up/Down change the time scale,
 // Space pauses, R restarts.
-template <typename T, typename Q = T> struct view_scene {
+template <typename T, typename Q> struct view_scene {
 	blocks<T, Q> b;
 	int wall_hits = 0, block_hits = 0;
 	int separating = 0;

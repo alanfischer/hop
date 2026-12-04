@@ -7,20 +7,18 @@
 
 #pragma once
 
+#include <cmath>
 #include <hop/hop.h>
 #include <memory>
 #include <vector>
 
+#include "example_common.h"
+
 namespace scenes {
 
-template <typename T> T num(double d) {
-	if constexpr (hop::is_fixed_scalar_v<T>)
-		return T::from_float(static_cast<float>(d));
-	else
-		return static_cast<T>(d);
-}
+using ex::num;
 
-template <typename T> hop::vec3<T> v3(double x, double y, double z) { return { num<T>(x), num<T>(y), num<T>(z) }; }
+template <typename T> hop::vec3<T> v3(double x, double y, double z) { return ex::vec<T>(x, y, z); }
 
 template <typename Sim> struct scene {
 	using solid_t = typename Sim::solid_class;
@@ -95,6 +93,7 @@ template <typename Sim> scene<Sim> build_bounce(Sim & sim) {
 		sc.bodies.push_back(s);
 		return s;
 	};
+	// b is the other solid, or a fixed point in the world.
 	auto link = [&](auto a, auto b, typename constraint_t::type type, double rest, double k) {
 		auto c = std::make_shared<constraint_t>(a, b);
 		c->set_type(type);
@@ -103,21 +102,12 @@ template <typename Sim> scene<Sim> build_bounce(Sim & sim) {
 		c->set_damping_constant(T {});
 		sim.add_constraint(c);
 	};
-	auto anchor = [&](auto a, hop::vec3<T> at, typename constraint_t::type type, double rest, double k) {
-		auto c = std::make_shared<constraint_t>(a, at);
-		c->set_type(type);
-		c->set_rest_length(num<T>(rest));
-		c->set_spring_constant(num<T>(k));
-		c->set_damping_constant(T {});
-		c->set_local_anchor_a(hop::vec3<T>());
-		sim.add_constraint(c);
-	};
 
 	body(hop::aa_box<T>(v3<T>(-0.5, -0.5, -0.5), v3<T>(0.5, 0.5, 0.5)), v3<T>(0.167, 0.167, 0.167), v3<T>(1, 0, 4), v3<T>(3, -2, 0));
 	auto pendulum = body(hop::capsule<T>(v3<T>(0, 0, -0.75), v3<T>(0, 0, 1.5), num<T>(0.4)), v3<T>(0.5, 0.5, 0.1), v3<T>(2, 0, 3), v3<T>(-2, 1, 0));
-	anchor(pendulum, v3<T>(1.5, 0, 6), constraint_t::type::spring, 2, 6);
+	link(pendulum, v3<T>(1.5, 0, 6), constraint_t::type::spring, 2, 6);
 	auto leash = body(hop::capsule<T>(v3<T>(-0.9, 0, 0), v3<T>(1.8, 0, 0), num<T>(0.3)), v3<T>(0.1, 0.5, 0.5), v3<T>(-2, -1, 2), v3<T>(1, 2, 3));
-	anchor(leash, v3<T>(-1.5, -1, 6), constraint_t::type::rope, 3, 20);
+	link(leash, v3<T>(-1.5, -1, 6), constraint_t::type::rope, 3, 20);
 	auto octa = body(make_octahedron<T>(num<T>(0.5)), v3<T>(0.1, 0.1, 0.1), v3<T>(-1, 1, 5), v3<T>(2, -1, 0));
 	auto sphere = body(hop::sphere<T>(num<T>(0.4)), v3<T>(0.064, 0.064, 0.064), v3<T>(0.5, 1, 5), v3<T>(-1, 2, 1));
 	link(octa, sphere, constraint_t::type::spring, 1.5, 8);
@@ -244,7 +234,6 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	sim.set_gravity(hop::vec3<T>());
-	sc.first_dynamic = 0;
 	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<T> w) {
 		auto s = std::make_shared<solid_t>();
 		s->set_mass(hop::scalar_traits<T>::one());
@@ -263,6 +252,52 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<T>(0.02, 0, 3)); // intermediate axis: z
 	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<T>(0.15, 0, 4));
 	return sc;
+}
+
+// Measures shared by headless_scalars and the web lab, read back in double.
+
+// A body's orientation as a unit double quat.
+template <typename S> hop::quat<double> orientation(const S & s) {
+	hop::quat<double> q = hop::quat_cast<double>(s.get_orientation_quat());
+	hop::normalize(q);
+	return q;
+}
+
+// Degrees between two unit quats' rotations.
+inline double angle_deg(const hop::quat<double> & a, const hop::quat<double> & b) {
+	return 2 * std::acos(std::fmin(1.0, std::fabs(hop::dot(a, b)))) * 180 / M_PI;
+}
+
+// The exact orientation of a body that turns at the ω it held over each tick, from the
+// identity: step() with the ω read before each update. Against the body's own
+// orientation it measures the error of the rotation scalar alone.
+struct spin_reference {
+	hop::quat<double> q;
+	void step(const hop::vec3<double> & w, double dt) {
+		const double len = hop::length(w);
+		if (len <= 0)
+			return;
+		hop::quat<double> dq, next;
+		hop::set_quat_from_axis_angle(dq, hop::vec3<double>(w.x / len, w.y / len, w.z / len), len * dt);
+		hop::mul(next, dq, q);
+		q = next;
+	}
+};
+
+// Kinetic, rotational and gravitational (gravity g along −z) energy of a body; 0 for a
+// fixed one. Rotational energy is ½ω_b·I·ω_b with ω_b = Rᵀω in the body frame.
+template <typename S> double energy(const S & s, double g) {
+	if (s.has_infinite_mass())
+		return 0;
+	const double m = hop::scalar_cast<double>(s.get_mass());
+	const auto v = hop::vec3_cast<double>(s.get_velocity()), w = hop::vec3_cast<double>(s.get_angular_velocity());
+	const auto I = hop::vec3_cast<double>(s.get_inertia());
+	hop::mat3<double> R;
+	hop::set_mat3_from_quat(R, orientation(s));
+	hop::vec3<double> wb;
+	hop::mul_transposed(wb, R, w);
+	return 0.5 * m * hop::dot(v, v) + 0.5 * (I.x * wb.x * wb.x + I.y * wb.y * wb.y + I.z * wb.z * wb.z) +
+	       m * g * hop::scalar_cast<double>(s.get_position().z);
 }
 
 } // namespace scenes

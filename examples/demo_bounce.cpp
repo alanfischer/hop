@@ -17,6 +17,7 @@
 #include <cstring>
 #include <hop/hop.h>
 #include "example_common.h"
+#include "scenes.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <string>
@@ -131,27 +132,6 @@ std::shared_ptr<hop::solid<T, Q>> make_wall(hop::simulator<T, Q> & sim,
 	wall->set_position(pos);
 	sim.add_solid(wall);
 	return wall;
-}
-
-// Build a regular octahedron centered at the origin, vertex distance `r` from
-// the center. 8 face planes — the dual of an axis-aligned cube.
-template <typename T> static hop::convex_solid<T> make_octahedron(T r) {
-	using tr = hop::scalar_traits<T>;
-	hop::convex_solid<T> cs;
-	// Face normals point at the 8 octants. Each face plane satisfies
-	// dot(n, vertex) = r/√3 for the axis-vertices, so distance = r/√3.
-	T inv_sqrt3 = tr::one() / tr::sqrt(tr::from_int(3));
-	T n = inv_sqrt3;
-	T d = r * inv_sqrt3;
-	cs.planes.push_back({ {  n,  n,  n }, d });
-	cs.planes.push_back({ {  n,  n, -n }, d });
-	cs.planes.push_back({ {  n, -n,  n }, d });
-	cs.planes.push_back({ {  n, -n, -n }, d });
-	cs.planes.push_back({ { -n,  n,  n }, d });
-	cs.planes.push_back({ { -n,  n, -n }, d });
-	cs.planes.push_back({ { -n, -n,  n }, d });
-	cs.planes.push_back({ { -n, -n, -n }, d });
-	return cs;
 }
 
 // Draw a regular octahedron of radius r, oriented by R at hop position pos. The 6
@@ -403,7 +383,7 @@ template <typename T, typename Q> void run() {
 	// they tumble around the room.
 	auto octa_solid = std::make_shared<hop::solid<T, Q>>();
 	set_common(octa_solid);
-	octa_solid->add_shape(std::make_shared<hop::shape<T, Q>>(make_octahedron<T>(tr::from_milli(500))));
+	octa_solid->add_shape(std::make_shared<hop::shape<T, Q>>(scenes::make_octahedron<T>(tr::from_milli(500))));
 	octa_solid->set_inertia(hop::vec3<T>(tr::from_milli(100), tr::from_milli(100), tr::from_milli(100))); // finite inertia: tumbles off hits
 	octa_solid->set_position(hop::vec3<T>(-tr::from_int(1), tr::from_int(1), tr::from_int(5)));
 	octa_solid->set_velocity(hop::vec3<T>(tr::from_int(2), -tr::one(), zero));

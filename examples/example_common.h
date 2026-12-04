@@ -49,6 +49,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <hop/hop.h>
+#include <string>
 #include <type_traits>
 
 namespace ex {
@@ -81,77 +82,77 @@ template <typename T, typename Q> const char * scalar_name() {
 	if constexpr (std::is_same_v<T, Q>)
 		return scalar_name<T>();
 	else {
-		static char buf[40];
-		std::snprintf(buf, sizeof buf, "%s / %s", scalar_name<T>(), scalar_name<Q>());
-		return buf;
+		static const std::string name = std::string(scalar_name<T>()) + " / " + scalar_name<Q>();
+		return name.c_str();
 	}
 }
 
+// Whether double, fixed12 and fixed32 are built as well as float, fixed16 and fixed8.
+// Each type an example can pick is compiled into it once per position and rotation:
+// three types are 9 simulators, all six are 36. The CMake option of the same name
+// sets it.
 #if defined(HOP_EXAMPLES_ALL_SCALARS)
-inline const char * scalar_usage() { return "--float | --double | --fixed8 | --fixed12 | --fixed16 | --fixed32 | --fixed (= --fixed16)"; }
-inline const char * scalar_pairs_usage() {
-	return "--rot-float | --rot-double | --rot-fixed8 | --rot-fixed12 | --rot-fixed16 | --rot-fixed32 (default: the position scalar)";
-}
+constexpr bool all_scalars = true;
 #else
-inline const char * scalar_usage() { return "--float | --fixed8 | --fixed16 | --fixed (= --fixed16)"; }
-inline const char * scalar_pairs_usage() { return "--rot-float | --rot-fixed8 | --rot-fixed16 (default: the position scalar)"; }
+constexpr bool all_scalars = false;
 #endif
 
-// Reads and removes any scalar flag from argv (argc is updated to match).
-// Returns `def` when no scalar flag is present.
-inline scalar_kind parse_scalar(int & argc, char ** argv, scalar_kind def = scalar_kind::float_) {
-	static const struct {
-		const char * flag;
-		scalar_kind kind;
-	} flags[] = {
-		{ "--float", scalar_kind::float_ },     { "--double", scalar_kind::double_ },
-		{ "--fixed", scalar_kind::fixed16 },    { "--fixed16", scalar_kind::fixed16 },
-		{ "--fixed12", scalar_kind::fixed12 },  { "--fixed32", scalar_kind::fixed32 },
-		{ "--fixed8", scalar_kind::fixed8 },
-	};
-	scalar_kind kind = def;
+constexpr bool scalar_built(scalar_kind kind) {
+	return all_scalars || kind == scalar_kind::float_ || kind == scalar_kind::fixed16 || kind == scalar_kind::fixed8;
+}
+
+// The flag names, after "--" for position and "--rot-" for rotation.
+struct scalar_flag {
+	const char * name;
+	scalar_kind kind;
+};
+inline constexpr scalar_flag scalar_flags[] = {
+	{ "float", scalar_kind::float_ },  { "double", scalar_kind::double_ },   { "fixed8", scalar_kind::fixed8 },
+	{ "fixed12", scalar_kind::fixed12 }, { "fixed16", scalar_kind::fixed16 }, { "fixed32", scalar_kind::fixed32 },
+	{ "fixed", scalar_kind::fixed16 },
+};
+
+// The built flags with a prefix, as "--float | --fixed8 | ...".
+inline std::string scalar_usage(const char * prefix = "--") {
+	std::string out;
+	for (const auto & f : scalar_flags)
+		if (scalar_built(f.kind) && std::strcmp(f.name, "fixed") != 0)
+			out += (out.empty() ? "" : " | ") + std::string(prefix) + f.name;
+	return out;
+}
+
+// Reads and removes every flag `prefix` + a scalar name from argv (argc follows); the
+// last one wins. `def` when there is none.
+inline scalar_kind take_scalar_flag(int & argc, char ** argv, const char * prefix, scalar_kind def) {
+	const size_t n = std::strlen(prefix);
 	int out = 1;
 	for (int i = 1; i < argc; ++i) {
 		bool matched = false;
-		for (const auto & f : flags)
-			if (std::strcmp(argv[i], f.flag) == 0) {
-				kind = f.kind;
-				matched = true;
-				break;
-			}
+		if (std::strncmp(argv[i], prefix, n) == 0)
+			for (const auto & f : scalar_flags)
+				if (std::strcmp(argv[i] + n, f.name) == 0) {
+					def = f.kind;
+					matched = true;
+					break;
+				}
 		if (!matched)
 			argv[out++] = argv[i];
 	}
 	argc = out;
 	argv[argc] = nullptr;
-	return kind;
-}
-
-// Whether this build has kind's simulators. float, fixed16 and fixed8 always; double,
-// fixed12 and fixed32 only when built with HOP_EXAMPLES_ALL_SCALARS (the CMake option
-// of that name), since every type an example can pick is compiled into it for each
-// position and rotation: three types are 9 simulators, all six are 36.
-inline bool scalar_built(scalar_kind kind) {
-#if defined(HOP_EXAMPLES_ALL_SCALARS)
-	(void)kind;
-	return true;
-#else
-	return kind == scalar_kind::float_ || kind == scalar_kind::fixed16 || kind == scalar_kind::fixed8;
-#endif
+	return def;
 }
 
 // Calls f(scalar_tag<T>{}) with the T that `kind` names, returning its result.
-// Every instantiation must return the same type. `kind` must be built.
+// Every instantiation must return the same type. A kind that isn't built runs float.
 template <typename F> auto with_scalar(scalar_kind kind, F && f) {
 	switch (kind) {
 	case scalar_kind::fixed8: return f(scalar_tag<hop::fixed8> {});
 	case scalar_kind::fixed16: return f(scalar_tag<hop::fixed16> {});
-#if defined(HOP_EXAMPLES_ALL_SCALARS)
-	case scalar_kind::double_: return f(scalar_tag<double> {});
-	case scalar_kind::fixed12: return f(scalar_tag<hop::fixed12> {});
-	case scalar_kind::fixed32: return f(scalar_tag<hop::fixed32> {});
-#endif
-	default: break;
+	case scalar_kind::double_: if constexpr (all_scalars) return f(scalar_tag<double> {}); break;
+	case scalar_kind::fixed12: if constexpr (all_scalars) return f(scalar_tag<hop::fixed12> {}); break;
+	case scalar_kind::fixed32: if constexpr (all_scalars) return f(scalar_tag<hop::fixed32> {}); break;
+	case scalar_kind::float_: break;
 	}
 	return f(scalar_tag<float> {});
 }
@@ -162,42 +163,17 @@ struct scalar_pair {
 	scalar_kind rotation;
 };
 
-// parse_scalar for the position flag, plus any --rot-* flag (removed from argv too).
+// Reads and removes the position flag (--float, ...) and rotation flag (--rot-float,
+// ...) from argv. Rotation defaults to the position scalar. An example whose own
+// default isn't built (demo_pi_blocks and demo_gib_floor default to double) runs in
+// float; asking for a type that isn't built says so and exits.
 inline scalar_pair parse_scalars(int & argc, char ** argv, scalar_kind def = scalar_kind::float_) {
-	static const struct {
-		const char * flag;
-		scalar_kind kind;
-	} flags[] = {
-		{ "--rot-float", scalar_kind::float_ },     { "--rot-double", scalar_kind::double_ },
-		{ "--rot-fixed8", scalar_kind::fixed8 },    { "--rot-fixed12", scalar_kind::fixed12 },
-		{ "--rot-fixed16", scalar_kind::fixed16 },  { "--rot-fixed32", scalar_kind::fixed32 },
-	};
-	bool rot_given = false;
-	scalar_kind rot = scalar_kind::float_;
-	int out = 1;
-	for (int i = 1; i < argc; ++i) {
-		bool matched = false;
-		for (const auto & f : flags)
-			if (std::strcmp(argv[i], f.flag) == 0) {
-				rot = f.kind;
-				rot_given = true;
-				matched = true;
-				break;
-			}
-		if (!matched)
-			argv[out++] = argv[i];
-	}
-	argc = out;
-	argv[argc] = nullptr;
-	// An example whose own default isn't built (demo_pi_blocks and demo_gib_floor
-	// default to double) runs in float instead.
-	const scalar_kind fallback = scalar_built(def) ? def : scalar_kind::float_;
-	const scalar_kind pos = parse_scalar(argc, argv, fallback);
-	if (!rot_given)
-		rot = pos;
+	const scalar_kind rot_flag = take_scalar_flag(argc, argv, "--rot-", scalar_kind(-1));
+	const scalar_kind pos = take_scalar_flag(argc, argv, "--", scalar_built(def) ? def : scalar_kind::float_);
+	const scalar_kind rot = rot_flag == scalar_kind(-1) ? pos : rot_flag;
 	if (!scalar_built(pos) || !scalar_built(rot)) {
-		std::fprintf(stderr, "double, fixed12 and fixed32 are only built with -DHOP_EXAMPLES_ALL_SCALARS=ON; this build has %s and %s\n",
-		             scalar_usage(), scalar_pairs_usage());
+		std::fprintf(stderr, "that scalar is only built with -DHOP_EXAMPLES_ALL_SCALARS=ON; this build has %s and %s\n",
+		             scalar_usage().c_str(), scalar_usage("--rot-").c_str());
 		std::exit(2);
 	}
 	return { pos, rot };

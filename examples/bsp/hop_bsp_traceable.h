@@ -790,7 +790,7 @@ inline bool stopped_against_sky(const hull &h, const hull_trace &tr, int blockin
 
 // ---------------------------------------------------------------------------
 
-template <typename T, typename Q = T>
+template <typename T, typename Q>
 class HopBspTraceable : public hop::traceable<T, Q> {
 	using tr = hop::scalar_traits<T>;
 
