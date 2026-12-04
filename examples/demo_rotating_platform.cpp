@@ -129,7 +129,7 @@ template <typename T, typename Q> static void run() {
 		using qtr = hop::scalar_traits<Q>;
 		hop::set_mat3_from_axis_angle(R, hop::vec3<Q>(Q {}, Q {}, qtr::one()), hop::scalar_cast<Q>(plat_angle));
 		platform->set_orientation(R);
-		platform->set_angular_velocity(hop::vec3<T>(zero, zero, spin_rate));
+		platform->set_angular_velocity(hop::vec3<Q>(Q {}, Q {}, hop::scalar_cast<Q>(spin_rate)));
 
 		sim.update(dt);
 

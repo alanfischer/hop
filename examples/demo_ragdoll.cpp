@@ -222,7 +222,7 @@ static quat<Q> to_q(const quat<float> & q) { return quat<Q>(num<Q>(q.x), num<Q>(
 // Measurements are read back in float — the same arithmetic the float build always did,
 // and in fixed point it keeps a squared millimetre from rounding to zero. T or Q.
 template <typename X> static float fl(X v) { return static_cast<float>(ex::dbl(v)); }
-static float len(const vec3<T> & v) {
+template <typename X> static float len(const vec3<X> & v) {
 	const float x = fl(v.x), y = fl(v.y), z = fl(v.z);
 	return std::sqrt(x * x + y * y + z * z);
 }

@@ -28,6 +28,8 @@ Hop began as a **translation-only** physics engine — and that fast, predictabl
 
 Orientation is held fixed for each frame's trace, which is enough for ordinary spin and rotating platforms. For a fast, thin spinner that could pass through a small obstacle between frames (a blade trap), `simulator_config::angular_substeps_max = n` splits that body's frame into up to `n` fixed-orientation sub-traces.
 
+**Rotation can have its own scalar.** `simulator<T, Q>` keeps positions, velocities, masses and inertias in `T`, and orientations and angular velocities in `Q` (which defaults to `T`). Positions need range; rotation needs fraction bits. So `simulator<fixed8, fixed32>` keeps `fixed8`'s small positions and still spins a free body within a thousandth of a degree of exact over a minute (with `fixed8` alone it drifts 180°), and turns a T-handle over at the same moment `double` does. The arithmetic where the two meet, such as a rotation acting on a position or a spin crossed with a lever arm, is in `hop/math/mixed.h`. Between fixed types it works on the raw integers at full width and rounds once. With one type it is exactly the plain expression, so `simulator<T>` computes what it always has.
+
 The design notes are in `docs/rotation_plan.md`.
 
 ## Features
@@ -250,6 +252,14 @@ auto sim = std::make_shared<simulator<fixed16>>();
 sim->set_gravity({fixed16{}, fixed16{}, scalar_traits<fixed16>::from_milli(-9810)});
 ```
 
+To keep rotation in a finer scalar than positions, name it second. Orientations and angular velocities are then passed in it:
+
+```cpp
+simulator<fixed16, fixed32> sim;
+auto body = std::make_shared<solid<fixed16, fixed32>>();
+body->set_angular_velocity({fixed32{}, fixed32{}, fixed32::from_int(3)});
+```
+
 ## Web Demo
 
 A browser-based [demo](web/) using WebAssembly + Three.js is included — precompiled, no build step needed. Just serve the `web/` directory:
@@ -289,7 +299,14 @@ Requires a C++17 compiler. Header-only — link against the `hop` CMake interfac
 ./headless_stress 600 --double
 ```
 
-The flags are `--float`, `--double`, `--fixed12`, `--fixed16`, `--fixed32` and `--fixed` (an alias for `--fixed16`). Most examples default to float; `demo_gib_floor` and `demo_pi_blocks` default to double. The parsing lives in `examples/example_common.h`. Not every scene holds up in fixed16, and that is deliberate: the flag exists to find where its range and resolution give out. (`fixed8` has no flag: its ±128 range is for `hop::lite`'s small scenes, not the full simulator's defaults.)
+The flags are `--float`, `--fixed16`, `--fixed8` and `--fixed` (an alias for `--fixed16`), and with `-DHOP_EXAMPLES_ALL_SCALARS=ON` also `--double`, `--fixed12` and `--fixed32`. Each type an example can pick is compiled into it, once per position and rotation scalar: the default three make 9 simulators per example, all six make 36 and about four times the build. A second flag, `--rot-float`, `--rot-fixed32` and so on, picks the rotation scalar (`simulator<T, Q>`; without one rotation uses the position scalar):
+
+```sh
+./demo_bounce --fixed8 --rot-fixed16
+./headless_scalars           # every built pairing against double: spin drift, energy, penetration
+```
+
+Most examples default to float. `demo_gib_floor` and `demo_pi_blocks` default to double where it is built, and to float otherwise. The parsing lives in `examples/example_common.h`. Not every scene holds up in every scalar, and that is deliberate: the flags exist to find where range and resolution give out. `fixed8` positions in particular cap speeds at 6 m/s so a squared speed still fits.
 
 `examples/c64` is built separately, with the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk): see [its README](examples/c64/README.md).
 
@@ -310,7 +327,7 @@ Run it before merging anything that touches a hot path. The full_tick and stress
 ```
 include/hop/
   hop.h                  # umbrella header
-  fixed8.h               # 8.8 fixed-point type, for hop::lite on 8-bit targets
+  fixed8.h               # 8.8 fixed-point type, for hop::lite and small scenes on 8-bit targets
   fixed12.h              # 12.12 fixed-point type (24 bits), for 8-bit targets
   fixed16.h              # 16.16 fixed-point type
   fixed32.h              # 32.32 fixed-point type
@@ -343,6 +360,7 @@ include/hop/
     convex_solid.h       # convex polyhedron
     mat3.h               # 3×3 matrix
     quat.h               # quaternion
+    mixed.h              # arithmetic across a position and a rotation scalar (simulator<T, Q>)
     support.h            # support functions + convex-solid vertex enumeration
     gjk.h                # GJK closest-point distance + conservative-advancement sweep
     intersect.h          # intersection tests

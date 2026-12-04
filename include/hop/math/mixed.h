@@ -238,13 +238,41 @@ template <typename Q, typename T> inline vec3<Q> unit_as(const vec3<T> & v, T le
 		return { div_as<Q>(v.x, len), div_as<Q>(v.y, len), div_as<Q>(v.z, len) };
 }
 
-// r = m·v: a rotation (or any matrix) in Q acting on a vector in T, each row a
-// dot3_as. For Q == T the plain mul overload is the better match and is used instead.
-template <typename T, typename Q> inline void mul(vec3<T> & r, const mat3<Q> & m, const vec3<T> & v) {
-	const T vx = v.x, vy = v.y, vz = v.z; // r and v may alias
-	r.x = dot3_as<T>(m.data[0], vx, m.data[3], vy, m.data[6], vz);
-	r.y = dot3_as<T>(m.data[1], vx, m.data[4], vy, m.data[7], vz);
-	r.z = dot3_as<T>(m.data[2], vx, m.data[5], vy, m.data[8], vz);
+// r = m·v with each row a dot3_as into r's type: a rotation in Q acting on a vector in
+// T, or an inverse inertia in T turning an impulse in T into a spin change in Q. When
+// all three types are one, the plain mul overload is the better match and is used.
+template <typename To, typename A, typename B> inline void mul(vec3<To> & r, const mat3<A> & m, const vec3<B> & v) {
+	const B vx = v.x, vy = v.y, vz = v.z; // r and v may alias
+	r.x = dot3_as<To>(m.data[0], vx, m.data[3], vy, m.data[6], vz);
+	r.y = dot3_as<To>(m.data[1], vx, m.data[4], vy, m.data[7], vz);
+	r.z = dot3_as<To>(m.data[2], vx, m.data[5], vy, m.data[8], vz);
+}
+
+// r = v·s with each component rounded once into To. Same-type, it is mul(r, v, s).
+template <typename To, typename A, typename B> inline void mul_as(vec3<To> & r, const vec3<A> & v, B s) {
+	r.x = mul_as<To>(v.x, s);
+	r.y = mul_as<To>(v.y, s);
+	r.z = mul_as<To>(v.z, s);
+}
+
+// a·b of vectors in two scalar types, summed exactly and rounded once into To.
+// Same-type, it is dot(a, b).
+template <typename To, typename A, typename B> inline To dot_as(const vec3<A> & a, const vec3<B> & b) {
+	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
+		return dot(a, b);
+	else
+		return dot3_as<To>(a.x, b.x, a.y, b.y, a.z, b.z);
+}
+
+// r = a × b with a in Q and b in T, into T: a spin crossed with a lever arm is the
+// velocity of the point at its end. Each component's two products are summed exactly
+// and rounded once. Same-type, the plain cross overload is the better match.
+template <typename T, typename Q> inline void cross(vec3<T> & r, const vec3<Q> & a, const vec3<T> & b) {
+	const vec3<T> bb(b); // r and b may alias
+	const Q ax = a.x, ay = a.y, az = a.z;
+	r.x = dot3_as<T>(ay, bb.z, -az, bb.y, Q {}, T {});
+	r.y = dot3_as<T>(az, bb.x, -ax, bb.z, Q {}, T {});
+	r.z = dot3_as<T>(ax, bb.y, -ay, bb.x, Q {}, T {});
 }
 
 // r = mᵀ·v, without building the transpose.

@@ -64,7 +64,7 @@ template <typename T, typename Q> result run() {
 		s->set_inertia(scenes::v3<T>(0.1, 0.1, 0.1));
 		const hop::vec3<double> axis(0.48, 0.6, 0.64); // unit
 		const double rate = 1.2;
-		s->set_angular_velocity(scenes::v3<T>(axis.x * rate, axis.y * rate, axis.z * rate));
+		s->set_angular_velocity(scenes::v3<Q>(axis.x * rate, axis.y * rate, axis.z * rate));
 		sim.add_solid(s);
 		// The reference turns by the ω the body held over each tick, so this measures
 		// orientation error alone; how well ω itself keeps is "rate".

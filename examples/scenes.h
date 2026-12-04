@@ -164,7 +164,7 @@ template <typename Sim> scene<Sim> build_tumble(Sim & sim) {
 		}
 		s->set_position(v3<T>(x, 1.5 + 0.3 * (i % 2), 2 + 0.6 * i));
 		s->set_velocity(v3<T>(0.3 * (i % 2 ? 1 : -1), -0.5, 0));
-		s->set_angular_velocity(v3<T>(1.5 - 0.5 * i, 0.8, 2 - 0.7 * i));
+		s->set_angular_velocity(v3<R>(1.5 - 0.5 * i, 0.8, 2 - 0.7 * i));
 		sim.add_solid(s);
 		sc.bodies.push_back(s);
 	}
@@ -196,7 +196,7 @@ template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 	table->set_material(tm);
 	table->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-3, -3, -0.25), v3<T>(3, 3, 0.25))));
 	table->set_position(v3<T>(0, 0, -0.25));
-	table->set_angular_velocity(v3<T>(0, 0, 1));
+	table->set_angular_velocity(v3<typename Sim::rotation_type>(0, 0, 1));
 	sim.add_solid(table);
 	sc.bodies.push_back(table);
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
@@ -234,7 +234,8 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	sim.set_gravity(hop::vec3<T>());
-	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<T> w) {
+	using Q = typename Sim::rotation_type;
+	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<Q> w) {
 		auto s = std::make_shared<solid_t>();
 		s->set_mass(hop::scalar_traits<T>::one());
 		hop::vec3<T> lo(-half.x, -half.y, -half.z);
@@ -248,9 +249,9 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 		sim.add_solid(s);
 		sc.bodies.push_back(s);
 	};
-	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<T>(0.96, 1.2, 1.28));
-	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<T>(0.02, 0, 3)); // intermediate axis: z
-	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<T>(0.15, 0, 4));
+	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<Q>(0.96, 1.2, 1.28));
+	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<Q>(0.02, 0, 3)); // intermediate axis: z
+	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<Q>(0.15, 0, 4));
 	return sc;
 }
 

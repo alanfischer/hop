@@ -274,11 +274,11 @@ public:
 	// velocity ω × (contact − position) the contact solver feeds into the existing
 	// non-penetration / friction constraints, so a spinning kinematic platform
 	// carries the riders touching it. Zero by default → exact no-op everywhere.
-	void set_angular_velocity(const vec3<T> & av) {
+	void set_angular_velocity(const vec3<Q> & av) {
 		angular_velocity_.set(av);
 		activate();
 	}
-	const vec3<T> & get_angular_velocity() const { return angular_velocity_; }
+	const vec3<Q> & get_angular_velocity() const { return angular_velocity_; }
 	void add_force(const vec3<T> & f) {
 		add(force_, f);
 		activate();
@@ -530,7 +530,7 @@ private:
 	mat3<Q> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
 	quat<Q> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
 	vec3<T> velocity_;
-	vec3<T> angular_velocity_;    // world-frame ω (axis·rate about position_); zero by default = no-op. Kinematic scripted spin OR dynamically integrated
+	vec3<Q> angular_velocity_;    // world-frame ω, in the rotation scalar (axis·rate about position_); zero by default = no-op. Kinematic scripted spin OR dynamically integrated
 	vec3<T> force_;
 	vec3<T> torque_;              // accumulated world-frame torque; cleared each integrate_angular
 	vec3<T> inertia_;             // principal-axis diagonal (Ix,Iy,Iz) in the body frame; for the I·ω gyroscopic term

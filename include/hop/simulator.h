@@ -448,7 +448,7 @@ public:
 	// would make the effective velocity threshold 1/dt times too large — at dt = 16 ms
 	// a body drifting at ~12 m/s would count as "still" and could be frozen in mid-air
 	// the instant it brushed a neighbour (the classic "ball hanging in the air").
-	bool at_rest(const solid<T, Q> * s, const vec3<T> & disp, const vec3<T> & w, T dt) const {
+	bool at_rest(const solid<T, Q> * s, const vec3<T> & disp, const vec3<Q> & w, T dt) const {
 		const T deactivate_disp = config_.deactivate_speed * dt;
 		if (tr::abs(disp.x) >= deactivate_disp || tr::abs(disp.y) >= deactivate_disp ||
 		    tr::abs(disp.z) >= deactivate_disp)
@@ -459,7 +459,7 @@ public:
 		// isn't translating — otherwise a freely spinning solid would freeze
 		// mid-rotation. Kinematic-carry bodies (inv_inertia == 0, game-driven) are
 		// unaffected: their ω never keeps them awake here.
-		return !s->rotates_dynamically() || length(w) < config_.deactivate_speed;
+		return !s->rotates_dynamically() || length(w) < scalar_cast<Q>(config_.deactivate_speed);
 	}
 
 	// Find solids in box. collide_with_bits filters the result to solids whose
@@ -546,10 +546,11 @@ private:
 		                intra_merge::average, true, query, extras);
 	}
 
-	void cap_vec3(vec3<T> & v, T value) const {
-		v.x = tr::cap(v.x, value);
-		v.y = tr::cap(v.y, value);
-		v.z = tr::cap(v.z, value);
+	// Each component of v clamped to ±value; v in T, or a spin in Q.
+	template <typename X> static void cap_vec3(vec3<X> & v, X value) {
+		v.x = scalar_traits<X>::cap(v.x, value);
+		v.y = scalar_traits<X>::cap(v.y, value);
+		v.z = scalar_traits<X>::cap(v.z, value);
 	}
 
 	// Extra broad-phase reach for a spinning body. A surface point can sweep
@@ -560,16 +561,16 @@ private:
 		// Hot path: runs for every solid every step. The common case is a non-spinning
 		// body (ω == 0), so test that with a cheap dot product and skip the sqrt — only
 		// an actual spinner pays for length().
-		const vec3<T> & w = s->angular_velocity_;
-		if (dot(w, w) <= T {})
+		const vec3<Q> & w = s->angular_velocity_;
+		if (dot(w, w) <= Q {})
 			return T {};
-		T sp = length(w);
+		Q sp = length(w);
 		const aa_box<T> & b = s->world_bound_;
 		T hx = (b.maxs.x - b.mins.x) * tr::half();
 		T hy = (b.maxs.y - b.mins.y) * tr::half();
 		T hz = (b.maxs.z - b.mins.z) * tr::half();
 		T r = tr::max_val(hx, tr::max_val(hy, hz));
-		return sp * dt * r;
+		return mul_as<T>(sp, dt) * r;
 	}
 
 	// How many fixed-orientation sub-traces to split a frame into so a fast spinner
@@ -956,7 +957,7 @@ private:
 	std::vector<solid<T, Q> *> pushed_sleepers_;  // solve_contacts scratch: sleeping bodies an awake partner pressed on this tick
 	struct solver_body {
 		vec3<T> velocity;
-		vec3<T> angular_velocity;
+		vec3<Q> angular_velocity;
 	};
 	std::vector<solver_body> solver_bodies_;
 	// solve_contacts' phases, in the order it runs them (see its definition).
@@ -1059,8 +1060,9 @@ private:
 // into the body frame by Rᵀ, divide component-wise by the diagonal inertia, rotate
 // back by R. Zero for an inv_inertia == 0 body (infinite inertia → no Δω). The
 // lever-arm primitive for the angular impulse response.
-template <typename T, typename Q>
-inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, vec3<T> & out) {
+// `out` may be in T (an effective-mass term) or in Q (a change in ω, rounded once).
+template <typename T, typename Q, typename O>
+inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, vec3<O> & out) {
 	// out = I_world⁻¹·v = R·diag(inv_inertia)·Rᵀ·v. Orientation is fixed for the
 	// duration of the contact solve, so the tensor is cached on the body (rebuilt
 	// once per tick by the orientation writers) and this hot path — called per
@@ -1155,8 +1157,16 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// Euler's equation in the body frame, where the principal-axis inertia is
 	// diagonal: ω̇_b = I⁻¹·(τ_b − ω_b × (I·ω_b)). ω is stored world-frame (matching
 	// the kinematic ω×r carry), so rotate it in by Rᵀ and the result back by R.
+	//
+	// ω is in the rotation scalar Q, and so is this step: the per-tick change it makes
+	// (a precession, a gentle torque) is often far below a coarse position scalar's
+	// resolution. The inertias come across from T; the torque stays in T.
+	using qtr = scalar_traits<Q>;
 	const mat3<Q> & R = solid_ptr->orientation_;
-	vec3<T> wb, tb;
+	const Q qdt = scalar_cast<Q>(dt);
+	const vec3<Q> I = vec3_cast<Q>(solid_ptr->inertia_), inv_I = vec3_cast<Q>(solid_ptr->inv_inertia_);
+	vec3<Q> wb;
+	vec3<T> tb;
 	mul_transposed(wb, R, solid_ptr->angular_velocity_);
 	mul_transposed(tb, R, solid_ptr->torque_);
 
@@ -1170,24 +1180,24 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// which is why only a spinning cube ever looked right. Rescaling ω back onto the
 	// ellipsoid restores the invariant exactly and keeps the precession the term is
 	// there for. Isotropic bodies take the same path and hit the e1 == e0 early-out.
-	vec3<T> Iw, gyro, dwb;
-	mul(Iw, solid_ptr->inertia_, wb); // I·ω (component-wise, body frame)
-	const T e0 = dot(wb, Iw);         // 2·E; the ½ cancels in the ratio below
+	vec3<Q> Iw, gyro, dwb;
+	mul(Iw, I, wb);           // I·ω (component-wise, body frame)
+	const Q e0 = dot(wb, Iw); // 2·E; the ½ cancels in the ratio below
 	cross(gyro, wb, Iw);
-	mul(dwb, solid_ptr->inv_inertia_, gyro); // I⁻¹·(ω×Iω)
-	mul(dwb, dt);
+	mul(dwb, inv_I, gyro); // I⁻¹·(ω×Iω)
+	mul(dwb, qdt);
 	sub(wb, dwb);
-	vec3<T> Iw1;
-	mul(Iw1, solid_ptr->inertia_, wb);
-	const T e1 = dot(wb, Iw1);
-	if (e1 > T {} && e1 != e0)
-		mul(wb, tr::sqrt(e0 / e1));
+	vec3<Q> Iw1;
+	mul(Iw1, I, wb);
+	const Q e1 = dot(wb, Iw1);
+	if (e1 > Q {} && e1 != e0)
+		mul(wb, qtr::sqrt(e0 / e1));
 
 	// Applied torque is the half that genuinely changes energy, so it is added after
 	// the projection rather than through it.
-	vec3<T> dwt;
-	mul(dwt, solid_ptr->inv_inertia_, tb); // I⁻¹·τ
-	mul(dwt, dt);
+	const vec3<T> & inv_inertia = solid_ptr->inv_inertia_;
+	vec3<Q> dwt(mul_as<Q>(inv_inertia.x, tb.x), mul_as<Q>(inv_inertia.y, tb.y), mul_as<Q>(inv_inertia.z, tb.z)); // I⁻¹·τ
+	mul(dwt, qdt);
 	add(wb, dwt);
 
 	// Angular damping, the caller's own "shed this tumble" rate (see
@@ -1199,24 +1209,24 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	if (solid_ptr->coefficient_of_angular_damping_ > T {}) {
 		const T fade = tr::one() - solid_ptr->coefficient_of_angular_damping_ * dt;
 		if (fade > T {})
-			mul(wb, fade);
+			mul(wb, scalar_cast<Q>(fade));
 		else
 			wb.reset();
 	}
 
-	vec3<T> w;
+	vec3<Q> w;
 	mul(w, R, wb);
 	if (config_.max_angular_velocity_component > T {})
-		cap_vec3(w, config_.max_angular_velocity_component);
+		cap_vec3(w, scalar_cast<Q>(config_.max_angular_velocity_component));
 	solid_ptr->angular_velocity_.set(w);
 
 	// Exponential orientation step (drift-free for constant ω): q ← dq · q, with dq
 	// built from the world-frame axis/angle. set_orientation_from_quat renormalizes,
 	// syncs the queried mat3, and refreshes the oriented world AABB as one unit.
-	T speed = detail::guard_length(w); // a guard: w/speed is the spin axis
-	if (speed > config_.epsilon) {
-		// Axis and angle go straight into the rotation scalar, each rounded once: in a
-		// fixed8 world with a fixed16 rotation the small per-tick angle keeps 16 fraction bits.
+	const Q speed = detail::guard_length(w); // a guard: w/speed is the spin axis
+	if (speed > rotation_epsilon<Q>(config_.epsilon)) {
+		// The angle goes straight into the rotation scalar, rounded once: in a fixed8
+		// world with a fixed16 rotation the small per-tick angle keeps 16 fraction bits.
 		quat<Q> dq;
 		set_quat_from_axis_angle(dq, unit_as<Q>(w, speed), mul_as<Q>(speed, dt));
 		quat<Q> q;
@@ -3157,13 +3167,15 @@ void simulator<T, Q>::solve_joints() {
 			add(sb.velocity, d);
 		}
 		if (r.a_rotates) {
-			vec3<T> rxj, dw;
+			vec3<T> rxj;
+			vec3<Q> dw;
 			cross(rxj, r.r_a, lambda);
 			apply_inv_inertia_world(r.a, rxj, dw);
 			sub(sa.angular_velocity, dw);
 		}
 		if (r.b_rotates) {
-			vec3<T> rxj, dw;
+			vec3<T> rxj;
+			vec3<Q> dw;
 			cross(rxj, r.r_b, lambda);
 			apply_inv_inertia_world(r.b, rxj, dw);
 			add(sb.angular_velocity, dw);
@@ -3181,9 +3193,9 @@ void simulator<T, Q>::solve_joints() {
 		auto solve_limit = [&](typename joint_row::limit_row & lim) {
 			if (!lim.on)
 				return;
-			vec3<T> wrel;
+			vec3<Q> wrel;
 			sub(wrel, sb.angular_velocity, sa.angular_velocity);
-			T lambda = (lim.recover - dot(wrel, lim.axis)) * lim.eff_spin * lim.soft * r.limit_relax;
+			T lambda = (lim.recover - dot_as<T>(wrel, lim.axis)) * lim.eff_spin * lim.soft * r.limit_relax;
 			T next = lim.accum + lambda;
 			if (next < zero) {
 				lambda = -lim.accum;  // clamp >= 0: the limit pushes back, never pulls in
@@ -3192,7 +3204,8 @@ void simulator<T, Q>::solve_joints() {
 			lim.accum = next;
 			if (lambda == zero)
 				return;
-			vec3<T> imp, dw;
+			vec3<T> imp;
+			vec3<Q> dw;
 			mul(imp, lim.axis, lambda);
 			if (r.a_rotates) {
 				apply_inv_inertia_world(r.a, imp, dw);
@@ -3314,13 +3327,15 @@ inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> 
 	// non-spinning fast path untouched).
 	if (p.has_angular) {
 		if (p.a_rotates) {
-			vec3<T> rxj, dw;
+			vec3<T> rxj;
+			vec3<Q> dw;
 			cross(rxj, p.r_a, delta);
 			apply_inv_inertia_world(p.a, rxj, dw);
 			sub(sa.angular_velocity, dw);
 		}
 		if (p.b_rotates) {
-			vec3<T> rxj, dw;
+			vec3<T> rxj;
+			vec3<Q> dw;
 			cross(rxj, p.r_b, delta);
 			apply_inv_inertia_world(p.b, rxj, dw);
 			add(sb.angular_velocity, dw);
@@ -3344,13 +3359,13 @@ inline void simulator<T, Q>::apply_normal_impulse(contact_pair & p, T effective,
 	apply_linear(sa, sb, delta, inv_a, inv_b);
 	if (p.has_angular) {
 		if (p.a_rotates) {
-			vec3<T> dw;
-			mul(dw, p.ang_n_a, effective);
+			vec3<Q> dw;
+			mul_as(dw, p.ang_n_a, effective);
 			sub(sa.angular_velocity, dw);
 		}
 		if (p.b_rotates) {
-			vec3<T> dw;
-			mul(dw, p.ang_n_b, effective);
+			vec3<Q> dw;
+			mul_as(dw, p.ang_n_b, effective);
 			add(sb.angular_velocity, dw);
 		}
 	}
@@ -3367,17 +3382,17 @@ inline void simulator<T, Q>::apply_friction_rows(contact_pair & p, T d1, T d2) {
 	add(delta, c);
 	apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
 	if (p.a_rotates) {
-		vec3<T> dw;
-		mul(dw, p.ang_t1_a, d1);
-		mul(c, p.ang_t2_a, d2);
-		add(dw, c);
+		vec3<Q> dw, dc;
+		mul_as(dw, p.ang_t1_a, d1);
+		mul_as(dc, p.ang_t2_a, d2);
+		add(dw, dc);
 		sub(sa.angular_velocity, dw);
 	}
 	if (p.b_rotates) {
-		vec3<T> dw;
-		mul(dw, p.ang_t1_b, d1);
-		mul(c, p.ang_t2_b, d2);
-		add(dw, c);
+		vec3<Q> dw, dc;
+		mul_as(dw, p.ang_t1_b, d1);
+		mul_as(dc, p.ang_t2_b, d2);
+		add(dw, dc);
 		add(sb.angular_velocity, dw);
 	}
 }
@@ -3584,7 +3599,7 @@ void simulator<T, Q>::build_contact_pairs(int nsolids) {
 				// n·((I_b⁻¹(r_b×n))×r_b) (precomputed: orientation is fixed during the solve).
 				p.a_rotates = !p.a_asleep && a->rotates_dynamically();
 				p.b_rotates = !p.b_asleep && b->rotates_dynamically();
-				const vec3<T> no_spin {};
+				const vec3<Q> no_spin {};
 				p.a_kinematic_carry = !p.a_rotates && !(a->angular_velocity_ == no_spin);
 				p.b_kinematic_carry = !p.b_rotates && !(b->angular_velocity_ == no_spin);
 				p.has_angular = p.a_rotates || p.b_rotates;
@@ -3930,11 +3945,12 @@ void simulator<T, Q>::apply_rolling_resistance() {
 			continue;
 		solver_body & sa = solver_bodies_[p.index_a];
 		solver_body & sb = solver_bodies_[p.index_b];
-		vec3<T> wrel;
+		vec3<Q> wrel;
 		sub(wrel, sb.angular_velocity, sa.angular_velocity);
-		vec3<T> axis(wrel);
-		if (!normalize_carefully(axis, config_.epsilon))
+		vec3<Q> spin_axis(wrel); // normalized in the rotation scalar, used in T
+		if (!normalize_carefully(spin_axis, rotation_epsilon<Q>(config_.epsilon)))
 			continue;
+		const vec3<T> axis = vec3_cast<T>(spin_axis);
 		// The angular mass the pair presents about that axis, and the lever the contact
 		// acts at — for a sphere its radius, which is what makes the bound the textbook
 		// mu_roll*N*r.
@@ -3956,11 +3972,12 @@ void simulator<T, Q>::apply_rolling_resistance() {
 		}
 		if (spin <= zero_val || radius <= zero_val)
 			continue;
-		const T stop = length(wrel) / spin;             // the impulse that kills the spin exactly
+		const T stop = div_as<T>(length(wrel), spin);   // the impulse that kills the spin exactly
 		T lambda = p.mu_roll * p.accum_n * radius;      // ...and the budget it may spend
 		if (lambda > stop)
 			lambda = stop;
-		vec3<T> imp, dw;
+		vec3<T> imp;
+		vec3<Q> dw;
 		mul(imp, axis, lambda);
 		if (p.a_rotates) {
 			apply_inv_inertia_world(p.a, imp, dw);
@@ -4194,7 +4211,7 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 		s->sleep_push_.set(r);
 		vec3<T> disp;
 		mul(disp, r, s->inv_mass_ * dt);
-		if (!at_rest(s, disp, vec3<T>(), dt))
+		if (!at_rest(s, disp, vec3<Q>(), dt))
 			s->activate();
 	}
 }
@@ -4227,7 +4244,7 @@ void simulator<T, Q>::finalize_solver_velocities(T dt, int nsolids) {
 		// bound (max_angular_velocity_component, 0 = off), the rotational twin of the
 		// linear knob. No-op for the non-rotating default (inv_inertia == 0).
 		if (do_cap_w && s->rotates_dynamically())
-			cap_vec3(state.angular_velocity, config_.max_angular_velocity_component);
+			cap_vec3(state.angular_velocity, scalar_cast<Q>(config_.max_angular_velocity_component));
 	};
 	for (auto & p : contact_pairs_) {
 		finalize(p.a, p.index_a, p.inv_ma);
