@@ -18,8 +18,16 @@ endif()
 # Examples
 option(HOP_BUILD_EXAMPLES "Build example programs" OFF)
 
+# Each example compiles a simulator for every position/rotation scalar pairing it can
+# run (see examples/example_common.h): float, fixed16 and fixed8 by default (9
+# pairings); ON adds double, fixed12 and fixed32 (36), at about four times the build.
+option(HOP_EXAMPLES_ALL_SCALARS "Build the examples with every scalar type" OFF)
+
 if(HOP_BUILD_EXAMPLES)
     find_package(raylib REQUIRED)
+    if(HOP_EXAMPLES_ALL_SCALARS)
+        add_compile_definitions(HOP_EXAMPLES_ALL_SCALARS)
+    endif()
     add_executable(demo_bounce examples/demo_bounce.cpp)
     target_link_libraries(demo_bounce PRIVATE hop raylib)
     add_executable(demo_stress examples/demo_stress.cpp)

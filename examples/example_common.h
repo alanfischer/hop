@@ -3,22 +3,28 @@
 // Every example takes a scalar flag that picks the arithmetic it runs in:
 //
 //   --float    float  (the default for most examples)
-//   --double   double
 //   --fixed16  16.16 fixed point
-//   --fixed12  12.12 fixed point (24 bits; made for 8-bit targets)
-//   --fixed32  32.32 fixed point
 //   --fixed8   8.8 fixed point (16 bits, ±128: small scenes only)
 //   --fixed    same as --fixed16
+//
+// and, in a build with -DHOP_EXAMPLES_ALL_SCALARS=ON:
+//
+//   --double   double
+//   --fixed12  12.12 fixed point (24 bits; made for 8-bit targets)
+//   --fixed32  32.32 fixed point
 //
 // That is the position scalar: positions, velocities, masses. Orientations can be
 // kept in a second one, usually more precise (simulator<T, Q>; see hop/math/mixed.h):
 //
-//   --rot-float, --rot-double, --rot-fixed8, --rot-fixed12, --rot-fixed16, --rot-fixed32
+//   --rot-float, --rot-fixed8, --rot-fixed16, and with all scalars built --rot-double,
+//   --rot-fixed12, --rot-fixed32
 //
-// Without one, rotation uses the position scalar, as hop always has. Every pairing
-// is built (36 simulators per example), including the unpromising ones such as a
-// rotation scalar coarser than the position scalar, or floating point beside fixed
-// point (which gives up cross-platform determinism): the flags are there to try.
+// Without one, rotation uses the position scalar, as hop always has. Every pairing of
+// the built types is available, the unpromising ones included (a rotation scalar
+// coarser than the position scalar, or floating point beside fixed point, which gives
+// up cross-platform determinism): the flags are there to try. Each one is a whole
+// simulator compiled into every example, which is why only three types are built by
+// default (9 pairings, against 36 for all six).
 //
 // The flags may appear anywhere on the command line; parse_scalars() removes them
 // from argv, so an example's own argument handling (including positional
@@ -81,10 +87,15 @@ template <typename T, typename Q> const char * scalar_name() {
 	}
 }
 
+#if defined(HOP_EXAMPLES_ALL_SCALARS)
 inline const char * scalar_usage() { return "--float | --double | --fixed8 | --fixed12 | --fixed16 | --fixed32 | --fixed (= --fixed16)"; }
 inline const char * scalar_pairs_usage() {
 	return "--rot-float | --rot-double | --rot-fixed8 | --rot-fixed12 | --rot-fixed16 | --rot-fixed32 (default: the position scalar)";
 }
+#else
+inline const char * scalar_usage() { return "--float | --fixed8 | --fixed16 | --fixed (= --fixed16)"; }
+inline const char * scalar_pairs_usage() { return "--rot-float | --rot-fixed8 | --rot-fixed16 (default: the position scalar)"; }
+#endif
 
 // Reads and removes any scalar flag from argv (argc is updated to match).
 // Returns `def` when no scalar flag is present.
@@ -116,16 +127,31 @@ inline scalar_kind parse_scalar(int & argc, char ** argv, scalar_kind def = scal
 	return kind;
 }
 
+// Whether this build has kind's simulators. float, fixed16 and fixed8 always; double,
+// fixed12 and fixed32 only when built with HOP_EXAMPLES_ALL_SCALARS (the CMake option
+// of that name), since every type an example can pick is compiled into it for each
+// position and rotation: three types are 9 simulators, all six are 36.
+inline bool scalar_built(scalar_kind kind) {
+#if defined(HOP_EXAMPLES_ALL_SCALARS)
+	(void)kind;
+	return true;
+#else
+	return kind == scalar_kind::float_ || kind == scalar_kind::fixed16 || kind == scalar_kind::fixed8;
+#endif
+}
+
 // Calls f(scalar_tag<T>{}) with the T that `kind` names, returning its result.
-// All five instantiations must return the same type.
+// Every instantiation must return the same type. `kind` must be built.
 template <typename F> auto with_scalar(scalar_kind kind, F && f) {
 	switch (kind) {
-	case scalar_kind::double_: return f(scalar_tag<double> {});
 	case scalar_kind::fixed8: return f(scalar_tag<hop::fixed8> {});
-	case scalar_kind::fixed12: return f(scalar_tag<hop::fixed12> {});
 	case scalar_kind::fixed16: return f(scalar_tag<hop::fixed16> {});
+#if defined(HOP_EXAMPLES_ALL_SCALARS)
+	case scalar_kind::double_: return f(scalar_tag<double> {});
+	case scalar_kind::fixed12: return f(scalar_tag<hop::fixed12> {});
 	case scalar_kind::fixed32: return f(scalar_tag<hop::fixed32> {});
-	case scalar_kind::float_: break;
+#endif
+	default: break;
 	}
 	return f(scalar_tag<float> {});
 }
@@ -147,7 +173,7 @@ inline scalar_pair parse_scalars(int & argc, char ** argv, scalar_kind def = sca
 		{ "--rot-fixed16", scalar_kind::fixed16 },  { "--rot-fixed32", scalar_kind::fixed32 },
 	};
 	bool rot_given = false;
-	scalar_kind rot = def;
+	scalar_kind rot = scalar_kind::float_;
 	int out = 1;
 	for (int i = 1; i < argc; ++i) {
 		bool matched = false;
@@ -163,8 +189,18 @@ inline scalar_pair parse_scalars(int & argc, char ** argv, scalar_kind def = sca
 	}
 	argc = out;
 	argv[argc] = nullptr;
-	const scalar_kind pos = parse_scalar(argc, argv, def);
-	return { pos, rot_given ? rot : pos };
+	// An example whose own default isn't built (demo_pi_blocks and demo_gib_floor
+	// default to double) runs in float instead.
+	const scalar_kind fallback = scalar_built(def) ? def : scalar_kind::float_;
+	const scalar_kind pos = parse_scalar(argc, argv, fallback);
+	if (!rot_given)
+		rot = pos;
+	if (!scalar_built(pos) || !scalar_built(rot)) {
+		std::fprintf(stderr, "double, fixed12 and fixed32 are only built with -DHOP_EXAMPLES_ALL_SCALARS=ON; this build has %s and %s\n",
+		             scalar_usage(), scalar_pairs_usage());
+		std::exit(2);
+	}
+	return { pos, rot };
 }
 
 // Calls f(scalar_tag<T>{}, scalar_tag<Q>{}) for the pairing `kinds` names.

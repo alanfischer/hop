@@ -4,7 +4,8 @@
 // Usage: headless_scalars [--dt <seconds>] [--seconds <s>]
 //
 // A simulator<T, Q> keeps positions, velocities and masses in T and orientations in Q.
-// This runs a few scenes in every pairing (all 36) and reports, per pairing:
+// This runs a few scenes in every pairing of the types the examples build (float,
+// fixed16 and fixed8; all six with -DHOP_EXAMPLES_ALL_SCALARS=ON) and reports, per pairing:
 //
 //   spin°   free isotropic spin for 60 s (ω = 1.2 rad/s about a tilted axis, no
 //           contacts): worst angle between the body's orientation and the exact
@@ -226,14 +227,26 @@ int main(int argc, char ** argv) {
 	std::printf("step %.4f s, bounce %.0f s\n\n", dt_s, seconds);
 	std::printf("%-20s %8s %6s %7s %8s %8s %5s %8s\n", "position / rotation", "spin°", "rate", "escaped", "energy", "sink mm", "lost", "carried");
 	// Every pairing: each position scalar with each rotation scalar, its own first.
+	// double/double is always run: it is the reference the others are read against.
+	// The rest are the types the examples build (example_common.h).
 	auto each = [](auto f) {
+#if defined(HOP_EXAMPLES_ALL_SCALARS)
 		f(double {});
+#endif
 		f(float {});
+#if defined(HOP_EXAMPLES_ALL_SCALARS)
 		f(hop::fixed32 {});
+#endif
 		f(hop::fixed16 {});
+#if defined(HOP_EXAMPLES_ALL_SCALARS)
 		f(hop::fixed12 {});
+#endif
 		f(hop::fixed8 {});
 	};
+#if !defined(HOP_EXAMPLES_ALL_SCALARS)
+	row<double, double>();
+	std::printf("\n");
+#endif
 	each([&](auto t) {
 		using T = decltype(t);
 		row<T, T>();
