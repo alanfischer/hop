@@ -134,8 +134,8 @@ template <typename T, typename Q> result run() {
 			const auto p = D3(sc.bodies[sc.first_dynamic]->get_position());
 			const double a = std::atan2(p.y, p.x);
 			double d = a - prev;
-			if (d > M_PI) d -= 2 * M_PI;
-			if (d < -M_PI) d += 2 * M_PI;
+			if (d > scenes::pi) d -= 2 * scenes::pi;
+			if (d < -scenes::pi) d += 2 * scenes::pi;
 			total += d;
 			prev = a;
 		}

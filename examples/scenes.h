@@ -256,6 +256,8 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 
 // Measures shared by headless_scalars and the web lab, read back in double.
 
+inline constexpr double pi = 3.14159265358979323846; // MSVC has no M_PI
+
 // A body's orientation as a unit double quat.
 template <typename S> hop::quat<double> orientation(const S & s) {
 	hop::quat<double> q = hop::quat_cast<double>(s.get_orientation_quat());
@@ -265,7 +267,7 @@ template <typename S> hop::quat<double> orientation(const S & s) {
 
 // Degrees between two unit quats' rotations.
 inline double angle_deg(const hop::quat<double> & a, const hop::quat<double> & b) {
-	return 2 * std::acos(std::fmin(1.0, std::fabs(hop::dot(a, b)))) * 180 / M_PI;
+	return 2 * std::acos(std::fmin(1.0, std::fabs(hop::dot(a, b)))) * 180 / pi;
 }
 
 // The exact orientation of a body that turns at the ω it held over each tick, from the

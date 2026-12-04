@@ -41,6 +41,8 @@ HOP_INSTANTIATE_MESH(double, hop::fixed32)
 
 namespace {
 
+const double pi = 3.14159265358979323846; // MSVC has no M_PI
+
 template <typename X> double D(X v) { return detail::to_double(v); }
 template <typename X> X F(double d) { return detail::from_double<X>(d); }
 template <typename X> double ulp() {
@@ -103,7 +105,7 @@ double angle_deg(const mat3<double> & a, const mat3<double> & b) {
 	double tr = 0;
 	for (int i = 0; i < 9; ++i)
 		tr += a.data[i] * b.data[i];
-	return std::acos(std::fmax(-1.0, std::fmin(1.0, (tr - 1) / 2))) * 180 / M_PI;
+	return std::acos(std::fmax(-1.0, std::fmin(1.0, (tr - 1) / 2))) * 180 / pi;
 }
 
 // Free spin, no contacts, 60 s at 1/64 s: the worst angle between the body and the
