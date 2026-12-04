@@ -65,18 +65,18 @@ public:
 
 	void trace_segment(hop::collision<T, Q> & result,
 	                   const hop::vec3<T> & position,
-	                   const hop::mat3<T> & orientation,
+	                   const hop::mat3<Q> & orientation,
 	                   const hop::segment<T> & seg,
 	                   const hop::trace_query & query) override {
 		// Transform the ray into grid-local space (the grid never moves). For a
 		// rotated grid that's a rotate by Rᵀ about `position`, with the hit mapped
 		// back by R; the common identity case is just the translate, with no matrix
 		// math on the hot raycast path.
-		static const hop::mat3<T> identity;
+		static const hop::mat3<Q> identity;
 		const bool rotated = (orientation != identity);
 		hop::segment<T> local;
 		if (rotated) {
-			hop::mat3<T> Rt;
+			hop::mat3<Q> Rt;
 			hop::transpose(Rt, orientation);
 			hop::vec3<T> rel;
 			hop::sub(rel, seg.origin, position);
@@ -117,7 +117,7 @@ public:
 	int trace_solid(hop::collision<T, Q> out[], int max_out,
 	                hop::solid<T, Q> * s,
 	                const hop::vec3<T> & position,
-	                const hop::mat3<T> & orientation,
+	                const hop::mat3<Q> & orientation,
 	                const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
 		return tri::trace_solid_triangles(out, max_out, s, position, orientation, seg, margin, query,
 		    [&](const hop::aa_box<T> & q, auto && visit) {

@@ -25,7 +25,7 @@ public:
 
 	void trace_segment(hop::collision<T, Q> &result,
 	                   const hop::vec3<T> &position,
-	                   const hop::mat3<T> &orientation,
+	                   const hop::mat3<Q> &orientation,
 	                   const hop::segment<T> &seg, const hop::trace_query &) override {
 		// The plane normal is authored in local space; a static rotation just turns
 		// it. Working with the world-rotated plane (normal n = R·normal_ through
@@ -70,7 +70,7 @@ public:
 	int trace_solid(hop::collision<T, Q> out[], int max_out,
 	                hop::solid<T, Q> *s,
 	                const hop::vec3<T> &position,
-	                const hop::mat3<T> &orientation,
+	                const hop::mat3<Q> &orientation,
 	                const hop::segment<T> &seg, T margin, const hop::trace_query &) override {
 		if (max_out < 1)
 			return 0;
@@ -82,7 +82,7 @@ public:
 
 private:
 	void sweep(hop::collision<T, Q> &result, hop::solid<T, Q> *s, const hop::vec3<T> &position,
-	           const hop::mat3<T> &orientation, const hop::segment<T> &seg, T margin) const {
+	           const hop::mat3<Q> &orientation, const hop::segment<T> &seg, T margin) const {
 		hop::vec3<T> normal = world_normal(orientation);
 
 		// Find the solid's extent in the negative-normal direction (into the plane)
@@ -151,8 +151,8 @@ private:
 
 	// World plane normal under a static rotation: R·normal_. The common identity
 	// case returns the stored normal directly, skipping the matrix multiply.
-	hop::vec3<T> world_normal(const hop::mat3<T> &orientation) const {
-		static const hop::mat3<T> identity;
+	hop::vec3<T> world_normal(const hop::mat3<Q> &orientation) const {
+		static const hop::mat3<Q> identity;
 		if (orientation == identity)
 			return normal_;
 		hop::vec3<T> n;

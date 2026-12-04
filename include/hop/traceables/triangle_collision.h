@@ -325,7 +325,7 @@ inline void query_triangle(const hop::trace_query & query, uintptr_t id, hop::co
 template <typename T, typename Q>
 inline bool mover_world_capsule(hop::solid<T, Q> * s, hop::shape<T, Q> * sh, const hop::vec3<T> & mover_pos,
                                 hop::vec3<T> & p1, hop::vec3<T> & p2, T & radius) {
-	hop::mat3<T> Rm;
+	hop::mat3<Q> Rm;
 	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
 	hop::vec3<T> base, off;
 	hop::mul(base, s->get_orientation(), sh->get_local_position());
@@ -463,12 +463,12 @@ template <typename T> struct polytope_scratch {
 // directions into the target's frame.
 template <typename T, typename Q>
 inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T, Q> * s, hop::shape<T, Q> * sh,
-                                 const hop::mat3<T> & Rt) {
+                                 const hop::mat3<Q> & Rt) {
 	using tr = hop::scalar_traits<T>;
 	const auto type = sh->get_type();
 	if (type != hop::shape_type::box && type != hop::shape_type::convex_solid)
 		return false;
-	hop::mat3<T> Rm, R;
+	hop::mat3<Q> Rm, R;
 	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
 	hop::mul(R, Rt, Rm);
 	hop::vec3<T> world_base, base;
@@ -658,13 +658,13 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 // each. With no blocking hit, the deepest of those comes first.
 template <typename T, typename Q, typename Enumerate>
 inline int trace_solid_triangles(hop::collision<T, Q> out[], int max_out, hop::solid<T, Q> * s,
-                                 const hop::vec3<T> & position, const hop::mat3<T> & orientation,
+                                 const hop::vec3<T> & position, const hop::mat3<Q> & orientation,
                                  const hop::segment<T> & seg, T margin, const hop::trace_query & query,
                                  Enumerate && enumerate) {
 	using tr = hop::scalar_traits<T>;
 	if (max_out < 1)
 		return 0;
-	hop::mat3<T> Rt;
+	hop::mat3<Q> Rt;
 	hop::transpose(Rt, orientation);
 	hop::segment<T> local_seg;
 	hop::vec3<T> rel;

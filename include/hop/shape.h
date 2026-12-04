@@ -65,13 +65,13 @@ public:
 	// frame (the collision-shape-within-body transform). Default identity. Static
 	// pose only — composed with the solid's orientation by the narrowphase; no
 	// angular dynamics. get_bound()/support() stay intrinsic; callers apply this.
-	void set_local_rotation(const mat3<T> & r) {
+	void set_local_rotation(const mat3<Q> & r) {
 		local_rotation_ = r;
-		rotated_ = r != mat3<T>();
+		rotated_ = r != mat3<Q>();
 		if (solid_)
 			solid_->update_local_bound();
 	}
-	const mat3<T> & get_local_rotation() const { return local_rotation_; }
+	const mat3<Q> & get_local_rotation() const { return local_rotation_; }
 	bool is_rotated() const { return rotated_; }
 
 	// Assigning a new alternative destroys the outgoing one (and anything it owns).
@@ -179,7 +179,7 @@ private:
 	}
 
 	vec3<T> local_position_;
-	mat3<T> local_rotation_; // identity by default
+	mat3<Q> local_rotation_; // identity by default
 	solid<T, Q> * solid_ = nullptr;
 
 	payload_t payload_;
@@ -221,9 +221,9 @@ template <typename T, typename Q> inline void support(vec3<T> & result, const sh
 // specifically want the raw geometry. Identity pose degenerates to the intrinsic call
 // exactly.
 template <typename T, typename Q> inline void support_in_solid(vec3<T> & result, const shape<T, Q> & sh, const vec3<T> & d) {
-	const mat3<T> & R = sh.get_local_rotation();
+	const mat3<Q> & R = sh.get_local_rotation();
 	if (sh.is_rotated()) {
-		mat3<T> rt;
+		mat3<Q> rt;
 		transpose(rt, R);
 		vec3<T> local_dir;
 		mul(local_dir, rt, d);

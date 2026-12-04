@@ -427,7 +427,7 @@ private:
 	void correct_positions();
 	// This tick's pseudo-rotation as a real quaternion, false when there is none worth
 	// applying. Shared so the commit and the pass that predicts it cannot drift apart.
-	bool correction_quat(const solid<T, Q> * s, quat<T> & dq) const;
+	bool correction_quat(const solid<T, Q> * s, quat<Q> & dq) const;
 	// Moves one end of an over-stretched rigid joint by the excess, after
 	// correct_positions and into the same correction. See simulator_config::joint_projection.
 	void project_joints();
@@ -1157,8 +1157,8 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// Euler's equation in the body frame, where the principal-axis inertia is
 	// diagonal: ω̇_b = I⁻¹·(τ_b − ω_b × (I·ω_b)). ω is stored world-frame (matching
 	// the kinematic ω×r carry), so rotate it in by Rᵀ and the result back by R.
-	const mat3<T> & R = solid_ptr->orientation_;
-	mat3<T> Rt;
+	const mat3<Q> & R = solid_ptr->orientation_;
+	mat3<Q> Rt;
 	transpose(Rt, R);
 	vec3<T> wb, tb;
 	mul(wb, Rt, solid_ptr->angular_velocity_);
@@ -1219,11 +1219,11 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// syncs the queried mat3, and refreshes the oriented world AABB as one unit.
 	T speed = detail::guard_length(w); // a guard: w/speed is the spin axis
 	if (speed > config_.epsilon) {
-		vec3<T> axis;
-		mul(axis, w, tr::one() / speed);
-		quat<T> dq;
-		set_quat_from_axis_angle(dq, axis, speed * dt);
-		quat<T> q;
+		// Axis and angle go straight into the rotation scalar, each rounded once: in a
+		// fixed8 world with a fixed16 rotation the small per-tick angle keeps 16 fraction bits.
+		quat<Q> dq;
+		set_quat_from_axis_angle(dq, unit_as<Q>(w, speed), mul_as<Q>(speed, dt));
+		quat<Q> q;
 		mul(q, dq, solid_ptr->orientation_q_);
 		normalize(q);
 		solid_ptr->set_orientation_from_quat(q);
@@ -2079,13 +2079,11 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 // position correction, then run the shared deactivation logic. The correction is
 // a pseudo-position (velocity is untouched), so it removes penetration without
 // adding energy.
-template <typename T, typename Q> bool simulator<T, Q>::correction_quat(const solid<T, Q> * s, quat<T> & dq) const {
+template <typename T, typename Q> bool simulator<T, Q>::correction_quat(const solid<T, Q> * s, quat<Q> & dq) const {
 	const T angle = detail::guard_length(s->rot_correction_); // a guard: the axis divides by it
 	if (angle <= config_.epsilon)
 		return false;
-	vec3<T> axis;
-	mul(axis, s->rot_correction_, tr::one() / angle);
-	set_quat_from_axis_angle(dq, axis, angle);
+	set_quat_from_axis_angle(dq, unit_as<Q>(s->rot_correction_, angle), scalar_cast<Q>(angle));
 	return true;
 }
 
@@ -2132,9 +2130,9 @@ template <typename T, typename Q> void simulator<T, Q>::commit_solid(solid<T, Q>
 	// The angular half of the same pseudo-correction (rigid joints only — nothing
 	// else writes it). Pure geometry, like the translation: the body is turned, its
 	// angular velocity is not, so nothing here hands the solve energy back.
-	quat<T> dq;
+	quat<Q> dq;
 	if (correction_quat(solid_ptr, dq)) {
-		quat<T> q;
+		quat<Q> q;
 		mul(q, dq, solid_ptr->orientation_q_);
 		normalize(q);
 		solid_ptr->set_orientation_from_quat(q);
@@ -2419,7 +2417,7 @@ template <typename T, typename Q> void simulator<T, Q>::project_joints() {
 	auto anchor_now = [this](const solid<T, Q> * s, const vec3<T> & local, vec3<T> & out) {
 		vec3<T> lever;
 		anchor_lever(lever, s, local);
-		quat<T> dq;
+		quat<Q> dq;
 		if (correction_quat(s, dq)) {
 			vec3<T> turned;
 			mul(turned, dq, lever);
@@ -3030,7 +3028,7 @@ void simulator<T, Q>::build_joint_rows(int nsolids, T dt) {
 		// costs not one instruction more than a build without limit support.
 		if (c->has_limits() && (r.a_rotates || r.b_rotates)) {
 			r.limit_relax = c->limit_relaxation_;
-			quat<T> qa, q_rel;
+			quat<Q> qa, q_rel;
 			joint_relative_orientation(qa, q_rel, a->get_orientation_quat(), c->frame_a_,
 			                           b ? &b->get_orientation_quat() : nullptr, c->frame_b_);
 			T swing {}, twist {};

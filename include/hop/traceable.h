@@ -102,11 +102,11 @@ public:
 	// shape_local_rotation). The geometry is authored in the traceable's local
 	// frame; implementors transform the query into that frame with its transpose
 	// and map results back. Identity (the common case) is an exact no-op.
-	virtual void trace_segment(collision<T, Q> & result, const vec3<T> & position, const mat3<T> & orientation, const segment<T> & seg,
+	virtual void trace_segment(collision<T, Q> & result, const vec3<T> & position, const mat3<Q> & orientation, const segment<T> & seg,
 	                           const trace_query & query) = 0;
 	// Fills out[0..count) and returns count, at most max_out; see SEVERAL SURFACES.
 	virtual int trace_solid(collision<T, Q> out[], int max_out, solid<T, Q> * s, const vec3<T> & position,
-	                        const mat3<T> & orientation, const segment<T> & seg, T margin,
+	                        const mat3<Q> & orientation, const segment<T> & seg, T margin,
 	                        const trace_query & query) = 0;
 };
 

@@ -250,7 +250,7 @@ public:
 	// Static orientation: a fixed body rotation the narrowphase honors (traceable
 	// + GJK paths). No angular velocity / torque — see the rotation design notes.
 	// Identity by default, in which case it is an exact no-op everywhere.
-	void set_orientation(const mat3<T> & r) {
+	void set_orientation(const mat3<Q> & r) {
 		orientation_ = r;
 		set_quat_from_mat3(orientation_q_, r); // keep the integrated quat in sync with external writes
 		orientation_changed();
@@ -258,14 +258,14 @@ public:
 	// Commit an integrated quat (dynamic spin): single writer of the
 	// "both representations + world AABB are now consistent" transition, so the
 	// mat3/quat invariant can't silently desync. set_orientation is its mat3-in twin.
-	void set_orientation_from_quat(const quat<T> & q) {
+	void set_orientation_from_quat(const quat<Q> & q) {
 		orientation_q_ = q;
 		set_mat3_from_quat(orientation_, q);
 		orientation_changed();
 	}
-	const mat3<T> & get_orientation() const { return orientation_; }
+	const mat3<Q> & get_orientation() const { return orientation_; }
 	bool is_oriented() const { return oriented_; }
-	const quat<T> & get_orientation_quat() const { return orientation_q_; }
+	const quat<Q> & get_orientation_quat() const { return orientation_q_; }
 	void set_velocity(const vec3<T> & vel) {
 		velocity_.set(vel);
 		activate();
@@ -317,7 +317,8 @@ public:
 		d.data[8] = inv_inertia_.z;
 		d.data[1] = d.data[2] = d.data[3] = T {};
 		d.data[5] = d.data[6] = d.data[7] = T {};
-		mat3<T> rt, rd;
+		mat3<Q> rt;
+		mat3<T> rd; // R·D: a rotation times inverse inertias, so in T
 		transpose(rt, orientation_);
 		mul(rd, orientation_, d);
 		mul(inv_inertia_world_, rd, rt);
@@ -495,7 +496,7 @@ private:
 	// The single follow-up to every orientation_ write: the cached flag, the world
 	// inverse inertia and the world AABB all depend on it.
 	void orientation_changed() {
-		oriented_ = orientation_ != mat3<T>();
+		oriented_ = orientation_ != mat3<Q>();
 		update_inv_inertia_world();
 		recompute_world_bound();
 	}
@@ -515,8 +516,8 @@ private:
 	bool oriented_ = false;       // orientation_ != identity, cached by orientation_changed()
 	int scope_ = -1;
 	vec3<T> position_;
-	mat3<T> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
-	quat<T> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
+	mat3<Q> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default
+	quat<Q> orientation_q_;       // integrated orientation (dynamic spin); kept in sync with orientation_ (set_orientation / integrate_angular)
 	vec3<T> velocity_;
 	vec3<T> angular_velocity_;    // world-frame ω (axis·rate about position_); zero by default = no-op. Kinematic scripted spin OR dynamically integrated
 	vec3<T> force_;

@@ -470,9 +470,9 @@ void trace_inverted_convex(collision<T, Q> & col,
 // max(0, nw·D_world). Handing the resulting world-oriented planes to the
 // translate-only trace_forward/inverted_convex is what lets the fallback respect
 // an oriented convex. Identity Rc is plain local-plane inflation, exactly.
-template <typename T>
+template <typename T, typename Q>
 inline void inflate_convex_world(convex_solid<T> & out, const convex_solid<T> & in,
-                                 const mat3<T> & Rc, T radius, bool is_capsule,
+                                 const mat3<Q> & Rc, T radius, bool is_capsule,
                                  const vec3<T> & D_world, T margin) {
 	using tr = scalar_traits<T>;
 	out.vertices.clear();
@@ -536,7 +536,7 @@ void trace_rounded_convex_forward(collision<T, Q> & col, const segment<T> & seg,
 	const bool is_capsule = sh1->get_type() == shape_type::capsule;
 	const T radius = is_capsule ? sh1->get_capsule().radius : sh1->get_sphere().radius;
 	const vec3<T> & prim_origin = is_capsule ? sh1->get_capsule().origin : sh1->get_sphere().origin;
-	mat3<T> Rc, R1;
+	mat3<Q> Rc, R1;
 	mul(Rc, s2->get_orientation(), sh2->get_local_rotation());
 	mul(R1, s1->get_orientation(), sh1->get_local_rotation());
 	vec3<T> D_world;
@@ -562,7 +562,7 @@ void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg
 	const bool is_capsule = sh2->get_type() == shape_type::capsule;
 	const T radius = is_capsule ? sh2->get_capsule().radius : sh2->get_sphere().radius;
 	const vec3<T> & prim_origin = is_capsule ? sh2->get_capsule().origin : sh2->get_sphere().origin;
-	mat3<T> Rc, R2;
+	mat3<Q> Rc, R2;
 	mul(Rc, s1->get_orientation(), sh1->get_local_rotation());
 	mul(R2, s2->get_orientation(), sh2->get_local_rotation());
 	vec3<T> D_world;
@@ -589,7 +589,7 @@ void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg
 template <typename T, typename Q>
 inline void rounded_contact_point(const solid<T, Q> * s, const shape<T, Q> * sh, const vec3<T> & lp,
                                   const vec3<T> & n, vec3<T> & out) {
-	mat3<T> R;
+	mat3<Q> R;
 	mul(R, s->get_orientation(), sh->get_local_rotation());
 	vec3<T> local_ref;
 	T radius;
@@ -659,7 +659,7 @@ inline void gjk_core_support(vec3<T> & out, const shape<T, Q> * sh, const vec3<T
 // rotation; the result is in world space, so GJK runs unchanged and its normal
 // comes out world-space too (no post-rotation needed).
 template <typename T, typename Q>
-inline void gjk_core_support(vec3<T> & out, const shape<T, Q> * sh, const mat3<T> & R, const mat3<T> & Rt,
+inline void gjk_core_support(vec3<T> & out, const shape<T, Q> * sh, const mat3<Q> & R, const mat3<Q> & Rt,
                              const vec3<T> & base, const vec3<T> & dir) {
 	vec3<T> ld, ls;
 	mul(ld, Rt, dir);
@@ -722,9 +722,9 @@ inline bool gjk_eligible_pair(shape_type a, shape_type b) {
 // subtracting computes that small vector directly, exact at any box size.
 
 // Transform a world point into the box's local frame.
-template <typename T>
+template <typename T, typename Q>
 inline void box_to_local(vec3<T> & out, const vec3<T> & p, const vec3<T> & box_base,
-                         const mat3<T> & RboxT, bool identity) {
+                         const mat3<Q> & RboxT, bool identity) {
 	if (identity) {
 		sub(out, p, box_base);
 	} else {
@@ -747,8 +747,8 @@ inline bool box_clamp_local(const aa_box<T> & box, const vec3<T> & pl, vec3<T> &
 
 // Turn a box-local closest pair (pl on the rounded core, cl on the box) into the
 // distance and the world-space outward (box→core) unit normal.
-template <typename T>
-inline void box_local_result(const vec3<T> & pl, const vec3<T> & cl, const mat3<T> & Rbox,
+template <typename T, typename Q>
+inline void box_local_result(const vec3<T> & pl, const vec3<T> & cl, const mat3<Q> & Rbox,
                              bool identity, T & dist, vec3<T> & n, T epsilon) {
 	vec3<T> diff_l;
 	sub(diff_l, pl, cl); // box surface -> rounded core, box-local
@@ -763,9 +763,9 @@ inline void box_local_result(const vec3<T> & pl, const vec3<T> & cl, const mat3<
 }
 
 // Sphere case: closest point on the box to the sphere center.
-template <typename T>
+template <typename T, typename Q>
 inline void box_point_core_closest(const vec3<T> & center, const vec3<T> & box_base,
-                                   const mat3<T> & Rbox, const mat3<T> & RboxT,
+                                   const mat3<Q> & Rbox, const mat3<Q> & RboxT,
                                    const aa_box<T> & box, bool identity,
                                    T & dist, vec3<T> & n, bool & deep, T epsilon) {
 	vec3<T> pl;
@@ -805,9 +805,9 @@ inline bool box_segment_end_slope(const vec3<T> & l, const vec3<T> & d, const aa
 // Capsule case: closest point between the spine and the box. The squared distance is
 // convex and piecewise quadratic between face-plane cuts, so the first piece whose
 // minimum comes before its end holds it.
-template <typename T>
+template <typename T, typename Q>
 inline void box_segment_core_closest(const vec3<T> & p0, const vec3<T> & p1, const vec3<T> & box_base,
-                                     const mat3<T> & Rbox, const mat3<T> & RboxT,
+                                     const mat3<Q> & Rbox, const mat3<Q> & RboxT,
                                      const aa_box<T> & box, bool identity,
                                      T & dist, vec3<T> & n, bool & deep, T epsilon) {
 	using tr = scalar_traits<T>;
@@ -953,11 +953,11 @@ inline bool convex_face_core_closest(const convex_solid<T> & cs, const vec3<T> &
 // whether it is a real rotation. The cached flags settle the common unturned case
 // without touching R (leave it identity); a product of two rotations can still come
 // out identity, so that case is checked too.
-template <typename T, typename Q> inline bool shape_world_rotation(mat3<T> & R, const solid<T, Q> * s, const shape<T, Q> * sh) {
+template <typename T, typename Q> inline bool shape_world_rotation(mat3<Q> & R, const solid<T, Q> * s, const shape<T, Q> * sh) {
 	if (!s->is_oriented() && !sh->is_rotated())
 		return false;
 	mul(R, s->get_orientation(), sh->get_local_rotation());
-	return R != mat3<T>();
+	return R != mat3<Q>();
 }
 
 template <typename T, typename Q>
@@ -969,7 +969,7 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 	// Each shape's world rotation = solid_orientation · shape_local_rotation; its
 	// world origin = solid_position + solid_orientation · local_position. (For
 	// identity orientations this is exactly translation alone.)
-	mat3<T> Ra, Rb; // identity unless a rotation is in play
+	mat3<Q> Ra, Rb; // identity unless a rotation is in play
 	const bool rot_a = shape_world_rotation(Ra, s1, sh1);
 	const bool rot_b = shape_world_rotation(Rb, s2, sh2);
 	vec3<T> base_a, base_b, off;
@@ -1008,13 +1008,13 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 		shape<T, Q> * rsh = poly_is_target ? sh1 : sh2;
 		const shape<T, Q> * psh = poly_is_target ? sh2 : sh1;
 		const bool is_box = psh->get_type() == shape_type::box;
-		const mat3<T> & Rp = poly_is_target ? Rb : Ra;
-		const mat3<T> & Rr = poly_is_target ? Ra : Rb;
+		const mat3<Q> & Rp = poly_is_target ? Rb : Ra;
+		const mat3<Q> & Rr = poly_is_target ? Ra : Rb;
 		const vec3<T> & poly_base0 = poly_is_target ? base_b : base_a; // polytope origin, pre-sweep
 		const vec3<T> & rnd_base0 = poly_is_target ? base_a : base_b; // rounded origin, pre-sweep
 		const bool poly_id = !(poly_is_target ? rot_b : rot_a);
 		const bool rnd_id = !(poly_is_target ? rot_a : rot_b);
-		mat3<T> RpT;
+		mat3<Q> RpT;
 		if (!poly_id)
 			transpose(RpT, Rp);
 		// Rounded core endpoints in the rounded shape's local frame (e1 == e0 for a
@@ -1071,7 +1071,7 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 			const convex_solid<T> & cs = psh->get_convex_solid();
 			// GJK, for a contact no face settles.
 			const bool rot = rot_a || rot_b;
-			mat3<T> Rat, Rbt;
+			mat3<Q> Rat, Rbt;
 			if (rot) {
 				transpose(Rat, Ra);
 				transpose(Rbt, Rb);
@@ -1107,7 +1107,7 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 		}
 	} else if (rot_a || rot_b) {
 		// Oriented: bake each shape's rotation into its support (world-space).
-		mat3<T> Rat, Rbt;
+		mat3<Q> Rat, Rbt;
 		transpose(Rat, Ra);
 		transpose(Rbt, Rb);
 		auto support_a = [&](const vec3<T> & dir, vec3<T> & o) { gjk_core_support(o, sh1, Ra, Rat, base_a, dir); };
@@ -1206,7 +1206,7 @@ private:
 // header note).
 template <typename T, typename Q>
 inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
-                                 const mat3<T> & R, const vec3<T> & base, T epsilon) {
+                                 const mat3<Q> & R, const vec3<T> & base, T epsilon) {
 	using tr = scalar_traits<T>;
 	wp.verts.clear();
 	wp.normals.clear();
@@ -1423,7 +1423,7 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
                                          const vec3<T> & lp1, const vec3<T> & lp2, T margin, T epsilon,
                                          bool discovery = false) {
 	using tr = scalar_traits<T>;
-	mat3<T> R1, R2;
+	mat3<Q> R1, R2;
 	mul(R1, s1->get_orientation(), sh1->get_local_rotation());
 	mul(R2, s2->get_orientation(), sh2->get_local_rotation());
 	// Mover-relative bases (subtract seg.origin from each world base):
@@ -1532,7 +1532,7 @@ inline uint32_t manifold_feature_id(bool ref_is_partner, int shape_a, int shape_
 // most aligned with dir and the vertices lying on it, wound about the normal. Returns
 // false for a shape that has no faces (sphere, capsule, traceable) or a degenerate one.
 template <typename T, typename Q>
-inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, const mat3<T> & R,
+inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, const mat3<Q> & R,
                                const vec3<T> & base, const vec3<T> & dir, T epsilon) {
 	using tr = scalar_traits<T>;
 	out.count = 0;
@@ -1599,7 +1599,7 @@ inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, c
 	T best = -tr::default_max_position_component();
 	vec3<T> local_dir;
 	{
-		mat3<T> Rt;
+		mat3<Q> Rt;
 		transpose(Rt, R);
 		mul(local_dir, Rt, dir);
 	}
@@ -1682,7 +1682,7 @@ inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, c
 // different problem (see the rolling-friction coefficient).
 template <typename T, typename Q>
 inline int build_contact_witnesses(vec3<T> * out, int max_out, int * tags, int & face_index,
-                                   const shape<T, Q> * sh, const mat3<T> & R, const vec3<T> & base,
+                                   const shape<T, Q> * sh, const mat3<Q> & R, const vec3<T> & base,
                                    const vec3<T> & n, T epsilon) {
 	using tr = scalar_traits<T>;
 	face_index = 0;
@@ -1910,8 +1910,8 @@ inline int reduce_manifold(contact_point<T> * pts, int count, int keep) {
 // mover's position) and returned in world space. Returns how many were written.
 template <typename T, typename Q>
 inline int clip_manifold(contact_point<T> * out, int max_out,
-                         const shape<T, Q> * sh1, const mat3<T> & R1, const vec3<T> & base1, int shape_index_1,
-                         const shape<T, Q> * sh2, const mat3<T> & R2, const vec3<T> & base2, int shape_index_2,
+                         const shape<T, Q> * sh1, const mat3<Q> & R1, const vec3<T> & base1, int shape_index_1,
+                         const shape<T, Q> * sh2, const mat3<Q> & R2, const vec3<T> & base2, int shape_index_2,
                          const vec3<T> & n, const vec3<T> & origin, T keep_gap, T epsilon) {
 	using tr = scalar_traits<T>;
 	if (max_out <= 0)
@@ -1996,10 +1996,10 @@ inline int clip_manifold(contact_point<T> * out, int max_out,
 template <typename T, typename Q>
 inline int manifold_for_traceable(contact_point<T> * out, int max_out,
                                   const vec3<T> & n, T depth,
-                                  const shape<T, Q> * mover_shape, const mat3<T> & mover_R,
+                                  const shape<T, Q> * mover_shape, const mat3<Q> & mover_R,
                                   const vec3<T> & mover_base, int mover_shape_index,
                                   traceable<T, Q> * geom, const vec3<T> & geom_position,
-                                  const mat3<T> & geom_orientation, int geom_shape_index,
+                                  const mat3<Q> & geom_orientation, int geom_shape_index,
                                   const vec3<T> & origin, T margin, T epsilon,
                                   const trace_query & query) {
 	using tr = scalar_traits<T>;
@@ -2109,8 +2109,8 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 // vertex would be.
 template <typename T, typename Q>
 inline int witnesses_against_face(contact_point<T> * out, int max_out,
-                                  const shape<T, Q> * sh1, const mat3<T> & R1, const vec3<T> & base1, int shape_index_1,
-                                  const shape<T, Q> * sh2, const mat3<T> & R2, const vec3<T> & base2, int shape_index_2,
+                                  const shape<T, Q> * sh1, const mat3<Q> & R1, const vec3<T> & base1, int shape_index_1,
+                                  const shape<T, Q> * sh2, const mat3<Q> & R2, const vec3<T> & base2, int shape_index_2,
                                   const vec3<T> & n, const vec3<T> & origin, T keep_gap, T epsilon) {
 	using tr = scalar_traits<T>;
 	if (max_out <= 0)
@@ -2183,8 +2183,8 @@ inline void flip_manifold_normals(contact_point<T> * pts, int count) {
 // roles are swapped into it. That is what makes the result a function of the pair.
 template <typename T, typename Q>
 inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
-                                   const shape<T, Q> * sa, const mat3<T> & Ra, const vec3<T> & base_a, int index_a,
-                                   const shape<T, Q> * sb, const mat3<T> & Rb, const vec3<T> & base_b, int index_b,
+                                   const shape<T, Q> * sa, const mat3<Q> & Ra, const vec3<T> & base_a, int index_a,
+                                   const shape<T, Q> * sb, const mat3<Q> & Rb, const vec3<T> & base_b, int index_b,
                                    const vec3<T> & n, const vec3<T> & origin, T margin, T epsilon,
                                    const trace_query & query) {
 	const shape_type ta = sa->get_type();
@@ -2316,7 +2316,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 		const shape<T, Q> * sa = shapes_a[i].get();
 		if (sa->get_type() == shape_type::sphere)
 			continue;  // one point however it is asked; nothing to clip
-		mat3<T> Ra;
+		mat3<Q> Ra;
 		mul(Ra, a->get_orientation(), sa->get_local_rotation());
 		vec3<T> base_a;
 		mul(base_a, a->get_orientation(), sa->get_local_position());
@@ -2324,7 +2324,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 			const shape<T, Q> * sb = shapes_b[j].get();
 			if (sb->get_type() == shape_type::sphere)
 				continue;
-			mat3<T> Rb;
+			mat3<Q> Rb;
 			mul(Rb, b->get_orientation(), sb->get_local_rotation());
 			vec3<T> base_b;
 			mul(base_b, b->get_orientation(), sb->get_local_position());
@@ -2412,7 +2412,7 @@ void test_segment(collision<T, Q> & result, const segment<T> & seg, solid<T, Q> 
 	// made the flag sticky from one solid to the next.
 	bool began_inside = false;
 
-	const mat3<T> identity_m;
+	const mat3<Q> identity_m;
 	// Loop-invariant: whether the solid itself turns. Hoisted so the common all-identity
 	// case skips a matrix multiply per shape.
 	const bool solid_oriented = s->is_oriented();
@@ -2426,7 +2426,7 @@ void test_segment(collision<T, Q> & result, const segment<T> & seg, solid<T, Q> 
 		// in and the hit carried back out. A world-space copy of the geometry would
 		// silently answer for the UNROTATED shape, leaving a yawed box/capsule/convex
 		// invisible to rays and point queries.
-		mat3<T> R;
+		mat3<Q> R;
 		vec3<T> base;
 		if (solid_oriented) {
 			mul(R, s->get_orientation(), sh->get_local_rotation());
@@ -2447,7 +2447,7 @@ void test_segment(collision<T, Q> & result, const segment<T> & seg, solid<T, Q> 
 		vec3<T> rel;
 		sub(rel, seg.origin, base);
 		if (oriented) {
-			mat3<T> rt;
+			mat3<Q> rt;
 			transpose(rt, R);
 			mul(lseg.origin, rt, rel);
 			mul(lseg.direction, rt, seg.direction);
@@ -2630,7 +2630,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				mul(roff, s2->get_orientation(), lp2);
 				add(iseg.origin, s2->get_position(), roff);
 				mul(iseg.direction, seg.direction, -tr::one());
-				mat3<T> R;
+				mat3<Q> R;
 				mul(R, s1->get_orientation(), sh1->get_local_rotation());
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
@@ -2642,7 +2642,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				add(col.point, seg.origin, iseg.origin);
 				modify_scope = true;
 			} else if (sh2->get_type() == shape_type::traceable) {
-				mat3<T> R;
+				mat3<Q> R;
 				mul(R, s2->get_orientation(), sh2->get_local_rotation());
 				vec3<T> tr_origin, roff;
 				mul(roff, s2->get_orientation(), lp2);
@@ -2872,7 +2872,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 			    && !is_rounded_shape(sh1->get_type()) && is_rounded_shape(sh2->get_type())) {
 				rounded_contact_point(s2, sh2, lp2, col.normal, col.impact);
 			} else if (col.time < one && sh1->get_type() != shape_type::traceable && sh2->get_type() != shape_type::traceable) {
-				mat3<T> R1;
+				mat3<Q> R1;
 				const bool rotated = shape_world_rotation(R1, s1, sh1);
 				vec3<T> sup;
 				vec3<T> neg_n;
@@ -2882,7 +2882,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 					add(col.impact, col.point, sup);
 					add(col.impact, lp1);
 				} else {
-					mat3<T> R1t;
+					mat3<Q> R1t;
 					transpose(R1t, R1);
 					vec3<T> ld, ls;
 					mul(ld, R1t, neg_n);
