@@ -8,6 +8,7 @@ For 8-bit machines there is also `hop::lite`, a small translation-only simulator
 
 ![demo_bounce — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce.gif)
 ![demo_bounce_fixed — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce_fixed16.gif)
+<img src="examples/c64/bounce_c64.gif" width="384" alt="bounce_c64 — the same room in fixed8 on an emulated Commodore 64, drawn as a wireframe in the C64's hi-res bitmap with its bodies as sprites">
 
 ## Authors
 
