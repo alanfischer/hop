@@ -1,7 +1,5 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <algorithm>
 #include <functional>
 #include <hop/collision.h>
@@ -12,7 +10,6 @@
 #include <vector>
 
 namespace hop {
-
 
 // How two contacting bodies' coefficients of restitution are combined into the
 // single COR used to resolve the contact. Each body carries its own mode; when
@@ -311,17 +308,31 @@ public:
 	// non-rotating body (inv_inertia == 0 ⇒ M == 0).
 	const mat3<T> & get_inv_inertia_world() const { return inv_inertia_world_; }
 	void update_inv_inertia_world() {
-		mat3<T> d; // diag(inv_inertia_); default-constructed to identity, so clear it
-		d.data[0] = inv_inertia_.x;
-		d.data[4] = inv_inertia_.y;
-		d.data[8] = inv_inertia_.z;
-		d.data[1] = d.data[2] = d.data[3] = T {};
-		d.data[5] = d.data[6] = d.data[7] = T {};
-		mat3<Q> rt;
-		mat3<T> rd; // R·D: a rotation times inverse inertias, so in T
-		transpose(rt, orientation_);
-		mul(rd, orientation_, d);
-		mul(inv_inertia_world_, rd, rt);
+		if constexpr (std::is_same_v<T, Q>) {
+			mat3<T> d; // diag(inv_inertia_); default-constructed to identity, so clear it
+			d.data[0] = inv_inertia_.x;
+			d.data[4] = inv_inertia_.y;
+			d.data[8] = inv_inertia_.z;
+			d.data[1] = d.data[2] = d.data[3] = T {};
+			d.data[5] = d.data[6] = d.data[7] = T {};
+			mat3<T> rt, rd;
+			transpose(rt, orientation_);
+			mul(rd, orientation_, d);
+			mul(inv_inertia_world_, rd, rt);
+		} else {
+			// R·D scales R's columns by the inverse inertias (a rotation in Q times values
+			// in T, so in T); then (R·D)·Rᵀ, reading Rᵀ off R. The same bits as the full
+			// products, without the zeros.
+			const T inv[3] = { inv_inertia_.x, inv_inertia_.y, inv_inertia_.z };
+			const Q * r = orientation_.data;
+			mat3<T> rd;
+			for (int i = 0; i < 9; ++i)
+				rd.data[i] = mul_as<T>(r[i], inv[i / 3]);
+			for (int row = 0; row < 3; ++row)
+				for (int col = 0; col < 3; ++col)
+					inv_inertia_world_.data[row + col * 3] =
+					    dot3_as<T>(r[col], rd.data[row], r[col + 3], rd.data[row + 3], r[col + 6], rd.data[row + 6]);
+		}
 	}
 	// True iff the body integrates orientation under torque (any inv_inertia axis
 	// non-zero). The integrator early-outs on false, so the cost is a single compare

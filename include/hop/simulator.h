@@ -1,7 +1,5 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <algorithm>
 #include <cassert>
 #include <hop/collide.h>
@@ -1158,11 +1156,9 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// diagonal: ω̇_b = I⁻¹·(τ_b − ω_b × (I·ω_b)). ω is stored world-frame (matching
 	// the kinematic ω×r carry), so rotate it in by Rᵀ and the result back by R.
 	const mat3<Q> & R = solid_ptr->orientation_;
-	mat3<Q> Rt;
-	transpose(Rt, R);
 	vec3<T> wb, tb;
-	mul(wb, Rt, solid_ptr->angular_velocity_);
-	mul(tb, Rt, solid_ptr->torque_);
+	mul_transposed(wb, R, solid_ptr->angular_velocity_);
+	mul_transposed(tb, R, solid_ptr->torque_);
 
 	// The two halves are stepped apart because they answer to different invariants.
 	//

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <hop/collision.h>
 #include <hop/math/segment.h>
 #include <hop/trace_query.h>
@@ -9,7 +7,6 @@
 #include <vector>
 
 namespace hop {
-
 
 // Pluggable spatial / engine-integration interface. A manager hooks into the
 // simulator at three independent axes — implementations are free to use any

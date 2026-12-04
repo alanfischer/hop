@@ -36,24 +36,16 @@ namespace hop {
 namespace detail {
 
 // A signed 128-bit integer for the full-width products of two fixed32 raws, kept
-// portable (no __int128) so every compiler computes the same bits.
+// portable (no __int128, through fixed32.h's smul128) so every compiler computes the
+// same bits. Raws of 32 bits or fewer skip it: their products fit in int64.
 struct wide {
 	uint64_t hi = 0, lo = 0; // two's complement
 
 	static constexpr wide from(int64_t v) { return { static_cast<uint64_t>(v < 0 ? -1 : 0), static_cast<uint64_t>(v) }; }
 
 	static constexpr wide mul(int64_t a, int64_t b) {
-		const uint64_t ua = static_cast<uint64_t>(a), ub = static_cast<uint64_t>(b);
-		const uint64_t a0 = ua & 0xFFFFFFFFu, a1 = ua >> 32, b0 = ub & 0xFFFFFFFFu, b1 = ub >> 32;
-		const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
-		const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
 		wide r;
-		r.lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
-		r.hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-		if (a < 0)
-			r.hi -= ub;
-		if (b < 0)
-			r.hi -= ua;
+		smul128(a, b, r.hi, r.lo);
 		return r;
 	}
 	constexpr wide operator+(wide b) const {
@@ -83,17 +75,36 @@ struct wide {
 			return *this;
 		return { (hi << s) | (lo >> (64 - s)), lo << s };
 	}
-	constexpr bool negative() const { return (hi >> 63) != 0; }
 	constexpr int64_t low() const { return static_cast<int64_t>(lo); }
 };
-
-template <typename X> constexpr int frac_bits() { return X::bits; }
 
 // v · 2^-s rounded to nearest, ties toward +∞ (s may be negative: a left shift).
 constexpr wide round_shift(wide v, int s) {
 	if (s <= 0)
 		return v.shl(-s);
 	return (v + wide::from(1).shl(s - 1)).shr(s);
+}
+
+// round_shift on int64, for products that fit: the same bits as the wide path. s may be
+// negative (a left shift, done unsigned so it wraps rather than overflows).
+constexpr int64_t round_shift64(int64_t v, int s) {
+	if (s <= 0)
+		return static_cast<int64_t>(static_cast<uint64_t>(v) << -s);
+	return static_cast<int64_t>(static_cast<uint64_t>(v) + (uint64_t(1) << (s - 1))) >> s;
+}
+
+// Whether raws of these fixed types are at most 32 bits each (every hop fixed type but
+// fixed32), so a product of two fits in int64; and whether three such products do,
+// which needs one side at most 16 bits (fixed8).
+template <typename A, typename B> constexpr bool narrow_product = sizeof(A::raw) <= 4 && sizeof(B::raw) <= 4;
+template <typename A, typename B> constexpr bool narrow_dot = narrow_product<A, B> && (sizeof(A::raw) <= 2 || sizeof(B::raw) <= 2);
+
+// A raw value of fixed type X from an int64: its low bits, as raw_to below.
+template <typename X> constexpr X raw_to64(int64_t v) {
+	if constexpr (sizeof(X::raw) > 4)
+		return X::from_raw(v);
+	else
+		return X::from_raw(static_cast<int32_t>(static_cast<uint32_t>(v)));
 }
 
 // A raw value of fixed type X from a wide integer: its low bits, so it wraps as X's
@@ -130,8 +141,12 @@ template <typename X> X from_double(double d) {
 template <typename To, typename From> inline To scalar_cast(From v) {
 	if constexpr (std::is_same_v<To, From>)
 		return v;
-	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<From>)
-		return detail::raw_to<To>(detail::round_shift(detail::wide::from(v.raw), From::bits - To::bits));
+	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<From>) {
+		if constexpr (sizeof(From::raw) <= 4 && sizeof(To::raw) <= 4)
+			return detail::raw_to64<To>(detail::round_shift64(v.raw, From::bits - To::bits));
+		else
+			return detail::raw_to<To>(detail::round_shift(detail::wide::from(v.raw), From::bits - To::bits));
+	}
 	else
 		return detail::from_double<To>(detail::to_double(v));
 }
@@ -140,8 +155,13 @@ template <typename To, typename From> inline To scalar_cast(From v) {
 template <typename To, typename A, typename B> inline To mul_as(A a, B b) {
 	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
 		return a * b;
-	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>)
-		return detail::raw_to<To>(detail::round_shift(detail::wide::mul(a.raw, b.raw), A::bits + B::bits - To::bits));
+	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>) {
+		constexpr int s = A::bits + B::bits - To::bits;
+		if constexpr (detail::narrow_product<A, B>)
+			return detail::raw_to64<To>(detail::round_shift64(int64_t(a.raw) * b.raw, s));
+		else
+			return detail::raw_to<To>(detail::round_shift(detail::wide::mul(a.raw, b.raw), s));
+	}
 	else
 		return detail::from_double<To>(detail::to_double(a) * detail::to_double(b));
 }
@@ -151,21 +171,22 @@ template <typename To, typename A, typename B> inline To div_as(A a, B b) {
 	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
 		return a / b;
 	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>) {
-		// (a / 2^Ab) / (b / 2^Bb) · 2^Tb = a · 2^(Tb + Bb − Ab) / b. Every hop fixed raw fits
-		// in 64 bits and the shift stays small, so a 64-bit quotient of the shifted dividend
-		// suffices unless that dividend overflows, in which case the result does too.
+		// (a / 2^Ab) / (b / 2^Bb) · 2^Tb = a · 2^(Tb + Bb − Ab) / b: a 64-bit quotient of the
+		// shifted dividend, which only fixed32's raws can push past 64 bits.
 		if (b.raw == 0)
 			return scalar_cast<To>(a) / To {}; // To's own saturation
 		constexpr int s = To::bits + B::bits - A::bits;
 		int64_t n = static_cast<int64_t>(a.raw), d = static_cast<int64_t>(b.raw);
-		if constexpr (s >= 0) {
+		if constexpr (s >= 0 && 8 * sizeof(A::raw) + s <= 63) {
+			return detail::raw_to64<To>(static_cast<int64_t>(static_cast<uint64_t>(n) << s) / d);
+		} else if constexpr (s >= 0) {
 			const detail::wide w = detail::wide::from(n).shl(s);
 			// A shifted dividend past 64 bits (a quotient far outside any hop range) goes through double.
-			if (w.hi != (w.negative() ? ~uint64_t(0) : 0) || ((w.lo >> 63) != 0) != w.negative())
+			if (detail::wide::from(w.low()).hi != w.hi)
 				return detail::from_double<To>(detail::to_double(a) / detail::to_double(b));
 			return detail::raw_to<To>(detail::wide::from(w.low() / d));
 		} else
-			return detail::raw_to<To>(detail::wide::from(n / static_cast<int64_t>(static_cast<uint64_t>(d) << -s)));
+			return detail::raw_to64<To>(n / static_cast<int64_t>(static_cast<uint64_t>(d) << -s));
 	} else
 		return detail::from_double<To>(detail::to_double(a) / detail::to_double(b));
 }
@@ -175,8 +196,14 @@ template <typename To, typename A, typename B> inline To dot3_as(A a0, B b0, A a
 	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
 		return a0 * b0 + a1 * b1 + a2 * b2;
 	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>) {
-		const detail::wide s = detail::wide::mul(a0.raw, b0.raw) + detail::wide::mul(a1.raw, b1.raw) + detail::wide::mul(a2.raw, b2.raw);
-		return detail::raw_to<To>(detail::round_shift(s, A::bits + B::bits - To::bits));
+		constexpr int s = A::bits + B::bits - To::bits;
+		if constexpr (detail::narrow_dot<A, B>) {
+			const int64_t sum = int64_t(a0.raw) * b0.raw + int64_t(a1.raw) * b1.raw + int64_t(a2.raw) * b2.raw;
+			return detail::raw_to64<To>(detail::round_shift64(sum, s));
+		} else {
+			const detail::wide sum = detail::wide::mul(a0.raw, b0.raw) + detail::wide::mul(a1.raw, b1.raw) + detail::wide::mul(a2.raw, b2.raw);
+			return detail::raw_to<To>(detail::round_shift(sum, s));
+		}
 	} else
 		return detail::from_double<To>(detail::to_double(a0) * detail::to_double(b0) + detail::to_double(a1) * detail::to_double(b1) +
 		                               detail::to_double(a2) * detail::to_double(b2));
@@ -194,13 +221,6 @@ template <typename Q, typename T> inline Q rotation_epsilon(T epsilon) {
 
 template <typename To, typename From> inline vec3<To> vec3_cast(const vec3<From> & v) {
 	return { scalar_cast<To>(v.x), scalar_cast<To>(v.y), scalar_cast<To>(v.z) };
-}
-
-template <typename To, typename From> inline mat3<To> mat3_cast(const mat3<From> & m) {
-	mat3<To> r;
-	for (int i = 0; i < 9; ++i)
-		r.data[i] = scalar_cast<To>(m.data[i]);
-	return r;
 }
 
 template <typename To, typename From> inline quat<To> quat_cast(const quat<From> & q) {

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <hop/math/bounding.h>
 #include <hop/math/convex_solid.h>
 #include <hop/math/support.h>
@@ -12,7 +10,6 @@
 #include <variant>
 
 namespace hop {
-
 
 // Values are the shape's variant index (see shape::payload_t), so get_type() is a
 // plain load of the variant's discriminant.

@@ -1,14 +1,12 @@
 #pragma once
 
 #include <hop/fwd.h>
-
 #include <hop/math/mixed.h>
 #include <hop/math/quat.h>
 #include <hop/math/support.h>
 #include <memory>
 
 namespace hop {
-
 
 // Swing-twist decomposition of a relative orientation about local +X.
 //

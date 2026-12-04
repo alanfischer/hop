@@ -1,14 +1,11 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <hop/collision.h>
 #include <hop/math/mat3.h>
 #include <hop/math/segment.h>
 #include <hop/trace_query.h>
 
 namespace hop {
-
 
 // Interface for custom collision geometry that a solid can be swept against.
 //

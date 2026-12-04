@@ -1,7 +1,5 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <hop/collision.h>
 #include <hop/math/bounding.h>
 #include <hop/math/gjk.h>

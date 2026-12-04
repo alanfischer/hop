@@ -13,6 +13,26 @@ namespace detail {
 // All other fixed32 code goes through these two functions instead of spelling
 // out __int128 or MSVC intrinsics directly.
 
+	// The full 128-bit product of two 64-bit values, unsigned.
+	inline constexpr void umul128(uint64_t a, uint64_t b, uint64_t & hi, uint64_t & lo) noexcept {
+		const uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
+		const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+		const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+		lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
+		hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+	}
+
+	// The full 128-bit product of two 64-bit values, signed (two's complement): the
+	// unsigned product of their bit patterns, corrected by subtracting b·2^64 if a < 0
+	// and a·2^64 if b < 0 (mod 2^128). Portable, and shared with hop/math/mixed.h.
+	inline constexpr void smul128(int64_t a, int64_t b, uint64_t & hi, uint64_t & lo) noexcept {
+		umul128(static_cast<uint64_t>(a), static_cast<uint64_t>(b), hi, lo);
+		if (a < 0)
+			hi -= static_cast<uint64_t>(b);
+		if (b < 0)
+			hi -= static_cast<uint64_t>(a);
+	}
+
 #if defined(__SIZEOF_INT128__) && !defined(HOP_FIXED32_PORTABLE)
 	using i128 = __int128;
 
@@ -44,25 +64,10 @@ namespace detail {
 	// 6502's llvm-mos). Same results as the __int128 path, bit for bit, and much slower.
 	// Define HOP_FIXED32_PORTABLE to use it anyway (the tests do, to check it).
 
-	// The full 128-bit product of two 64-bit values, unsigned.
-	inline constexpr void umul128(uint64_t a, uint64_t b, uint64_t & hi, uint64_t & lo) noexcept {
-		const uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
-		const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
-		const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
-		lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
-		hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-	}
-
 	// (a·b) >> 32 of the signed 128-bit product, truncated to 64 bits: as __int128 does.
 	inline constexpr int64_t mul_shr32(int64_t a, int64_t b) noexcept {
 		uint64_t hi = 0, lo = 0;
-		umul128(static_cast<uint64_t>(a), static_cast<uint64_t>(b), hi, lo);
-		// The unsigned product of the two's-complement patterns, corrected to the
-		// signed one: subtract b·2^64 if a < 0 and a·2^64 if b < 0 (mod 2^128).
-		if (a < 0)
-			hi -= static_cast<uint64_t>(b);
-		if (b < 0)
-			hi -= static_cast<uint64_t>(a);
+		smul128(a, b, hi, lo);
 		return static_cast<int64_t>((hi << 32) | (lo >> 32));
 	}
 

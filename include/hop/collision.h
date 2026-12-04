@@ -1,8 +1,7 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <cstdint>
+#include <hop/fwd.h>
 #include <hop/math/support.h>
 #include <utility>
 

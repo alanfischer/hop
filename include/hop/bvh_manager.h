@@ -1,7 +1,5 @@
 #pragma once
 
-#include <hop/fwd.h>
-
 #include <hop/bvh.h>
 #include <hop/manager.h>
 #include <hop/math/intersect.h>
