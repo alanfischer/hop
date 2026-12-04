@@ -160,12 +160,12 @@ template <typename To, typename A, typename B> inline To div_as(A a, B b) {
 		int64_t n = static_cast<int64_t>(a.raw), d = static_cast<int64_t>(b.raw);
 		if constexpr (s >= 0) {
 			const detail::wide w = detail::wide::from(n).shl(s);
-			// Fall back to dividing the divisor when the shifted dividend leaves 64 bits.
+			// A shifted dividend past 64 bits (a quotient far outside any hop range) goes through double.
 			if (w.hi != (w.negative() ? ~uint64_t(0) : 0) || ((w.lo >> 63) != 0) != w.negative())
 				return detail::from_double<To>(detail::to_double(a) / detail::to_double(b));
 			return detail::raw_to<To>(detail::wide::from(w.low() / d));
 		} else
-			return detail::raw_to<To>(detail::wide::from(n / (d << -s)));
+			return detail::raw_to<To>(detail::wide::from(n / static_cast<int64_t>(static_cast<uint64_t>(d) << -s)));
 	} else
 		return detail::from_double<To>(detail::to_double(a) / detail::to_double(b));
 }
