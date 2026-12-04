@@ -41,11 +41,11 @@ static Color heat_color(float speed) {
 	return { (unsigned char)(255 * s), (unsigned char)(255 * (1.0f - s)), 0, 255 };
 }
 
-template <typename T>
-static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
+template <typename T, typename Q>
+static std::shared_ptr<hop::solid<T, Q>> make_wall(hop::simulator<T, Q> & sim,
                                                  hop::aa_box<T> box,
                                                  hop::vec3<T> pos) {
-	auto w = std::make_shared<hop::solid<T>>();
+	auto w = std::make_shared<hop::solid<T, Q>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
 	hop::material<T> wall;
@@ -63,13 +63,13 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	wall.static_friction = ff<T>(0.5f);
 	wall.dynamic_friction = ff<T>(0.5f);
 	w->set_material(wall);
-	w->add_shape(std::make_shared<hop::shape<T>>(box));
+	w->add_shape(std::make_shared<hop::shape<T, Q>>(box));
 	w->set_position(pos);
 	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
-template <typename T> static void run(bool headless, int steps) {
+template <typename T, typename Q> static void run(bool headless, int steps) {
 	using tr = hop::scalar_traits<T>;
 
 	constexpr int   ROOM_HALF   = 6;
@@ -81,8 +81,8 @@ template <typename T> static void run(bool headless, int steps) {
 	constexpr int   Z_LAYERS    = (int)(ROOM_HEIGHT / SPACING);
 	constexpr int   COUNT       = COLS * COLS * Z_LAYERS;
 
-	hop::simulator<T> sim;
-	hop::bvh_manager<T> bvh;
+	hop::simulator<T, Q> sim;
+	hop::bvh_manager<T, Q> bvh;
 	sim.set_manager(&bvh);
 	// Resolve every body with the speculative contact mode (discover -> solve ->
 	// integrate, with the NGS position solver). It removes the sweep_slide path's
@@ -142,13 +142,13 @@ template <typename T> static void run(bool headless, int steps) {
 	ball.static_friction = ff<T>(0.5f);
 	ball.dynamic_friction = ff<T>(0.5f);
 
-	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
+	std::vector<std::shared_ptr<hop::solid<T, Q>>> spheres;
 	spheres.reserve(COUNT);
 	for (int i = 0; i < COUNT; ++i) {
-		auto s = std::make_shared<hop::solid<T>>();
+		auto s = std::make_shared<hop::solid<T, Q>>();
 		s->set_mass(tr::one());
 		s->set_material(ball);
-		s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff<T>(SPHERE_R))));
+		s->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(ff<T>(SPHERE_R))));
 		// Give the sphere a real moment of inertia so it spins under contact torque
 		// (dynamic rotation is opt-in in hop — a body with zero inv-inertia never
 		// rotates, see solid::rotates_dynamically). Solid sphere: I = 2/5·m·r², with
@@ -179,7 +179,7 @@ template <typename T> static void run(bool headless, int steps) {
 	// and report timing, without opening a window or rendering. Same sim.update
 	// call the interactive loop uses below, so the profile reflects the real demo.
 	if (headless) {
-		std::printf("headless: %d spheres, %d steps, %s\n", COUNT, steps, ex::scalar_name<T>());
+		std::printf("headless: %d spheres, %d steps, %s\n", COUNT, steps, ex::scalar_name<T, Q>());
 		auto t0     = std::chrono::high_resolution_clock::now();
 		auto bucket = t0;
 		for (int s = 0; s < steps; ++s) {
@@ -251,7 +251,7 @@ template <typename T> static void run(bool headless, int steps) {
 		// new draw call at every triangles/lines switch, so interleaving them with the
 		// spheres cost two draw calls per ball.
 		for (auto & s : spheres) {
-			const hop::mat3<T> & R = s->get_orientation();
+			const hop::mat3<Q> & R = s->get_orientation();
 			hop::vec3<T> pole(T{}, T{}, ff<T>(SPHERE_R));
 			hop::vec3<T> axis;
 			hop::mul(axis, R, pole);
@@ -272,7 +272,7 @@ template <typename T> static void run(bool headless, int steps) {
 		DrawText(TextFormat("Objects: %d  (sleep: %d)", COUNT, sleeping), 12, 38, 22, WHITE);
 		Color pc = phys_ms < 8.0f ? GREEN : phys_ms < 16.0f ? YELLOW : RED;
 		DrawText(TextFormat("Physics: %.1f ms", (double)phys_ms),      12, 64, 22, pc);
-		DrawText(TextFormat("Scalar: %s", ex::scalar_name<T>()), 12, 92, 22, WHITE);
+		DrawText(TextFormat("Scalar: %s", ex::scalar_name<T, Q>()), 12, 92, 22, WHITE);
 
 		if (paused)
 			DrawText("PAUSED", 560, 330, 48, { 255, 220, 60, 220 });
@@ -286,7 +286,7 @@ template <typename T> static void run(bool headless, int steps) {
 }
 
 int main(int argc, char ** argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
 	bool headless = false;
 	int  steps    = 400;
 	for (int i = 1; i < argc; ++i) {
@@ -295,6 +295,6 @@ int main(int argc, char ** argv) {
 		else
 			steps = std::atoi(argv[i]);
 	}
-	ex::with_scalar(kind, [&](auto tag) { run<typename decltype(tag)::type>(headless, steps); });
+	ex::with_scalars(kind, [&](auto tag, auto qtag) { run<typename decltype(tag)::type, typename decltype(qtag)::type>(headless, steps); });
 	return 0;
 }

@@ -30,11 +30,11 @@ template <typename T> static T ff(float f) { return hop::scalar_traits<T>::from_
 // Read a scalar back as float for the stats; exact when T is float.
 template <typename T> static float fl(T v) { return (float)ex::dbl(v); }
 
-template <typename T>
-static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
+template <typename T, typename Q>
+static std::shared_ptr<hop::solid<T, Q>> make_wall(hop::simulator<T, Q> & sim,
                                                 hop::aa_box<T> box,
                                                 hop::vec3<T> pos) {
-	auto w = std::make_shared<hop::solid<T>>();
+	auto w = std::make_shared<hop::solid<T, Q>>();
 	w->set_infinite_mass();
 	w->set_coefficient_of_gravity(T{});
 	hop::material<T> w_mat;
@@ -42,13 +42,13 @@ static std::shared_ptr<hop::solid<T>> make_wall(hop::simulator<T> & sim,
 	w_mat.static_friction = ff<T>(WALL_FRICTION);
 	w_mat.dynamic_friction = ff<T>(WALL_FRICTION);
 	w->set_material(w_mat);
-	w->add_shape(std::make_shared<hop::shape<T>>(box));
+	w->add_shape(std::make_shared<hop::shape<T, Q>>(box));
 	w->set_position(pos);
 	sim.add_solid(w);  // the bvh_manager registers it too, as static
 	return w;
 }
 
-template <typename T> static int run(int argc, char ** argv) {
+template <typename T, typename Q> static int run(int argc, char ** argv) {
 	using tr = hop::scalar_traits<T>;
 	int TICKS = argc > 1 ? atoi(argv[1]) : 600;
 	int ROOM_HALF = argc > 2 ? atoi(argv[2]) : 6;
@@ -74,8 +74,8 @@ template <typename T> static int run(int argc, char ** argv) {
 	auto fi = [](int n) { return tr::from_int(n); };
 	auto ff = [](float f) -> T { return ::ff<T>(f); };
 
-	hop::simulator<T> sim;
-	hop::bvh_manager<T> bvh;
+	hop::simulator<T, Q> sim;
+	hop::bvh_manager<T, Q> bvh;
 	sim.set_manager(&bvh);
 	auto config = sim.get_config();
 	config.deactivate_count = DC;
@@ -105,13 +105,13 @@ template <typename T> static int run(int argc, char ** argv) {
 	ball.static_friction = ff(FR);
 	ball.dynamic_friction = ff(FR);
 
-	std::vector<std::shared_ptr<hop::solid<T>>> spheres;
+	std::vector<std::shared_ptr<hop::solid<T, Q>>> spheres;
 	spheres.reserve(COUNT);
 	for (int i = 0; i < COUNT; ++i) {
-		auto s = std::make_shared<hop::solid<T>>();
+		auto s = std::make_shared<hop::solid<T, Q>>();
 		s->set_mass(tr::one());
 		s->set_material(ball);
-		s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(ff(SPHERE_R))));
+		s->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(ff(SPHERE_R))));
 		int layer = i / (COLS * COLS), rem = i % (COLS * COLS), col = rem % COLS, row = rem / COLS;
 		float x = (col - (COLS - 1) * 0.5f) * SPACING;
 		float y = (row - (COLS - 1) * 0.5f) * SPACING;
@@ -127,7 +127,7 @@ template <typename T> static int run(int argc, char ** argv) {
 	}
 
 	printf("scene: COUNT=%d  COLS=%d  Z_LAYERS=%d  room=%dx%dx%d  iters=%d COR=%.2f  scalar=%s\n",
-	       COUNT, COLS, Z_LAYERS, ROOM_HALF*2, ROOM_HALF*2, ROOM_HEIGHT, ITERS, COR, ex::scalar_name<T>());
+	       COUNT, COLS, Z_LAYERS, ROOM_HALF*2, ROOM_HALF*2, ROOM_HEIGHT, ITERS, COR, ex::scalar_name<T, Q>());
 	printf("%7s %7s %7s %12s %8s %8s %8s %8s %6s\n",
 	       "tick", "active", "asleep", "KE", "maxV", "minZ", "maxZ", "E", "inj/dis");
 
@@ -182,6 +182,6 @@ template <typename T> static int run(int argc, char ** argv) {
 
 int main(int argc, char ** argv) {
 	setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffer so streamed/redirected output is live
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
-	return ex::with_scalar(kind, [&](auto tag) { return run<typename decltype(tag)::type>(argc, argv); });
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
+	return ex::with_scalars(kind, [&](auto tag, auto qtag) { return run<typename decltype(tag)::type, typename decltype(qtag)::type>(argc, argv); });
 }

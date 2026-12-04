@@ -29,8 +29,8 @@ template <typename T> static Vector3 to_raylib(const hop::vec3<T> & v) {
 
 // Draw a box by its 8 orientation-transformed world corners (translucent faces both
 // windings + bright wire edges) — reads the tilt off the real transformed geometry.
-template <typename T>
-static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<T> & R,
+template <typename T, typename Q>
+static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<Q> & R,
                               const hop::vec3<T> & half, Color face, Color wire) {
 	Vector3 c[8];
 	for (int i = 0; i < 8; ++i) {
@@ -59,23 +59,23 @@ static void draw_oriented_box(const hop::vec3<T> & pos, const hop::mat3<T> & R,
 				DrawLine3D(c[i], c[i ^ b], wire);
 }
 
-template <typename T> static void run() {
+template <typename T, typename Q> static void run() {
 	using tr = hop::scalar_traits<T>;
 	const T zero = T {};
 
-	hop::simulator<T> sim; // default gravity -Z
+	hop::simulator<T, Q> sim; // default gravity -Z
 
 	// The spinning platform: a wide, shallow infinite-mass box, top face at z=0.
 	// High friction so it grips its riders and carries them around.
 	const hop::vec3<T> plat_half(tr::from_int(5), tr::from_int(5), tr::half());
-	auto platform = std::make_shared<hop::solid<T>>();
+	auto platform = std::make_shared<hop::solid<T, Q>>();
 	platform->set_infinite_mass();
 	platform->set_coefficient_of_gravity(zero);
 	hop::material<T> platform_mat;
 	platform_mat.static_friction = tr::one();
 	platform_mat.dynamic_friction = tr::one();
 	platform->set_material(platform_mat);
-	platform->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(
+	platform->add_shape(std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>(
 	    hop::vec3<T>(-plat_half.x, -plat_half.y, -plat_half.z),
 	    hop::vec3<T>(plat_half.x, plat_half.y, plat_half.z))));
 	platform->set_position(hop::vec3<T>(zero, zero, -tr::half())); // top face at z=0
@@ -85,14 +85,14 @@ template <typename T> static void run() {
 
 	const hop::vec3<T> rider_half(tr::half(), tr::half(), tr::half());
 	auto unit_box = [&]() {
-		return std::make_shared<hop::shape<T>>(hop::aa_box<T>(
+		return std::make_shared<hop::shape<T, Q>>(hop::aa_box<T>(
 		    hop::vec3<T>(-rider_half.x, -rider_half.y, -rider_half.z),
 		    hop::vec3<T>(rider_half.x, rider_half.y, rider_half.z)));
 	};
 	// A dynamic rider resting on the platform at world (x,y). Finite inertia → it
 	// also spins as friction drags it; high friction so the carry actually grips.
 	auto add_rider = [&](T x, T y) {
-		auto s = std::make_shared<hop::solid<T>>();
+		auto s = std::make_shared<hop::solid<T, Q>>();
 		s->set_mass(tr::one());
 		s->set_inertia(hop::vec3<T>(tr::from_milli(167), tr::from_milli(167), tr::from_milli(167)));
 		hop::material<T> s_mat;
@@ -107,7 +107,7 @@ template <typename T> static void run() {
 	};
 
 	// Riders at a few radii — the outer ones orbit faster (ω×r grows with r).
-	std::vector<std::shared_ptr<hop::solid<T>>> riders;
+	std::vector<std::shared_ptr<hop::solid<T, Q>>> riders;
 	riders.push_back(add_rider(tr::from_int(3), zero));
 	riders.push_back(add_rider(-tr::from_int(3), zero));
 	riders.push_back(add_rider(zero, tr::from_int(2)));
@@ -125,8 +125,9 @@ template <typename T> static void run() {
 		// riders (the ω×r surface-velocity bias). Stepping the angle at the same dt the
 		// solver sees keeps the published ω consistent with the orientation delta.
 		plat_angle = plat_angle + spin_rate * dt;
-		hop::mat3<T> R;
-		hop::set_mat3_from_axis_angle(R, hop::vec3<T>(zero, zero, tr::one()), plat_angle);
+		hop::mat3<Q> R;
+		using qtr = hop::scalar_traits<Q>;
+		hop::set_mat3_from_axis_angle(R, hop::vec3<Q>(Q {}, Q {}, qtr::one()), hop::scalar_cast<Q>(plat_angle));
 		platform->set_orientation(R);
 		platform->set_angular_velocity(hop::vec3<T>(zero, zero, spin_rate));
 
@@ -158,7 +159,7 @@ template <typename T> static void run() {
 
 		DrawText("kinematic angular carry (a spinning platform carries its riders)", 14, 12, 20, RAYWHITE);
 		DrawText(TextFormat("scalar: %s   |   platform spins about +Z; riders dragged around by friction (omega x r)",
-		                    ex::scalar_name<T>()),
+		                    ex::scalar_name<T, Q>()),
 		         14, 38, 16, LIGHTGRAY);
 		DrawText("riders also have inertia, so the same friction spins them up", 14, 58, 16,
 		         (Color){ 180, 200, 180, 255 });
@@ -168,7 +169,7 @@ template <typename T> static void run() {
 }
 
 int main(int argc, char ** argv) {
-	const ex::scalar_kind kind = ex::parse_scalar(argc, argv);
-	ex::with_scalar(kind, [](auto tag) { run<typename decltype(tag)::type>(); });
+	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
+	ex::with_scalars(kind, [](auto tag, auto qtag) { run<typename decltype(tag)::type, typename decltype(qtag)::type>(); });
 	return 0;
 }
