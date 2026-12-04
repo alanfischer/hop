@@ -233,4 +233,36 @@ template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 	return sc;
 }
 
+// Zero gravity, no contacts: three bodies spinning free, the cleanest test of the
+// rotation scalar. A cube spun about a tilted axis turns steadily; a T-handle spun
+// about its intermediate axis (with a nudge) flips end over end every few seconds,
+// the Dzhanibekov effect, which is exquisitely sensitive to rounding; a rod spun
+// about its long axis with a slight wobble precesses.
+template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
+	using T = typename Sim::scalar_type;
+	using solid_t = typename Sim::solid_class;
+	using shape_t = typename Sim::shape_class;
+	scene<Sim> sc;
+	sim.set_gravity(hop::vec3<T>());
+	sc.first_dynamic = 0;
+	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<T> w) {
+		auto s = std::make_shared<solid_t>();
+		s->set_mass(hop::scalar_traits<T>::one());
+		hop::vec3<T> lo(-half.x, -half.y, -half.z);
+		s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(lo, half)));
+		// A solid box's principal inertia, m = 1: (b² + c²)/12 on full lengths = (h_b² + h_c²)/3.
+		const T third = hop::scalar_traits<T>::third();
+		s->set_inertia(hop::vec3<T>((half.y * half.y + half.z * half.z) * third, (half.x * half.x + half.z * half.z) * third,
+		                            (half.x * half.x + half.y * half.y) * third));
+		s->set_position(pos);
+		s->set_angular_velocity(w);
+		sim.add_solid(s);
+		sc.bodies.push_back(s);
+	};
+	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<T>(0.96, 1.2, 1.28));
+	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<T>(0.02, 0, 3)); // intermediate axis: z
+	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<T>(0.15, 0, 4));
+	return sc;
+}
+
 } // namespace scenes
