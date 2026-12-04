@@ -417,7 +417,9 @@ def run_c64(path, limit, frames):
 			mem.log.append((cpu.cycles, 'CHROUT', cpu.a))
 			cpu.op_rts(None, None)
 			continue
-		if not cpu.i and mem.irq():
+		# The VIC latches the raster interrupt whether or not the CPU takes it now (an
+		# interrupt handler still running, say): it is taken once the I flag clears.
+		if mem.irq() and not cpu.i:
 			cpu.irq()
 		cpu.step()
 	return mem, cpu

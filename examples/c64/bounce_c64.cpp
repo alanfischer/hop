@@ -2,10 +2,10 @@
 // wireframe into two hi-res bitmaps in turn (see render.h, and c64.ld for the memory
 // map). Built by `./build.sh c64` into bounce.prg: LOAD and RUN it.
 //
-// The raster interrupt (c64_start.s) shows each finished buffer in the bottom border,
-// so the program never waits for the beam: it builds the next frame's lines while
-// the last one waits to be shown, and only then waits, if at all, for the buffer it
-// will draw in to leave the screen.
+// The program runs the physics ahead and queues each frame; the raster interrupt
+// (c64_irq, c64_start.s) shows one every C64_REFRESHES_PER_FRAME refreshes and draws
+// the next into the buffer off the screen, so frames come at an even pace rather than
+// a tick's four in a burst and then a long hold.
 //
 // Every moving body is drawn with sprites (render.h); only the springs and ropes are
 // lines. The VIC reads a sprite's pixels from the bank it shows, so each buffer has its
@@ -13,6 +13,7 @@
 // elsewhere in its bank. A sprite's pixels are copied into the hidden buffer's only
 // when its shape changes, and the interrupt moves and colours the sprites as it
 // switches buffers: yellow while their body touches the trigger pad.
+#include <stddef.h>
 #include <string.h>
 
 #include "render.h"
@@ -21,8 +22,34 @@
 extern "C" void draw_lines(const uint8_t * list, uint8_t count, uint8_t bitmap_hi);
 extern "C" void draw_lines_init();
 extern "C" void c64_take_over(); // c64_start.s
-extern "C" volatile uint8_t c64_flip, c64_flip_bank, c64_flip_d018, c64_flip_sprites[sizeof(c64r::sprite_regs)];
 
+// A frame for the interrupt, worked out whole here so the interrupt only draws lines,
+// copies sprites and sets registers. Frames alternate buffers, so the one two slots
+// back is what this frame's buffer shows: the interrupt erases its lines, and main
+// leaves those two slots alone. The interrupt is assembly: one in C costs the whole
+// program its static stack. Its offsets: C64_FRAME_* in c64_start.s.
+struct c64_frame {
+	c64r::line_list lines;
+	uint8_t page;   // the bitmap's
+	uint8_t copies; // sprites given new pixels
+	struct { uint8_t * to; const uint8_t * from; } copy[c64r::n_sprites];
+	c64r::sprite_regs regs;
+	uint8_t bank, d018; // $DD00's low bits, $D018
+};
+static_assert(sizeof(c64_frame) == 79 && offsetof(c64_frame, page) == 17 && offsetof(c64_frame, copy) == 19 &&
+                  offsetof(c64_frame, regs) == 51,
+              "c64_start.s's C64_FRAME_*");
+// The interrupt takes frames at head, main adds them at tail, up to queue_room ahead
+// (three and a half ticks, to ride out runs of slow ones). In a named section: out of
+// the zero page, which LTO would otherwise take from main's stack frame.
+constexpr uint8_t queue_size = 16, queue_room = queue_size - 2;
+static_assert(queue_size == 16 && c64r::sprite_bytes == 63, "c64_start.s's C64_QUEUE_SIZE and memcpy length");
+extern "C" {
+__attribute__((section(".bss.c64_irq"))) c64_frame c64_queue[queue_size];
+__attribute__((section(".bss.c64_irq"))) volatile uint8_t c64_queue_head, c64_queue_tail;
+__attribute__((section(".bss.c64_irq"))) volatile uint8_t c64_pending; // a frame drawn, not yet shown
+extern c64_frame * const c64_queue_at[queue_size]; // c64_start.s: each slot's address
+}
 
 namespace {
 
@@ -43,23 +70,8 @@ void io_out() { reg(0x01) = 0x34; }
 // interrupt maps the I/O registers in for itself and back, so it can come meanwhile.
 void chargen_in() { reg(0x01) = 0x31; }
 
-// Asks the raster interrupt to show a buffer from the next frame on, and its sprites.
-void show(uint8_t b, const c64r::sprite_regs & sprites) {
-	const uint8_t * r = reinterpret_cast<const uint8_t *>(&sprites);
-	for (uint8_t i = 0; i < sizeof sprites; ++i) c64_flip_sprites[i] = r[i];
-	c64_flip_bank = vic_bank[b];
-	c64_flip_d018 = vic_memory[b];
-	c64_flip = 1;
-}
-
-// Waits until the buffer last asked for is shown, and so the other one isn't.
-void wait_shown() {
-	while (c64_flip) {}
-}
-
 using scene_t = bounce::scene<bounce::demo_scalar>;
 alignas(scene_t) uint8_t scene_storage[sizeof(scene_t)]; // in bss: not part of the .prg
-c64r::line_list lists[3];
 
 // Each buffer's sprites: three just past its bitmap, five more in its bank, 64-byte
 // aligned (the VIC points at sprites by 64-byte block): bank 3's in bss (under the
@@ -70,6 +82,27 @@ uint8_t * sprite_at[2][c64r::n_sprites];  // where each buffer's sprite i is
 uint8_t sprite_shape[2][c64r::n_sprites]; // what each has drawn in it
 // The circles, in the RAM below the program that the KERNAL no longer needs.
 __attribute__((section(".noinit.sprite_circles"))) c64r::sprite_circles circles;
+
+// Adds buffer b's frame showing v to the queue, waiting for room.
+__attribute__((minsize, noinline)) void queue_frame(uint8_t b, const c64r::scene_view & v) {
+	while (uint8_t(c64_queue_tail - c64_queue_head) >= queue_room) {}
+	c64_frame & f = *c64_queue_at[c64_queue_tail % queue_size];
+	c64r::build_lines(f.lines, v);
+	c64r::sprite_view sv[c64r::n_sprites];
+	c64r::place_sprites(v, sv);
+	f.page = bitmap_page[b];
+	f.copies = 0;
+	for (uint8_t i = 0; i < c64r::n_sprites; ++i)
+		if (sprite_shape[b][i] != sv[i].shape) {
+			f.copy[f.copies++] = { sprite_at[b][i], c64r::sprite_pixels(i, sv[i].shape, circles) };
+			sprite_shape[b][i] = sv[i].shape;
+		}
+	f.regs = c64r::sprite_registers(sv, v.on_pad);
+	f.bank = vic_bank[b];
+	f.d018 = vic_memory[b];
+	asm volatile("" ::: "memory"); // the frame written before the interrupt can see it
+	c64_queue_tail = uint8_t(c64_queue_tail + 1);
+}
 
 } // namespace
 
@@ -109,14 +142,17 @@ int main() {
 
 	scene_t & s = load_scene_image(scene_storage); // built already: see gen_scene_image.cpp
 
-	show(0, c64r::sprite_regs {}); // the room alone, the sprites at 0, 0: under the border
-	wait_shown();
+	// The room alone in buffer 0, the sprites at 0, 0 (under the border): a frame
+	// otherwise zero, as bss is.
+	c64_queue[0].page = bitmap_page[0];
+	c64_queue[0].bank = vic_bank[0];
+	c64_queue[0].d018 = vic_memory[0];
+	c64_queue_tail = 1;
+	while (c64_queue_head != c64_queue_tail || c64_pending) {}
 	io_in();
 	reg(0xD011) = 0x3B; // screen on
 	io_out();
 
-	// What each buffer shows, and the next frame's lines.
-	c64r::line_list * shown[2] = { &lists[0], &lists[1] }, * next = &lists[2];
 	c64r::scene_view before = c64r::project_scene(s);
 	uint8_t back = 1;
 	for (;;) {
@@ -124,22 +160,7 @@ int main() {
 		const c64r::scene_view now = c64r::project_scene(s);
 		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {
-			const c64r::scene_view v = frames.next();
-			c64r::build_lines(*next, v);
-			c64r::sprite_view sv[c64r::n_sprites];
-			c64r::place_sprites(v, sv);
-			wait_shown(); // the last frame: then this buffer is off the screen
-			c64r::line_list * const old = shown[back];
-			draw_lines(old->v, old->n, bitmap_page[back]); // erase what this buffer showed last
-			draw_lines(next->v, next->n, bitmap_page[back]);
-			shown[back] = next;
-			next = old;
-			for (uint8_t i = 0; i < c64r::n_sprites; ++i)
-				if (sprite_shape[back][i] != sv[i].shape) {
-					memcpy(sprite_at[back][i], c64r::sprite_pixels(i, sv[i].shape, circles), c64r::sprite_bytes);
-					sprite_shape[back][i] = sv[i].shape;
-				}
-			show(back, c64r::sprite_registers(sv, v.on_pad));
+			queue_frame(back, frames.next());
 			back ^= 1;
 		}
 		before = now;

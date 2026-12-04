@@ -3,8 +3,8 @@
 `demo_bounce`'s room, simulated on a 6502 with [`hop::lite`](../../include/hop/lite.h) in
 [`fixed8`](../../include/hop/fixed8.h) (or [`fixed12`](../../include/hop/fixed12.h)), built with the [llvm-mos](https://llvm-mos.org)
 C++ compiler, and drawn as a wireframe in the C64's hi-res bitmap: `./build.sh c64`
-makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been run on
-`emu6502.py`, a small 6502 and C64 emulator written to check it (see Building).
+makes `bounce.prg`. It runs on VICE (not yet tried on a real C64), and every build is
+checked on `emu6502.py`, a small 6502 and C64 emulator written for it (see Building).
 
 ## The demo
 
@@ -28,6 +28,14 @@ Measured with `./build.sh render` on the simulator:
 | per frame: the 8 sprites (placed, and new pixels copied when a size changes) | 2,500 |
 | **total, four frames** | **261,000**: 15.1 frames a second, the scene moving at 57% of real time |
 
+On the C64 the frames come at a steady beat instead: one every 4 screen refreshes
+(`C64_REFRESHES_PER_FRAME` in `c64_start.s`), 12.5 frames a second, the scene at 47%
+of real time. Shown as soon as each was drawn, a tick's four frames came on four
+refreshes in a row (the scene at twice real time) and then the last held for ten
+while the next tick ran. Now the physics runs ahead and queues its frames, and the
+raster interrupt draws and shows them on the beat (see below). At every 3 refreshes
+the four frames and their tick don't fit.
+
 The frames a tick and the tick's length are build settings (`FRAMES_PER_TICK`,
 `TICK_MILLI` in `render.h`; `fixed8` is stable for minutes at 150 ms and less, not
 at 200). A frame costs ~19,000 cycles, a tick ~188,000 before its frames:
@@ -48,13 +56,23 @@ frames (its size changes too often for the cache to pay), and interpolating each
 frame with a multiply per byte (a library call on the 6502: 11,000 cycles a frame;
 now the steps are worked out once a tick, and a frame adds them).
 
-The simulator has no screen to wait for. On the C64, the raster interrupt switches
-buffers in the bottom border (`c64_start.s`), and the program builds the next frame's
-lines before it waits for the last frame to be shown, by which time it has been:
-`emu6502.py` counts 12 cycles a tick spent waiting, and 1,300 in the interrupt, before
-the sprites' colours, which add 64 a buffer switch. (The first version waited for the
-bottom border itself before each switch: 27,000 cycles a tick.) What the simulator doesn't count either: the VIC takes about 5% of the
-cycles in bitmap mode, for its bad lines.
+The simulator has no screen to wait for. On the C64, `main` works out each frame
+whole (its lines, the sprites' pixels that change, its sprite registers, its
+buffer's bank) and queues it, up to 14 frames ahead: three and a half ticks, to ride
+out runs of slow ones. The raster interrupt (`c64_start.s`), in the bottom border,
+shows the frame it drew last once 4 refreshes have passed since the one before, then
+draws the next queued frame into the buffer off the screen: the lines of the frame
+two before it in the queue (the one that buffer shows) XORed again to erase them, its
+own XORed in, the changed sprites copied. On `emu6502.py` every frame is shown exactly
+4 refreshes after the last, on raster line 255; a drawing interrupt takes 16,300
+cycles on average and up to 22,100, a little over a refresh, which only delays the
+next refresh's interrupt, one with nothing to do. The queue stays nearly full, so the
+VIC's bad lines (about 5% of the cycles in bitmap mode, which neither emulator
+counts) leave room to spare. The interrupt is assembly because one in C costs the
+whole program its static stack: llvm-mos can't tell what an interrupt calling
+assembly might re-enter, so every function moves to the soft stack (4 KB more code
+here). For the same reason the queue sits in a named section: LTO would otherwise
+give it the zero page that `main`'s stack frame uses.
 
 The line drawer was rewritten once, from 64,500 cycles a frame to 50,500, found with
 `mos-sim --profile`: of its time, 35% went on setting up each line (244 cycles a
@@ -106,8 +124,8 @@ How it's drawn (`render.h`):
   - A sprite is given new pixels, a 63-byte copy, only when its body's size changes.
     The VIC reads sprites from the bank it shows, so each buffer has its own eight:
     three in the room after its bitmap, five at `$8400` (bank 2) or in bss (bank 3).
-    The raster interrupt moves the sprites, and sets their colours, as it switches
-    buffers.
+    The raster interrupt copies new pixels into a buffer as it draws it, and moves
+    the sprites and sets their colours as it shows it.
 - The trigger pad: its sprites are yellow while their body touched it in the tick,
   light blue otherwise; the frames between two ticks take the nearer tick's. lite
   says which: `world::touched`, the pad tested wherever a body's motion stopped in the
@@ -122,7 +140,7 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9EDB` | the program (38 KB, `main` first; the rest spills past screen B, 292 bytes short of bitmap B) |
+| `$0801–$7FFF`, `$8540–$9D51` | the program (38 KB, `main` first; the rest spills past screen B, 686 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -252,16 +270,16 @@ frame with the same loop run on the host.
 builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on VICE),
 then runs it on `emu6502.py` until it has flipped buffers 150 times (past several
 frames with a body on the trigger pad) and checks that each frame shown is the host
-preview's, bit for bit, sprites and their colours included; it prints the cycles a frame took
-between the frames shown, waiting for the screen included. To watch it without a C64:
+preview's, bit for bit, sprites and their colours included; it prints the cycles
+between the frames shown (78,624 at a frame every 4 refreshes). To watch it without a C64:
 
 ```bash
 c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
-./render_preview frames.bin 80 && python3 preview.py frames.bin bounce_c64.gif 70
+./render_preview frames.bin 80 && python3 preview.py frames.bin bounce_c64.gif 80
 ```
 
-(70 ms a frame is the C64's pace, ~69,300 cycles a frame as `./build.sh c64` measures
-it; `preview.py` needs Pillow.)
+(80 ms a frame is the C64's pace, a frame every 4 refreshes; `preview.py` needs
+Pillow.)
 
 ## Files
 
@@ -298,7 +316,7 @@ it; `preview.py` needs Pillow.)
   weak symbols); `test_mem_6502.cpp` checks them against byte loops.
 - `bounce_c64.cpp`, `c64.ld`, `c64_start.s` — the C64 program, its memory map, and the
   routine that takes the machine over from the KERNAL, with the raster interrupt that
-  switches buffers and moves the sprites.
+  draws the queued frames and shows them on the beat.
 - `gen_scene_image.cpp`, `scene_image_load.h` — builds the scene on the simulator, as
   bytes for the programs, and loads them.
 - `render.h` — the renderer's portable part: projection, outlines, line lists, the
