@@ -1,4 +1,4 @@
-// simulator<T, Q>: positions in T, orientations in Q.
+// simulator<T, Q>: positions in T, orientations and angular velocities in Q.
 //
 // The mixed-scalar arithmetic in hop/math/mixed.h against a double reference; every
 // class instantiated for mixed pairings; and the simulator in mixed pairings: free
@@ -13,6 +13,8 @@
 #include <hop/traceables/plane_traceable.h>
 #include <hop/traceables/trimesh_traceable.h>
 #include <random>
+
+#include "../examples/scenes.h"
 
 using namespace hop;
 
@@ -115,7 +117,7 @@ template <typename T, typename Q> double spin_error_deg() {
 	auto s = std::make_shared<solid<T, Q>>();
 	s->add_shape(std::make_shared<shape<T, Q>>(sphere<T>(F<T>(0.5))));
 	s->set_inertia(v3<T>(0.1, 0.1, 0.1));
-	s->set_angular_velocity(v3<T>(0.576, 0.72, 0.768)); // 1.2 rad/s
+	s->set_angular_velocity(v3<Q>(0.576, 0.72, 0.768)); // 1.2 rad/s
 	sim.add_solid(s);
 	const T dt = F<T>(1.0 / 64);
 	quat<double> ref;
@@ -149,6 +151,32 @@ void test_spin_precision() {
 	assert(e16_32 < 0.05);
 	assert(e_fd < 0.01);
 	assert(e8_16 < e88 / 4);
+}
+
+// A T-handle spun about its intermediate axis, nudged, in zero gravity: the spin is
+// unstable and the handle turns over every few seconds (the Dzhanibekov effect). The
+// nudge grows from a change in ω of about 0.002 rad/s a tick, half a fixed8 step, so
+// it only survives in a rotation scalar that holds angular velocity finely. Returns the
+// seconds until the handle's z axis first points down, or -1.
+template <typename T, typename Q> double handle_first_flip() {
+	simulator<T, Q> sim;
+	auto sc = scenes::build_spinners(sim); // the web lab's scene; its second body is the handle
+	const auto & handle = *sc.bodies[1];
+	for (int i = 1; i <= 64 * 20; ++i) {
+		sim.update(F<T>(1.0 / 64));
+		if (rotation(handle).data[8] < 0) // body z · world z
+			return i / 64.0;
+	}
+	return -1;
+}
+
+void test_intermediate_axis_flip() {
+	const double ref = handle_first_flip<double, double>();
+	const double f8_32 = handle_first_flip<fixed8, fixed32>(), f16_32 = handle_first_flip<fixed16, fixed32>();
+	printf("  intermediate_axis_flip: first flip at %.2f s in double, %.2f s fixed8/fixed32, %.2f s fixed16/fixed32\n", ref, f8_32, f16_32);
+	assert(ref > 0);
+	assert(std::fabs(f8_32 - ref) < 0.25);
+	assert(std::fabs(f16_32 - ref) < 0.25);
 }
 
 // A tilted box with inertia dropped on a floor: it lands, tips onto a face and comes
@@ -253,7 +281,7 @@ template <typename T, typename Q> void test_deterministic(const char * label) {
 			b->add_shape(std::make_shared<shape<T, Q>>(aa_box<T>(v3<T>(-0.3, -0.3, -0.3), v3<T>(0.3, 0.3, 0.3))));
 			b->set_inertia(v3<T>(0.06, 0.06, 0.06));
 			b->set_position(v3<T>(0.2 * i, 0.1 * i, 1 + 0.7 * i));
-			b->set_angular_velocity(v3<T>(1 - 0.4 * i, 0.5, 0.3 * i));
+			b->set_angular_velocity(v3<Q>(1 - 0.4 * i, 0.5, 0.3 * i));
 			sim.add_solid(b);
 			bodies.push_back(b);
 		}
@@ -295,6 +323,7 @@ int main() {
 
 	printf("simulator<T, Q>:\n");
 	test_spin_precision();
+	test_intermediate_axis_flip();
 	test_box_settles<fixed16, fixed32>("fixed16/fixed32");
 	test_box_settles<fixed12, fixed16>("fixed12/fixed16");
 	test_box_settles<fixed8, fixed16>("fixed8/fixed16");

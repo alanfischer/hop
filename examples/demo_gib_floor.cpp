@@ -255,7 +255,7 @@ struct World {
 			hop::mul(axis, num(1.0 / dbl(hop::length(axis))));
 			hop::set_quat_from_axis_angle(q, hop::vec3_cast<Q>(axis), ex::num<Q>(frand(0, 6.28f)));
 			s->set_orientation_from_quat(q);
-			s->set_angular_velocity(vec(frand(-4, 4), frand(6, 14), frand(-4, 4)));
+			s->set_angular_velocity(ex::vec<Q>(frand(-4, 4), frand(6, 14), frand(-4, 4)));
 
 			sim.add_solid(s);
 			gib.solid = s;
@@ -270,10 +270,10 @@ struct World {
 		// the deactivation counter every step and nothing ever sleeps.
 		for (auto &g : gibs) {
 			if (!g.solid->rotates_dynamically()) continue;
-			if (hop::length(g.solid->get_angular_velocity()) < sim.get_config().deactivate_speed)
+			if (hop::length(g.solid->get_angular_velocity()) < hop::scalar_cast<Q>(sim.get_config().deactivate_speed))
 				continue;
-			V w = g.solid->get_angular_velocity();
-			hop::mul(w, num(std::fmax(0.0, 1.0 - ANGULAR_DAMP * DT)));
+			hop::vec3<Q> w = g.solid->get_angular_velocity();
+			hop::mul(w, ex::num<Q>(std::fmax(0.0, 1.0 - ANGULAR_DAMP * DT)));
 			g.solid->set_angular_velocity(w);
 		}
 

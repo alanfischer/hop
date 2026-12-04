@@ -129,7 +129,7 @@ template <typename T, typename Q> static void run() {
 	spinner->set_collide_with_scope(0);
 	spinner->add_shape(unit_box());
 	spinner->set_position(hop::vec3<T>(zero, zero, tr::from_int(4))); // floats above the settled boxes
-	spinner->set_angular_velocity(hop::vec3<T>(tr::one(), tr::two(), tr::half())); // tilted axis
+	spinner->set_angular_velocity(hop::vec3<Q>(qtr::one(), qtr::two(), qtr::half())); // tilted axis
 	sim.add_solid(spinner);
 
 	InitWindow(900, 650, "hop physics — rotation (static orientation + dynamic spin)");
