@@ -8,6 +8,8 @@ makes `bounce.prg`. It hasn't been run on VICE or a real C64 yet; it has been ru
 
 ## The demo
 
+![bounce_c64 — demo_bounce's room in fixed8 on the C64 (as emu6502.py runs it), a wireframe in the hi-res bitmap with the moving bodies as sprites](bounce_c64.gif)
+
 The physics runs in `fixed8`, ticks of 150 ms. Each tick is shown as four frames,
 the last the tick itself and the others evenly between it and the one before,
 alternating between two bitmaps so nothing is seen half drawn. Every moving body is a
