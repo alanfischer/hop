@@ -21,19 +21,10 @@
 #include <hop/bvh_manager.h>
 #include "scenes.h"
 
-static uint64_t fnv(uint64_t h, const void * p, size_t n) {
-	auto * b = static_cast<const unsigned char *>(p);
-	for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-	return h;
-}
-
 template <typename Sim> static uint64_t hash_bodies(const Sim & sim, uint64_t h) {
 	for (auto & s : sim.get_solids()) {
-		h = fnv(h, &s->get_position(), sizeof(s->get_position()));
-		h = fnv(h, &s->get_velocity(), sizeof(s->get_velocity()));
-		h = fnv(h, &s->get_orientation_quat(), sizeof(s->get_orientation_quat()));
-		h = fnv(h, &s->get_angular_velocity(), sizeof(s->get_angular_velocity()));
-		bool a = s->active(); h = fnv(h, &a, 1);
+		h = scenes::hash_state(h, *s);
+		bool a = s->active(); h = scenes::fnv(h, &a, 1);
 	}
 	return h;
 }
@@ -55,7 +46,7 @@ static void run_scene(const char * tname, const char * sname, Build build, int t
 		set_mode(sim, spec, order);
 		build(sim, mgr);
 		const T dt = scenes::num<T>(1.0 / 64);
-		uint64_t h = 1469598103934665603ull;
+		uint64_t h = scenes::fnv_basis;
 		for (int i = 0; i < ticks; ++i) {
 			sim.update(dt);
 			h = hash_bodies(sim, h);

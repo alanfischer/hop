@@ -20,22 +20,16 @@
 
 #include <hop/hop.h>
 
-using namespace hop;
+#include "../examples/scenes.h"
 
-static uint64_t fnv(uint64_t h, const void * p, size_t n) {
-	for (size_t i = 0; i < n; ++i) {
-		h ^= static_cast<const unsigned char *>(p)[i];
-		h *= 1099511628211ull;
-	}
-	return h;
-}
+using namespace hop;
 
 struct outcome {
 	double lowest = 1e9;  // the lowest sphere bottom over the run
 	double mean_z = 0;    // final mean sphere height
 	int asleep = 0;
 	int count = 0;
-	uint64_t hash = 1469598103934665603ull;
+	uint64_t hash = scenes::fnv_basis;
 };
 
 // A walled box of spheres, most without spin (the SIMD rows' case) and a few spinning
@@ -95,12 +89,8 @@ template <typename T> static outcome run(solver_order order, contact_mode mode, 
 		for (auto & b : balls)
 			o.lowest = std::fmin(o.lowest, static_cast<double>(tr::to_float(b->get_position().z - r)));
 	}
-	for (auto & s : sim.get_solids()) {
-		o.hash = fnv(o.hash, &s->get_position(), sizeof(s->get_position()));
-		o.hash = fnv(o.hash, &s->get_velocity(), sizeof(s->get_velocity()));
-		o.hash = fnv(o.hash, &s->get_orientation_quat(), sizeof(s->get_orientation_quat()));
-		o.hash = fnv(o.hash, &s->get_angular_velocity(), sizeof(s->get_angular_velocity()));
-	}
+	for (auto & s : sim.get_solids())
+		o.hash = scenes::hash_state(o.hash, *s);
 	for (auto & b : balls) {
 		o.mean_z += static_cast<double>(tr::to_float(b->get_position().z));
 		o.asleep += b->active() ? 0 : 1;
@@ -137,42 +127,16 @@ template <typename T> static outcome run_boxes(solver_order order, int ticks) {
 	simulator<T> sim(vec3<T>(T {}, T {}, -tr::from_int(20)), config);
 	bvh_manager<T> bvh;
 	sim.set_manager(&bvh);
-	auto floor_solid = std::make_shared<solid<T>>();
-	floor_solid->set_infinite_mass();
-	floor_solid->set_coefficient_of_gravity(T {});
-	floor_solid->set_position({ T {}, T {}, -tr::half() });
-	floor_solid->add_shape(std::make_shared<shape<T>>(
-	    aa_box<T>(-tr::from_int(10), -tr::from_int(10), -tr::half(), tr::from_int(10), tr::from_int(10), tr::half())));
-	sim.add_solid(floor_solid);
-	std::vector<std::shared_ptr<solid<T>>> boxes;
-	const int side = 3, layers = 3;
-	for (int L = 0; L < layers; ++L)
-		for (int i = 0; i < side; ++i)
-			for (int j = 0; j < side; ++j) {
-				auto b = std::make_shared<solid<T>>();
-				b->set_mass(tr::one());
-				b->set_inertia({ tr::from_milli(27), tr::from_milli(27), tr::from_milli(27) });
-				material<T> m;
-				m.restitution = T {};
-				b->set_material(m);
-				b->set_position({ tr::from_milli(410 * (i - side / 2)), tr::from_milli(410 * (j - side / 2)),
-				                  tr::from_milli(210 + 430 * L) });
-				b->add_shape(std::make_shared<shape<T>>(aa_box<T>(tr::from_milli(200))));
-				sim.add_solid(b);
-				boxes.push_back(b);
-			}
+	const auto pile = scenes::build_box_pile(sim, 3, 3, 10);
+	const std::vector<std::shared_ptr<solid<T>>> boxes(pile.bodies.begin() + pile.first_dynamic, pile.bodies.end());
 	outcome o;
 	for (int t = 0; t < ticks; ++t) {
 		sim.update(tr::from_milli(16));
 		for (auto & b : boxes)
 			o.lowest = std::fmin(o.lowest, static_cast<double>(tr::to_float(b->get_position().z)) - 0.2);
 	}
-	for (auto & s : sim.get_solids()) {
-		o.hash = fnv(o.hash, &s->get_position(), sizeof(s->get_position()));
-		o.hash = fnv(o.hash, &s->get_velocity(), sizeof(s->get_velocity()));
-		o.hash = fnv(o.hash, &s->get_orientation_quat(), sizeof(s->get_orientation_quat()));
-		o.hash = fnv(o.hash, &s->get_angular_velocity(), sizeof(s->get_angular_velocity()));
-	}
+	for (auto & s : sim.get_solids())
+		o.hash = scenes::hash_state(o.hash, *s);
 	for (auto & b : boxes)
 		o.mean_z += static_cast<double>(tr::to_float(b->get_position().z));
 	o.mean_z /= static_cast<double>(boxes.size());

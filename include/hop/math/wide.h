@@ -81,25 +81,10 @@ struct quad {
 };
 #endif
 
-// The operations the rotating-contact kernel adds to the float lanes, in terms of the
-// ones each width defines. Spin and velocity are both float here, so the mixed products
-// that one<T, Q> rounds between types are plain products.
-#define HOP_WIDE_FLOAT_LANE_OPS                                                                   \
-	/* spin × lever arm, as a velocity; response × impulse, as a spin */                         \
-	static vec mul_spin(svec w, vec r) { return mul(w, r); }                                     \
-	static svec spin(vec i, vec e) { return mul(i, e); }                                         \
-	/* x / k, with m = 1/k (see one::inv_mass) */                                                \
-	static vec mass(vec x, vec m) { return mul(x, m); }                                          \
-	static vec hypot(vec x, vec y) { return sqrt(add(mul(x, x), mul(y, y))); }                   \
-	/* m ? num / den : 1 */                                                                      \
-	static vec ratio_or_one(mask m, vec num, vec den) { return select(m, div(num, den), unit()); }
-
 #if HOP_WIDE_LANES == 8
-struct lanes {
+struct lanes_base {
 	static constexpr int width = 8;
 	using vec = __m256;
-	using svec = __m256;
-	using mask = __m256;
 	static vec load(const float * p) { return _mm256_loadu_ps(p); }
 	static void store(float * p, vec v) { _mm256_storeu_ps(p, v); }
 	static vec zero() { return _mm256_setzero_ps(); }
@@ -144,14 +129,11 @@ struct lanes {
 		quad::store6(base, byte_offset, lo);
 		quad::store6(base, byte_offset + 4, hi);
 	}
-	HOP_WIDE_FLOAT_LANE_OPS
 };
 #elif HOP_WIDE_LANES == 4
-struct lanes {
+struct lanes_base {
 	static constexpr int width = 4;
 	using vec = __m128;
-	using svec = __m128;
-	using mask = __m128;
 	static vec load(const float * p) { return _mm_loadu_ps(p); }
 	static void store(float * p, vec v) { _mm_storeu_ps(p, v); }
 	static vec zero() { return _mm_setzero_ps(); }
@@ -178,36 +160,47 @@ struct lanes {
 	}
 	static void load6(const char * base, const int * byte_offset, vec (&out)[6]) { quad::load6(base, byte_offset, out); }
 	static void store6(char * base, const int * byte_offset, const vec (&in)[6]) { quad::store6(base, byte_offset, in); }
-	HOP_WIDE_FLOAT_LANE_OPS
 };
 #endif
-#undef HOP_WIDE_FLOAT_LANE_OPS
+
+#if HOP_WIDE_LANES > 0
+// The float lanes: the width's operations, and those the rotating-contact kernel adds in
+// terms of them. Spin and velocity are both float here, so the mixed products that
+// one<T, Q> rounds between types are plain products.
+struct lanes : lanes_base {
+	using svec = vec;
+	// spin × lever arm, as a velocity; response × impulse, as a spin
+	static vec mul_spin(svec w, vec r) { return mul(w, r); }
+	static svec spin(vec i, vec e) { return mul(i, e); }
+	// x / k, with m = 1/k (see one::inv_mass)
+	static vec mass(vec x, vec m) { return mul(x, m); }
+	static vec hypot(vec x, vec y) { return sqrt(add(mul(x, x), mul(y, y))); }
+	// m ? num / den : 1
+	static vec ratio_or_one(vec m, vec num, vec den) { return select(m, div(num, den), unit()); }
+};
+#endif
 
 // One lane in any scalar type: the operations of lanes above, on T (positions,
 // velocities, impulses) and Q (spin). Masks are bools. For float it is operation for
-// operation what a SIMD lane does, max0 and select included; for the other types it is
+// operation what a SIMD lane does, max0 and hypot included; for the other types it is
 // the arithmetic the scalar solver already uses (mixed products rounded once, fixed16's
 // careful length, division by the effective mass rather than by a reciprocal).
 template <typename T, typename Q = T> struct one {
 	static constexpr int width = 1;
 	using vec = T;
 	using svec = Q;
-	using mask = bool;
 	static constexpr bool floating = std::is_floating_point_v<T>;
 	static vec load(const T * p) { return *p; }
 	static void store(T * p, vec v) { *p = v; }
-	static vec zero() { return T {}; }
 	static vec unit() { return scalar_traits<T>::one(); }
 	template <typename X> static X add(X a, X b) { return a + b; }
 	template <typename X> static X sub(X a, X b) { return a - b; }
 	static vec mul(vec a, vec b) { return a * b; }
-	static vec div(vec a, vec b) { return a / b; }
-	static mask gt(vec a, vec b) { return a > b; }
-	static mask and_(mask a, mask b) { return a && b; }
-	static vec select(mask m, vec if_set, vec if_clear) { return m ? if_set : if_clear; }
+	static bool gt(vec a, vec b) { return a > b; }
+	static bool and_(bool a, bool b) { return a && b; }
 	static vec max0(vec a) { return a > T {} ? a : T {}; }
 	// m ? num / den : 1, dividing only when m (so fixed point never divides by zero).
-	static vec ratio_or_one(mask m, vec num, vec den) { return m ? num / den : unit(); }
+	static vec ratio_or_one(bool m, vec num, vec den) { return m ? num / den : unit(); }
 	static vec mul_spin(svec w, vec r) { return mul_as<T>(w, r); }
 	static svec spin(vec i, vec e) { return mul_as<Q>(i, e); }
 	// Floating types keep the reciprocal of the effective mass and multiply, as the SIMD
@@ -224,12 +217,9 @@ template <typename T, typename Q = T> struct one {
 		else
 			return k;
 	}
-	static vec hypot(vec x, vec y) {
-		if constexpr (floating)
-			return scalar_traits<T>::sqrt(x * x + y * y);
-		else
-			return length(vec3<T>(x, y, T {}));
-	}
+	// length() is sqrt(x² + y² + 0²) in floating point, the lanes' sqrt(x² + y²) to the
+	// bit (adding +0 to a sum of squares is exact), and fixed16's careful length.
+	static vec hypot(vec x, vec y) { return length(vec3<T>(x, y, T {})); }
 };
 
 } // namespace wide
