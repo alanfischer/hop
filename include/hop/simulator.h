@@ -480,8 +480,24 @@ public:
 		expanded.maxs.z += config_.epsilon;
 
 		int amount = -1;
-		if (manager_)
+		if (manager_) {
 			amount = manager_->find_solids_in_aa_box(expanded, solids, max_solids, collide_with_bits);
+			// A manager reports in whatever order its structure walks (bvh_manager: the
+			// tree's depth-first leaf order), and the contacts a body finds are
+			// order-dependent. That order is a function of the tree's topology, which is a
+			// function of when it was last rebuilt, so without this one rebuild_dynamic()
+			// between two ticks was a different simulation. Sort by solve_id_, the order the
+			// scan below reports in, so a manager decides what is found and never in what
+			// order. Insertion sort: a few to a few dozen candidates, nearly always.
+			const int n = amount < max_solids ? amount : max_solids;
+			for (int i = 1; i < n; ++i) {
+				solid<T, Q> * s = solids[i];
+				int j = i;
+				for (; j > 0 && solids[j - 1]->solve_id_ > s->solve_id_; --j)
+					solids[j] = solids[j - 1];
+				solids[j] = s;
+			}
+		}
 
 		if (amount == -1) {
 			amount = 0;
