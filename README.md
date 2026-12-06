@@ -157,7 +157,7 @@ The two are resolved in a single unified tick and **interoperate**: the velocity
 
 For a `sweep_slide` pile, two knobs hide the churn without removing it:
 
-- `deactivate_speed` / `deactivate_count` — how slow, and for how many consecutive ticks, before a body sleeps. Loosening them sleeps far more of the pile, and speeds it up, but past a point *freezes bodies mid-motion*, leaving the pile puffed up with frozen-in voids.
+- `deactivate_speed` / `deactivate_count` — how slow, and for how many consecutive ticks, before a body sleeps. Loosening them sleeps far more of the pile, and speeds it up, but past a point *freezes bodies mid-motion*, leaving the pile puffed up with frozen-in voids. Bodies joined by constraints sleep together, once every one of them has been still that long and no constraint between them is loaded, just as waking one wakes the rest.
 - `solver_iterations` — Gauss–Seidel sweeps (default 16). Lower is fine for shallow contacts; deep stacks need the full count. It is **not** a speed knob: the cost is the swept narrowphase, not the solver, and fewer iterations leave more bodies churning awake, so lowering it usually makes a pile slower.
 
 ### Solver order

@@ -469,6 +469,8 @@ private:
 	// position, decide whether it qualifies to sleep this tick. Used by both the
 	// default and speculative pipelines.
 	void try_deactivate(solid<T, Q> * solid_ptr, const vec3<T> & new_pos, T dt);
+	bool joints_allow_sleep(const solid<T, Q> * s) const;
+	void sleep_with_partners(solid<T, Q> * s);
 
 public:
 	// The one "is this body at rest?" test, asked by both the sleep decision
@@ -1050,6 +1052,7 @@ private:
 		vec3<Q> angular_velocity;
 	};
 	std::vector<solver_body> solver_bodies_;
+	std::vector<solid<T, Q> *> sleep_group_; // sleep_with_partners' scratch
 
 	// solver_order::coloured's working set, rebuilt each tick, reused across ticks.
 	// Colour colour_overflow holds the contacts no colour had room for; they are
@@ -1904,40 +1907,8 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 
 			if (supported) {
 				solid_ptr->deactivate_count_++;
-				if (solid_ptr->deactivate_count_ > config_.deactivate_count) {
-					int j;
-					for (j = static_cast<int>(solid_ptr->constraints_.size()) - 1; j >= 0; --j) {
-						auto * con = solid_ptr->constraints_[j];
-						auto * start = con->start_solid_.get();
-						auto * end = con->end_solid_.get();
-						// Stay awake while the constraint is loaded — otherwise both
-						// endpoints can sleep at non-equilibrium and freeze the system.
-						// is_loaded's argument is a *distance* tolerance (how far the
-						// constraint may sit from rest and still count as unloaded), so
-						// it must be a small length — epsilon, not deactivate_speed.
-						// deactivate_speed is a velocity; feeding it here let a spring
-						// freeze a full deactivate_speed away from rest (e.g. 0.2 m
-						// past a 2 m rest length) before its endpoints went to sleep.
-						if (con->is_loaded(config_.epsilon))
-							break;
-						// Never deactivate a body constrained to a static/infinite-mass
-						// body — the constraint represents a persistent external force
-						// (e.g. spring anchored to the world).
-						if (start != solid_ptr) {
-							if (start->mass_ == solid<T, Q>::infinite_mass())
-								break;
-							if (start->active_ && start->deactivate_count_ <= config_.deactivate_count)
-								break;
-						} else if (end) {
-							if (end->mass_ == solid<T, Q>::infinite_mass())
-								break;
-							if (end->active_ && end->deactivate_count_ <= config_.deactivate_count)
-								break;
-						}
-					}
-					if (j < 0)
-						solid_ptr->deactivate();
-				}
+				if (solid_ptr->deactivate_count_ > config_.deactivate_count && joints_allow_sleep(solid_ptr))
+					sleep_with_partners(solid_ptr);
 			} else {
 				solid_ptr->deactivate_count_ = 0;
 			}
@@ -1945,6 +1916,53 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 			solid_ptr->deactivate_count_ = 0;
 		}
 	}
+}
+
+// Whether s's constraints let it sleep. Not while one is loaded, or otherwise both
+// endpoints can sleep at non-equilibrium and freeze the system. (is_loaded's argument is
+// a distance tolerance, how far the constraint may sit from rest and still count as
+// unloaded, so it is epsilon, not deactivate_speed: that is a velocity, and fed here it
+// let a spring freeze a full deactivate_speed away from rest, 0.2 m past a 2 m rest
+// length, before its endpoints went to sleep.) Never when constrained to an
+// infinite-mass body: the constraint is a persistent external force, a spring anchored
+// to the world. And only when each partner is asleep or has itself been at rest for
+// deactivate_count ticks.
+template <typename T, typename Q> bool simulator<T, Q>::joints_allow_sleep(const solid<T, Q> * s) const {
+	for (const auto * con : s->constraints_) {
+		if (con->is_loaded(config_.epsilon))
+			return false;
+		const solid<T, Q> * other = con->start_solid_.get() != s ? con->start_solid_.get() : con->end_solid_.get();
+		if (!other)
+			continue;
+		if (other->mass_ == solid<T, Q>::infinite_mass())
+			return false;
+		if (other->active_ && other->deactivate_count_ <= config_.deactivate_count)
+			return false;
+	}
+	return true;
+}
+
+// Put s to sleep together with every awake body its constraints join it to, directly or
+// through others, as they wake together (solid::activate) — or, if any of them is not
+// ready, none of them yet. A body that slept alone would hold its awake partner to a
+// frozen one, and the partner, pressed between that and whatever it rests on, can rock
+// against it for ever.
+template <typename T, typename Q> void simulator<T, Q>::sleep_with_partners(solid<T, Q> * s) {
+	auto & group = sleep_group_;
+	group.clear();
+	group.push_back(s);
+	for (size_t i = 0; i < group.size(); ++i) {
+		for (auto * con : group[i]->constraints_) {
+			solid<T, Q> * other = con->start_solid_.get() != group[i] ? con->start_solid_.get() : con->end_solid_.get();
+			if (!other || !other->active_ || std::find(group.begin(), group.end(), other) != group.end())
+				continue;
+			if (other->deactivate_count_ <= config_.deactivate_count || !joints_allow_sleep(other))
+				return;
+			group.push_back(other);
+		}
+	}
+	for (auto * b : group)
+		b->deactivate();
 }
 
 // Speculative Pass A: integrate velocity (semi-implicit Euler) and discover
