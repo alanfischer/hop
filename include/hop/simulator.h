@@ -4746,7 +4746,7 @@ void simulator<T, Q>::rot_normal_blocks(typename colouring::rot_set & set, const
 		const V ima = L::load(d + rh_ima * W), imb = L::load(d + rh_imb * W);
 		for (int i = 0; i < K; ++i) {
 			T * f = d + rot_normal_at(Flip ? K - 1 - i : i) * W;
-			auto ld = [f](int field) { return L::load(f + field * W); };
+			auto ld = [f](int field) { return L::load(f + field * L::width); };
 			const V dx = L::sub(vb[0], va[0]), dy = L::sub(vb[1], va[1]), dz = L::sub(vb[2], va[2]);
 			V vn = L::add(L::add(L::mul(nx, dx), L::mul(ny, dy)), L::mul(nz, dz));
 			const V sb = L::add(L::add(L::mul_spin(wb[0], ld(rn_cbx)), L::mul_spin(wb[1], ld(rn_cby))),
@@ -4807,7 +4807,7 @@ void simulator<T, Q>::rot_friction_blocks(typename colouring::rot_set & set, con
 			const int q = Flip ? K - 1 - i : i;
 			const V acc = L::load(d + (rot_normal_at(q) + rn_acc) * W);
 			T * f = d + rot_friction_at(K, q) * W;
-			auto ld = [f](int field) { return L::load(f + field * W); };
+			auto ld = [f](int field) { return L::load(f + field * L::width); };
 			// The contact point's velocity on each body, v + ω×r.
 			const V rax = ld(rf_rax), ray = ld(rf_ray), raz = ld(rf_raz);
 			const V rbx = ld(rf_rbx), rby = ld(rf_rby), rbz = ld(rf_rbz);
