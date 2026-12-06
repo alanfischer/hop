@@ -129,6 +129,13 @@ int main() {
 	n = alloc_case<float>::warm_allocations(contact_mode::speculative, 192, true, 30, solver_order::coloured, false);
 	printf("  float, speculative, coloured, 192 spheres without spin: %ld allocations\n", n);
 	assert(n <= 4 && "a warm tick allocates nothing");
+	// ...and its rotating contacts' manifold blocks, a SIMD width wide in float.
+	n = alloc_case<float>::warm_allocations(contact_mode::speculative, 32, false, 60, solver_order::coloured);
+	printf("  float, speculative, coloured, 32 mixed bodies: %ld allocations\n", n);
+	assert(n <= 4 && "a warm tick allocates nothing");
+	n = alloc_case<float>::warm_allocations(contact_mode::speculative, 192, true, 30, solver_order::coloured);
+	printf("  float, speculative, coloured, 192 spinning spheres: %ld allocations\n", n);
+	assert(n <= 4 && "a warm tick allocates nothing");
 	printf("test_alloc: PASS\n");
 	return 0;
 }

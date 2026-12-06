@@ -68,6 +68,9 @@ if(HOP_BUILD_EXAMPLES)
     target_link_libraries(headless_micro PRIVATE hop)
     add_executable(headless_stress examples/headless_stress.cpp)
     target_link_libraries(headless_stress PRIVATE hop)
+    # A resting pile of spinning boxes, timed: the contact solver's rotating path.
+    add_executable(headless_boxpile examples/headless_boxpile.cpp)
+    target_link_libraries(headless_boxpile PRIVATE hop)
     # Every position/rotation scalar pairing against double (simulator<T, Q>).
     add_executable(headless_scalars examples/headless_scalars.cpp)
     target_link_libraries(headless_scalars PRIVATE hop)
