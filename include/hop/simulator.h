@@ -730,6 +730,43 @@ private:
 	std::vector<typename constraint<T, Q>::ptr> constraints_;
 	std::vector<solid<T, Q> *> spacial_collection_;
 	int num_spacial_collection_ = 0;
+
+	// The infinite-mass solids, in solids_ (= solve_id) order, gathered at most once a
+	// tick and only by a tick that needs them (see find_anchors_in_aa_box).
+	std::vector<solid<T, Q> *> anchors_;
+	int anchors_tick_ = -1;
+	// Up to this many, a scan of anchors_ beats a broad-phase query, which walks the
+	// manager's dynamic tree too only for clamp_to_static to discard everything in it.
+	static constexpr int anchor_scan_limit = 32;
+
+	// find_solids_in_aa_box for a caller that keeps only infinite-mass solids. Same
+	// solids in the same order as filtering that query's result, so long as no solid's
+	// mass changes mid-tick: one that becomes infinite after the gather is not an anchor
+	// here until the next tick (a caller still re-tests inv_mass_ for the other way).
+	int find_anchors_in_aa_box(const aa_box<T> & box, solid<T, Q> * solids[], int max_solids) {
+		if (anchors_tick_ != current_tick_) {
+			anchors_tick_ = current_tick_;
+			anchors_.clear();
+			for (auto & s : solids_)
+				if (s->inv_mass_ <= T {} && !s->get_shapes().empty())
+					anchors_.push_back(s.get());
+		}
+		if (manager_ && static_cast<int>(anchors_.size()) > anchor_scan_limit)
+			return find_solids_in_aa_box(box, solids, max_solids);
+		aa_box<T> expanded(box); // as find_solids_in_aa_box expands it
+		expanded.mins.x -= config_.epsilon;
+		expanded.mins.y -= config_.epsilon;
+		expanded.mins.z -= config_.epsilon;
+		expanded.maxs.x += config_.epsilon;
+		expanded.maxs.y += config_.epsilon;
+		expanded.maxs.z += config_.epsilon;
+		int amount = 0;
+		for (auto * s : anchors_)
+			if (amount < max_solids && test_intersection(expanded, s->world_bound_))
+				solids[amount++] = s;
+		return amount;
+	}
+
 	// Speculative commit: move `solid_ptr` from `from` toward `to` against immovable
 	// solids and the manager's static geometry only, sliding along what it meets the
 	// way sweep_slide does, and remove the velocity into each surface it is stopped by.
@@ -754,7 +791,7 @@ private:
 		box.maxs.y += m;
 		box.maxs.z += m;
 		num_spacial_collection_ =
-		    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
+		    find_anchors_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 		const int bits = solid_ptr->collide_with_scope_;
 		const trace_query query {bits};
 
