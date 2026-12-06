@@ -39,7 +39,7 @@ The design notes are in `docs/rotation_plan.md`.
 - **Multiple numerical integrators**: Euler, Improved Euler, Heun (default), Runge-Kutta
 - **Collision response** with coefficient of restitution, conservation of momentum, and friction
 - **Opt-in rigid-body rotation** — static orientation honored by the narrowphase and traceables, dynamic spin under torque (drift-free exponential quaternion integration), lever-arm angular impulse response (off-center hits tumble, friction rolls), kinematic angular carry for spinning platforms, and torque from off-center constraint anchors; bodies that don't rotate stay bit-identical (see Design Philosophy)
-- **Stacking contact solver** — a post-integration Gauss–Seidel pass over the touched-pair graph (warm-started, with restitution targets and Coulomb-cone friction at the velocity level) lets resting piles transmit load and settle; iteration count is tunable via `simulator_config::solver_iterations`
+- **Stacking contact solver** — a post-integration Gauss–Seidel pass over the touched-pair graph (warm-started, with restitution targets and Coulomb-cone friction at the velocity level) lets resting piles transmit load and settle; iteration count is tunable via `simulator_config::solver_iterations`, and `contact_order` can solve independent contacts in SIMD lanes (see Solver order)
 - **Constraint system** with spring constants, damping, and distance thresholds; anchors live in each body's local frame and rotate with it, so an off-center anchor torques a dynamic body through its lever arm
 - **Rigid joints** — ball-socket pins with optional cone-twist angular limits, solved as velocity impulses plus a mass-weighted position pass, which is enough to hang a 21-body ragdoll off 20 of them. A mass-weighted pass cannot close a joint whose ends are BOTH held, though, and nothing else bounds how far a pin may be pried open, so `simulator_config::joint_projection` adds a last-resort geometric pass that moves the dependent end of an over-stretched joint by the excess — bounded error, bought with penetration
 - **Deactivation/sleeping** for inactive solids
@@ -157,8 +157,35 @@ The two are resolved in a single unified tick and **interoperate**: the velocity
 
 For a `sweep_slide` pile, two knobs hide the churn without removing it:
 
-- `deactivate_speed` / `deactivate_count` — how slow, and for how many consecutive ticks, before a body sleeps. Loosening them sleeps far more of the pile, and speeds it up, but past a point *freezes bodies mid-motion*, leaving the pile puffed up with frozen-in voids.
+- `deactivate_speed` / `deactivate_count` — how slow, and for how many consecutive ticks, before a body sleeps. Loosening them sleeps far more of the pile, and speeds it up, but past a point *freezes bodies mid-motion*, leaving the pile puffed up with frozen-in voids. Bodies joined by constraints sleep together, once every one of them has been still that long and no constraint between them is loaded, just as waking one wakes the rest.
 - `solver_iterations` — Gauss–Seidel sweeps (default 16). Lower is fine for shallow contacts; deep stacks need the full count. It is **not** a speed knob: the cost is the swept narrowphase, not the solver, and fewer iterations leave more bodies churning awake, so lowering it usually makes a pile slower.
+
+### Solver order
+
+`simulator_config::contact_order` picks the order the Gauss–Seidel sweeps visit contacts in:
+
+- **`solver_order::sequential`** (the default in fixed point) — contact pairs one at a time, in pair order, alternating direction each tick. This is the order hop has always used, and its results are unchanged.
+- **`solver_order::coloured`** (the default in `float` and `double`) — the pairs are first split into colours, so that no two pairs of a colour move the same body. The solver then works through the colours one at a time. Within a colour the pairs are independent, so in `float` on x86 the solver takes several at once in SIMD lanes: 4 with SSE2, which every x86-64 compiler has, and 8 with AVX2 (`-mavx2`, `/arch:AVX2`).
+  - Contacts between non-rotating bodies are coloured one row at a time and solved a lane per row, exactly as the one-at-a-time code solves them.
+  - Contacts with a rotating body are coloured a *manifold* at a time: a pair's up to four rows that share a normal take one colour and one lane, which solves them in turn, loading the two bodies once. Their Jacobians (r×n and I⁻¹(r×n) per body, the friction rows' lever arms, responses and 2×2 inverse mass) are laid out once per tick in blocks of a lane width, so a visit is a fixed run of multiplies and adds with no branch. In `double`, fixed point, or without SIMD, the same kernel runs one manifold at a time.
+
+Coloured is a different order, not an approximation: it converges like sequential, and a pile settles to about the same height and sleeps as far as it does under sequential (`tests/test_coloured_solver.cpp`). What it changes is the low bits, so a scene run in one order does not replay bit for bit in the other. It pays where the solver is the cost.
+
+The default follows the scalar type: coloured where it is faster (`float`, and `double`), sequential where it is not (fixed point). Floating-point scenes written before the coloured order existed therefore run in a different order now, and do not replay bit for bit against recordings made then; set `contact_order = solver_order::sequential` to keep the old results.
+
+Measured on one Xeon core (`taskset`, interleaved runs, medians; the solve phase is `iterate_contacts` alone):
+
+| scene | iterations | solve phase vs sequential | whole step vs sequential |
+|---|---|---|---|
+| box pile, 512 spinning boxes (`headless_boxpile 8 8 N coloured`), AVX2 | 16 | 2.1× faster | 1.2× |
+| same, SSE2 | 16 | 1.8× | 1.1× |
+| same, AVX2 | 64 | 2.2× | 1.5× |
+| same, SSE2 | 64 | 1.9× | 1.35× |
+| 6,859 non-rotating spheres (`headless_stress 150 6 12 64 0.75 0.4 1 0.0 1000000 1 --coloured`), AVX2 / SSE2 | 64 | 3.0× / 2.5× | 1.7× / 1.6× |
+
+On the box pile the coloured order rests the pile where sequential does (mean height 1.597 m against 1.597 m) with about as many contact rows. Before manifolds were coloured whole, a box's four rows under it took four colours, the pile settled 2 cm lower, the extra overlap made 25% more rows, and the coloured order was 1.3× *slower* than sequential there. The default `headless_stress` scene, where the narrowphase dominates, gains 5–10%. In `double` and fixed point there are no lanes; the shared kernel then solves a manifold at a time, which on the box pile is 1.15× faster than sequential in `double` and 15% slower in `fixed16` (1.2× faster than the row-at-a-time coloured solve it replaces in both).
+
+Coloured results do not depend on the SIMD width. Each SIMD lane does exactly the IEEE operations a single lane does (the row lanes those of the one-at-a-time code, the manifold lanes those of the one-lane instance of their kernel), so SSE2, AVX2 and a `HOP_NO_SIMD` build give the same bits, and the test requires it. As with any float determinism across builds, this holds only while the compiler does not fuse a multiply and an add into an FMA. Build with `-ffp-contract=off` (GCC, Clang) wherever FMA is available, which means an `-march` that has it, or ARM. Define `HOP_NO_SIMD` to turn the lanes off.
 
 ## Scope Bitmasks
 
@@ -360,6 +387,7 @@ include/hop/
     convex_solid.h       # convex polyhedron
     mat3.h               # 3×3 matrix
     quat.h               # quaternion
+    wide.h               # SSE2/AVX2 float lanes for the coloured contact solver
     mixed.h              # arithmetic across a position and a rotation scalar (simulator<T, Q>)
     support.h            # support functions + convex-solid vertex enumeration
     gjk.h                # GJK closest-point distance + conservative-advancement sweep

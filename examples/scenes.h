@@ -8,6 +8,8 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <hop/hop.h>
 #include <memory>
 #include <vector>
@@ -19,6 +21,25 @@ namespace scenes {
 using ex::num;
 
 template <typename T> hop::vec3<T> v3(double x, double y, double z) { return ex::vec<T>(x, y, z); }
+
+// FNV-1a, for hashing a run's state bit for bit.
+inline constexpr uint64_t fnv_basis = 1469598103934665603ull;
+inline uint64_t fnv(uint64_t h, const void * p, size_t n) {
+	auto * b = static_cast<const unsigned char *>(p);
+	for (size_t i = 0; i < n; ++i) {
+		h ^= b[i];
+		h *= 1099511628211ull;
+	}
+	return h;
+}
+
+// A solid's position, velocity, orientation and spin, into h.
+template <typename S> uint64_t hash_state(uint64_t h, const S & s) {
+	h = fnv(h, &s.get_position(), sizeof(s.get_position()));
+	h = fnv(h, &s.get_velocity(), sizeof(s.get_velocity()));
+	h = fnv(h, &s.get_orientation_quat(), sizeof(s.get_orientation_quat()));
+	return fnv(h, &s.get_angular_velocity(), sizeof(s.get_angular_velocity()));
+}
 
 template <typename Sim> struct scene {
 	using solid_t = typename Sim::solid_class;
@@ -253,6 +274,44 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<R>(0.96, 1.2, 1.28));
 	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<R>(0.02, 0, 3)); // intermediate axis: z
 	spinner(v3<T>(0.12, 0.12, 0.9), v3<T>(2.6, 0, 3), v3<R>(0.15, 0, 4));
+	return sc;
+}
+
+// A resting pile of boxes, bench/main.cpp's pile scene: side x side x layers boxes of
+// 0.4 m (mass 1, inertia 0.027, restitution 0) on a 0.41 m lattice, 0.43 m between
+// layers, on a static floor box floor_half m from its centre to each side. Every box is
+// free to turn, so every contact takes the solver's rotating path, mostly as four-point
+// manifolds. The caller sets gravity and the config.
+template <typename Sim> scene<Sim> build_box_pile(Sim & sim, int side, int layers, int floor_half) {
+	using T = typename Sim::scalar_type;
+	using tr = hop::scalar_traits<T>;
+	using solid_t = typename Sim::solid_class;
+	using shape_t = typename Sim::shape_class;
+	scene<Sim> sc;
+	auto floor = std::make_shared<solid_t>();
+	floor->set_infinite_mass();
+	floor->set_coefficient_of_gravity(T {});
+	floor->set_position({ T {}, T {}, -tr::half() });
+	const T f = tr::from_int(floor_half);
+	floor->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(-f, -f, -tr::half(), f, f, tr::half())));
+	sim.add_solid(floor);
+	sc.bodies.push_back(floor);
+	sc.first_dynamic = 1;
+	for (int L = 0; L < layers; ++L)
+		for (int i = 0; i < side; ++i)
+			for (int j = 0; j < side; ++j) {
+				auto b = std::make_shared<solid_t>();
+				b->set_mass(tr::one());
+				b->set_inertia({ tr::from_milli(27), tr::from_milli(27), tr::from_milli(27) });
+				hop::material<T> m;
+				m.restitution = T {};
+				b->set_material(m);
+				b->set_position({ tr::from_milli(410 * (i - side / 2)), tr::from_milli(410 * (j - side / 2)),
+				                  tr::from_milli(210 + 430 * L) });
+				b->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(tr::from_milli(200))));
+				sim.add_solid(b);
+				sc.bodies.push_back(b);
+			}
 	return sc;
 }
 

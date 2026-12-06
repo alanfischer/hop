@@ -68,9 +68,16 @@ if(HOP_BUILD_EXAMPLES)
     target_link_libraries(headless_micro PRIVATE hop)
     add_executable(headless_stress examples/headless_stress.cpp)
     target_link_libraries(headless_stress PRIVATE hop)
+    # A resting pile of spinning boxes, timed: the contact solver's rotating path.
+    add_executable(headless_boxpile examples/headless_boxpile.cpp)
+    target_link_libraries(headless_boxpile PRIVATE hop)
     # Every position/rotation scalar pairing against double (simulator<T, Q>).
     add_executable(headless_scalars examples/headless_scalars.cpp)
     target_link_libraries(headless_scalars PRIVATE hop)
+    # Hashes every body every tick across scenes, scalars and contact modes: diff two
+    # builds' output to show a refactor changed nothing (see the file's header).
+    add_executable(headless_fingerprint examples/headless_fingerprint.cpp)
+    target_link_libraries(headless_fingerprint PRIVATE hop)
 endif()
 
 # ReactPhysics3D port of demo_bounce — side-by-side performance comparison.

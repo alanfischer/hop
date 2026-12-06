@@ -143,3 +143,52 @@ if(MSVC)
     target_compile_options(test_mixed_scalar PRIVATE /bigobj)
 endif()
 add_test(NAME test_mixed_scalar COMMAND test_mixed_scalar)
+
+# solver_order::coloured, built more than once: with the target's SIMD (SSE2 lanes on
+# x86-64), without any (HOP_NO_SIMD), and with AVX2's eight lanes where this machine can
+# run them. Each build checks that the coloured order behaves, and the test requires
+# every build to print the same state hashes: the coloured order's results must not
+# depend on the SIMD width. That holds only while the compiler does not fuse multiplies
+# and adds into FMAs, so these builds forbid it.
+if(MSVC)
+    set(HOP_NO_FMA_FLAG "")
+    set(HOP_AVX2_FLAG /arch:AVX2)
+else()
+    set(HOP_NO_FMA_FLAG -ffp-contract=off)
+    set(HOP_AVX2_FLAG -mavx2)
+endif()
+include(CheckCXXSourceRuns)
+set(CMAKE_REQUIRED_FLAGS ${HOP_AVX2_FLAG})
+check_cxx_source_runs([=[
+#include <immintrin.h>
+int main() {
+    volatile float in = 2.0f;
+    int off[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    float f = in;
+    __m256 v = _mm256_i32gather_ps(&f, _mm256_loadu_si256((const __m256i *)off), 1);
+    float out[8];
+    _mm256_storeu_ps(out, _mm256_add_ps(v, v));
+    return out[7] == 4.0f ? 0 : 1;
+}
+]=] HOP_CAN_RUN_AVX2)
+unset(CMAKE_REQUIRED_FLAGS)
+
+set(hop_coloured_builds test_coloured_solver test_coloured_solver_no_simd)
+add_executable(test_coloured_solver test_coloured_solver.cpp)
+add_executable(test_coloured_solver_no_simd test_coloured_solver.cpp)
+target_compile_definitions(test_coloured_solver_no_simd PRIVATE HOP_NO_SIMD)
+if(HOP_CAN_RUN_AVX2)
+    add_executable(test_coloured_solver_avx2 test_coloured_solver.cpp)
+    target_compile_options(test_coloured_solver_avx2 PRIVATE ${HOP_AVX2_FLAG})
+    list(APPEND hop_coloured_builds test_coloured_solver_avx2)
+endif()
+set(hop_coloured_programs "")
+foreach(build IN LISTS hop_coloured_builds)
+    target_link_libraries(${build} PRIVATE hop)
+    target_compile_options(${build} PRIVATE ${HOP_NO_FMA_FLAG})
+    list(APPEND hop_coloured_programs $<TARGET_FILE:${build}>)
+endforeach()
+string(REPLACE ";" "|" hop_coloured_programs "${hop_coloured_programs}")
+add_test(NAME test_coloured_solver
+         COMMAND ${CMAKE_COMMAND} "-DPROGRAMS=${hop_coloured_programs}"
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/same_output.cmake)

@@ -572,6 +572,117 @@ static void test_bvh_manager_static_moved() {
 	printf("  bvh_manager moved static: OK\n");
 }
 
+// The tree's shape is a function of when it was last rebuilt, so a manager must decide
+// only WHICH solids a query finds, never the order the simulator sees them in: the
+// contacts a body finds are order-dependent. Two piles, identical but for extra
+// rebuild_dynamic() calls between ticks on one, must stay bit-identical.
+template <typename T>
+static void test_bvh_manager_rebuild_is_invisible() {
+	using tr = scalar_traits<T>;
+	struct world {
+		simulator<T> sim;
+		bvh_manager<T> mgr;
+		std::vector<std::shared_ptr<solid<T>>> balls;
+	};
+	auto build = [](world & w) {
+		w.sim.set_manager(&w.mgr);
+		auto floor = std::make_shared<solid<T>>();
+		floor->set_infinite_mass();
+		floor->set_coefficient_of_gravity(T{});
+		floor->add_shape(std::make_shared<shape<T>>(
+		    aa_box<T>(vec3<T>(-tr::from_int(3), -tr::from_int(3), -tr::one()), vec3<T>(tr::from_int(3), tr::from_int(3), T{}))));
+		w.sim.add_solid(floor);
+		for (int i = 0; i < 48; ++i) {
+			auto s = std::make_shared<solid<T>>();
+			s->set_mass(tr::one());
+			s->add_shape(std::make_shared<shape<T>>(sphere<T>(vec3<T>{}, tr::half())));
+			// A loose column, offset so the spheres land on one another off-centre.
+			s->set_position(vec3<T>(tr::from_milli((i % 4) * 300 - 450 + (i % 3) * 70), tr::from_milli(((i / 4) % 3) * 300 - 300),
+			                        tr::from_milli(600 + i * 450)));
+			w.sim.add_solid(s);
+			w.balls.push_back(s);
+		}
+	};
+	world a, b;
+	build(a);
+	build(b);
+	const T dt = tr::from_milli(16);
+	for (int t = 0; t < 150; ++t) {
+		if (t % 7 == 3)
+			b.mgr.rebuild_dynamic(); // out of the manager's own 16-tick cycle
+		a.sim.update(dt);
+		b.sim.update(dt);
+		for (size_t i = 0; i < a.balls.size(); ++i) {
+			assert(a.balls[i]->get_position() == b.balls[i]->get_position());
+			assert(a.balls[i]->get_velocity() == b.balls[i]->get_velocity());
+		}
+	}
+	// And the order is the canonical one: a query reports in solve_id order.
+	solid<T> * found[64];
+	const aa_box<T> all(vec3<T>(-tr::from_int(9), -tr::from_int(9), -tr::from_int(9)),
+	                    vec3<T>(tr::from_int(9), tr::from_int(9), tr::from_int(30)));
+	const int n = a.sim.find_solids_in_aa_box(all, found, 64);
+	assert(n == 49);
+	for (int i = 1; i < n; ++i)
+		assert(found[i - 1]->get_solve_id() < found[i]->get_solve_id());
+	printf("  bvh_manager rebuild is invisible to the simulation: OK\n");
+}
+
+// A manager's post_update(s) runs between speculative commits, and may remove a solid.
+// The commits after it must not meet that solid: clamp_to_static's partners are gathered
+// once a tick, and an add or a remove has to throw that gather away. (Under
+// AddressSanitizer, a stale gather is a use-after-free here.)
+template <typename T>
+static void test_remove_anchor_between_commits() {
+	using tr = scalar_traits<T>;
+	struct remover : bvh_manager<T> {
+		simulator<T> * sim = nullptr;
+		std::shared_ptr<solid<T>> victim;
+		void post_update(solid<T> * s, T dt) override {
+			bvh_manager<T>::post_update(s, dt);
+			if (victim && !s->has_infinite_mass()) {
+				sim->remove_solid(victim);
+				victim.reset(); // the simulator held the last other reference
+			}
+		}
+	};
+	simulator<T> sim;
+	auto c = sim.get_config();
+	c.default_contact_mode = contact_mode::speculative;
+	sim.set_config(c);
+	remover mgr;
+	mgr.sim = &sim;
+	sim.set_manager(&mgr);
+	auto slab = [&](T z) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T{});
+		s->add_shape(std::make_shared<shape<T>>(
+		    aa_box<T>(vec3<T>(-tr::from_int(8), -tr::from_int(8), -tr::half()), vec3<T>(tr::from_int(8), tr::from_int(8), tr::half()))));
+		s->set_position(vec3<T>(T{}, T{}, z));
+		sim.add_solid(s);
+		return s;
+	};
+	slab(-tr::half());                       // the floor
+	mgr.victim = slab(-tr::from_int(3));     // a slab under it, removed mid-tick
+	std::vector<std::shared_ptr<solid<T>>> balls;
+	for (int i = 0; i < 24; ++i) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_mass(tr::one());
+		s->add_shape(std::make_shared<shape<T>>(sphere<T>(vec3<T>{}, tr::half())));
+		s->set_position(vec3<T>(tr::from_int(i % 6 * 2 - 5), tr::from_int(i / 6 * 2 - 3), tr::from_milli(700)));
+		s->set_velocity(vec3<T>(T{}, T{}, -tr::from_int(30))); // fast: the commit leaves what discovery covered
+		sim.add_solid(s);
+		balls.push_back(s);
+	}
+	for (int t = 0; t < 20; ++t)
+		sim.update(tr::from_milli(16));
+	assert(!mgr.victim);
+	for (auto & b : balls)
+		assert(b->get_position().z > T{}); // still stopped by the floor
+	printf("  removing an anchor between speculative commits: OK\n");
+}
+
 int main() {
 	printf("test_bvh (float):\n");
 	test_bvh_empty<float>();
@@ -599,6 +710,8 @@ int main() {
 	test_bvh_manager_trace_solid<float>();
 	test_bvh_manager_auto_register<float>();
 	test_bvh_manager_static_moved<float>();
+	test_bvh_manager_rebuild_is_invisible<float>();
+	test_remove_anchor_between_commits<float>();
 
 	printf("test_bvh_manager (fixed16):\n");
 	test_bvh_manager_basic<fixed16>();
@@ -608,6 +721,8 @@ int main() {
 	test_bvh_manager_trace_solid<fixed16>();
 	test_bvh_manager_auto_register<fixed16>();
 	test_bvh_manager_static_moved<fixed16>();
+	test_bvh_manager_rebuild_is_invisible<fixed16>();
+	test_remove_anchor_between_commits<fixed16>();
 
 	printf("ALL PASSED\n");
 	return 0;

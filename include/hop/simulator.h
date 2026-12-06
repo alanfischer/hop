@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <hop/collide.h>
 #include <hop/collision.h>
 #include <hop/constraint.h>
@@ -10,8 +11,23 @@
 #include <hop/math/intersect.h>
 #include <hop/math/support.h>
 #include <hop/math/project.h>
+#include <hop/math/wide.h>
 #include <hop/solid.h>
+#include <type_traits>
 #include <vector>
+
+// For the solver's per-contact visits, which the sweeps call in their innermost loops:
+// left to itself the compiler may outline them, and a fixed-point pile then runs ~10%
+// slower.
+#ifndef HOP_FORCE_INLINE
+#if defined(_MSC_VER)
+#define HOP_FORCE_INLINE __forceinline
+#elif defined(__GNUC__)
+#define HOP_FORCE_INLINE inline __attribute__((always_inline))
+#else
+#define HOP_FORCE_INLINE inline
+#endif
+#endif
 
 namespace hop {
 
@@ -20,6 +36,22 @@ enum class integrator_type {
 	improved,
 	heun,
 	runge_kutta,
+};
+
+// The order the contact solver's sweeps visit contacts in (simulator_config::contact_order).
+enum class solver_order {
+	// Every contact in turn: Gauss–Seidel, each visit seeing the one before. The
+	// default in fixed point, where it is the faster of the two.
+	sequential,
+	// Contacts are coloured so no two of a colour share a body the solve moves, and a
+	// colour's contacts are solved together: in float, 4 or 8 at a time on x86 (see
+	// hop/math/wide.h), a rotating pair's manifold in one lane. It converges as the
+	// sequential order does. Where the solver is the cost (a deep float pile, many
+	// iterations) its solve runs 2-3x faster with AVX2; elsewhere it gains a little or
+	// nothing. Its results do not depend on the SIMD width, or on
+	// whether there is any, while multiplies and adds are not fused (-ffp-contract=off).
+	// The default in floating point.
+	coloured,
 };
 
 // Simulator tuning. Every field carries its default; most scenes change only the
@@ -39,6 +71,11 @@ template <typename T, typename Q = T> struct simulator_config {
 	// the full count; lowering it is not a speed-up, since an unsettled pile keeps more
 	// bodies awake.
 	int solver_iterations = 16;
+	// The order those sweeps take the contacts in (see solver_order). A different order
+	// is a different simulation: changing this changes a scene, not just its speed.
+	// coloured in floating point, where it is faster; sequential in fixed point, where
+	// it is.
+	solver_order contact_order = std::is_floating_point_v<T> ? solver_order::coloured : solver_order::sequential;
 	// A body sleeps after deactivate_count consecutive ticks slower than
 	// deactivate_speed. Raising the speed or lowering the count sleeps more of a pile,
 	// and past a point freezes bodies mid-motion.
@@ -176,6 +213,7 @@ public:
 		s->activate();
 		spacial_collection_.resize(solids_.size());
 		pushout_collection_.resize(solids_.size());
+		anchors_tick_ = -1; // regather (see find_anchors_in_aa_box)
 		if (manager_)
 			manager_->solid_added(s.get());
 	}
@@ -184,6 +222,7 @@ public:
 		// Purge any cached references to this solid from every other body's
 		// contact cache so the solver doesn't dereference a dead partner.
 		auto * dead = s.get();
+		anchors_tick_ = -1; // nor clamp_to_static a dead anchor, if removed mid-tick
 		for (auto & other : solids_) {
 			if (other.get() == dead)
 				continue;
@@ -435,6 +474,8 @@ private:
 	// position, decide whether it qualifies to sleep this tick. Used by both the
 	// default and speculative pipelines.
 	void try_deactivate(solid<T, Q> * solid_ptr, const vec3<T> & new_pos, T dt);
+	bool joints_allow_sleep(const solid<T, Q> * s) const;
+	void sleep_with_partners(solid<T, Q> * s);
 
 public:
 	// The one "is this body at rest?" test, asked by both the sleep decision
@@ -480,8 +521,24 @@ public:
 		expanded.maxs.z += config_.epsilon;
 
 		int amount = -1;
-		if (manager_)
+		if (manager_) {
 			amount = manager_->find_solids_in_aa_box(expanded, solids, max_solids, collide_with_bits);
+			// A manager reports in whatever order its structure walks (bvh_manager: the
+			// tree's depth-first leaf order), and the contacts a body finds are
+			// order-dependent. That order is a function of the tree's topology, which is a
+			// function of when it was last rebuilt, so without this one rebuild_dynamic()
+			// between two ticks was a different simulation. Sort by solve_id_, the order the
+			// scan below reports in, so a manager decides what is found and never in what
+			// order. Insertion sort: a few to a few dozen candidates, nearly always.
+			const int n = amount < max_solids ? amount : max_solids;
+			for (int i = 1; i < n; ++i) {
+				solid<T, Q> * s = solids[i];
+				int j = i;
+				for (; j > 0 && solids[j - 1]->solve_id_ > s->solve_id_; --j)
+					solids[j] = solids[j - 1];
+				solids[j] = s;
+			}
+		}
 
 		if (amount == -1) {
 			amount = 0;
@@ -714,6 +771,44 @@ private:
 	std::vector<typename constraint<T, Q>::ptr> constraints_;
 	std::vector<solid<T, Q> *> spacial_collection_;
 	int num_spacial_collection_ = 0;
+
+	// The infinite-mass solids, in solids_ (= solve_id) order, gathered at most once a
+	// tick and only by a tick that needs them (see find_anchors_in_aa_box), and again
+	// after an add or a remove, which a manager's post_update may make between commits.
+	std::vector<solid<T, Q> *> anchors_;
+	int anchors_tick_ = -1;
+	// Up to this many, a scan of anchors_ beats a broad-phase query, which walks the
+	// manager's dynamic tree too only for clamp_to_static to discard everything in it.
+	static constexpr int anchor_scan_limit = 32;
+
+	// find_solids_in_aa_box for a caller that keeps only infinite-mass solids. Same
+	// solids in the same order as filtering that query's result, so long as no solid's
+	// mass changes mid-tick: one that becomes infinite after the gather is not an anchor
+	// here until the next tick (a caller still re-tests inv_mass_ for the other way).
+	int find_anchors_in_aa_box(const aa_box<T> & box, solid<T, Q> * solids[], int max_solids) {
+		if (anchors_tick_ != current_tick_) {
+			anchors_tick_ = current_tick_;
+			anchors_.clear();
+			for (auto & s : solids_)
+				if (s->inv_mass_ <= T {} && !s->get_shapes().empty())
+					anchors_.push_back(s.get());
+		}
+		if (manager_ && static_cast<int>(anchors_.size()) > anchor_scan_limit)
+			return find_solids_in_aa_box(box, solids, max_solids);
+		aa_box<T> expanded(box); // as find_solids_in_aa_box expands it
+		expanded.mins.x -= config_.epsilon;
+		expanded.mins.y -= config_.epsilon;
+		expanded.mins.z -= config_.epsilon;
+		expanded.maxs.x += config_.epsilon;
+		expanded.maxs.y += config_.epsilon;
+		expanded.maxs.z += config_.epsilon;
+		int amount = 0;
+		for (auto * s : anchors_)
+			if (amount < max_solids && test_intersection(expanded, s->world_bound_))
+				solids[amount++] = s;
+		return amount;
+	}
+
 	// Speculative commit: move `solid_ptr` from `from` toward `to` against immovable
 	// solids and the manager's static geometry only, sliding along what it meets the
 	// way sweep_slide does, and remove the velocity into each surface it is stopped by.
@@ -738,7 +833,7 @@ private:
 		box.maxs.y += m;
 		box.maxs.z += m;
 		num_spacial_collection_ =
-		    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
+		    find_anchors_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 		const int bits = solid_ptr->collide_with_scope_;
 		const trace_query query {bits};
 
@@ -962,6 +1057,112 @@ private:
 		vec3<Q> angular_velocity;
 	};
 	std::vector<solver_body> solver_bodies_;
+	std::vector<solid<T, Q> *> sleep_group_; // sleep_with_partners' scratch
+
+	// solver_order::coloured's working set, rebuilt each tick, reused across ticks.
+	// Colour colour_overflow holds the contacts no colour had room for; they are
+	// solved one at a time, in pair order, after the others.
+	static constexpr int colour_overflow = 63;
+	// The lane type the rotating manifolds of an ordinary colour are solved with: float's
+	// SIMD lanes where there are any, otherwise one lane of the simulator's own types.
+#if HOP_WIDE_LANES > 0
+	using rot_lanes = std::conditional_t<std::is_same_v<T, float> && std::is_same_v<Q, float>, wide::lanes, wide::one<T, Q>>;
+#else
+	using rot_lanes = wide::one<T, Q>;
+#endif
+	struct colouring {
+		std::vector<uint8_t> written;       // per solver body: does any contact write it
+		std::vector<uint64_t> taken;        // per solver body: the colours its contacts hold
+		std::vector<int> colour;            // per contact: colour, +64 if wide; -1 if not here (eff_n <= 0, or in a manifold)
+		std::vector<int> scalar_start;      // per colour, + 1: into scalar_pairs
+		std::vector<int> scalar_pairs;      // contacts solved one at a time, by colour
+		std::vector<contact_pair> ordered;  // ...and copies of them in that order (see iterate_contacts_coloured)
+		std::vector<int> wide_start;        // per colour, + 1: into the wide rows, each run padded to 8
+		std::vector<int> wide_pair;         // per wide row: its contact, or -1 for padding
+		std::vector<int> wide_off_a;        // per wide row: byte offset of each body's solver state
+		std::vector<int> wide_off_b;
+		std::vector<float> wide;            // per wide row, one run per wide_field
+		std::vector<int> fill;              // build scratch
+		int rows = 0;
+		// Contacts with a rotating body are solved as MANIFOLDS: the up to four rows of
+		// one pair that share a normal take one colour and one lane, which solves them in
+		// turn. A block is a lane width of manifolds with the same number of points (k),
+		// every field of it contiguous (see rot_field). A colour below colour_overflow has
+		// a run of blocks for each k, as wide as the lane type that solves them
+		// (rot_lanes); the overflow colour's manifolds may share bodies, so each is a
+		// one-lane run, in pair order, solved one at a time.
+		struct rot_manifold {
+			int first, k, colour; // rows [first, first + k) of contact_pairs_
+		};
+		struct rot_run {
+			int k, n, blocks;     // manifold size; manifolds, then padding lanes to whole blocks
+			int data;             // start of the first block in rot_data, from rot_origin
+			int lane;             // ...and its first lane: in rot_first, and x4 in rot_offs
+		};
+		std::vector<rot_manifold> rot;
+		std::vector<rot_run> rot_runs;
+		std::vector<int> rot_run_start; // per colour, + 1: into rot_runs
+		std::vector<T> rot_data;        // blocks, from rot_data[rot_origin] (64-byte aligned where the type allows)
+		size_t rot_origin = 0;
+		std::vector<int> rot_offs;      // per block, 4 x width body byte offsets: load a, load b, store a, store b
+		std::vector<int> rot_first;     // per lane: its manifold's first row (padding lanes unset)
+	} colouring_;
+	// A rotating manifold's block layout: a lane width of values per field. The normal
+	// sweep reads the header and each point's normal fields; the friction sweep the
+	// friction header, each point's friction fields, and the point's rn_acc. A field a
+	// side does not use (it neither moves nor spins) is zero, which takes the place of
+	// a branch.
+	enum rot_field {
+		// normal header
+		rh_nx, rh_ny, rh_nz, rh_ima, rh_imb, rh_count,
+		// per point, normal: r×n per body, I⁻¹(r×n) per body, 1/k (or k), target, accumulator
+		rn_cax = 0, rn_cay, rn_caz, rn_cbx, rn_cby, rn_cbz, rn_iax, rn_iay, rn_iaz, rn_ibx, rn_iby, rn_ibz,
+		rn_m, rn_target, rn_acc, rn_count,
+		// friction header
+		rfh_t1x = 0, rfh_t1y, rfh_t1z, rfh_t2x, rfh_t2y, rfh_t2z, rfh_mus, rfh_mud, rfh_count,
+		// per point, friction: lever arms, I⁻¹(r×t) per row per body, K⁻¹, the rows' accumulators
+		rf_rax = 0, rf_ray, rf_raz, rf_rbx, rf_rby, rf_rbz, rf_1ax, rf_1ay, rf_1az, rf_2ax, rf_2ay, rf_2az,
+		rf_1bx, rf_1by, rf_1bz, rf_2bx, rf_2by, rf_2bz, rf_k11, rf_k12, rf_k22, rf_at1, rf_at2, rf_count,
+	};
+	static constexpr int rot_normal_at(int q) { return rh_count + rn_count * q; }
+	static constexpr int rot_friction_header(int k) { return rh_count + rn_count * k; }
+	static constexpr int rot_friction_at(int k, int q) { return rh_count + rn_count * k + rfh_count + rf_count * q; }
+	static constexpr int rot_stride(int k) { return rh_count + rfh_count + (rn_count + rf_count) * k; }
+	void build_rot_blocks();
+	template <int W> void rot_fill(const typename colouring::rot_manifold & m, T * d, int * o, int sink_off) const;
+	void rot_sweep(bool friction, int colour, bool flip);
+	template <typename L> void rot_run_sweep(bool friction, const typename colouring::rot_run & run, bool flip);
+	template <typename L, int K, bool Flip> void rot_normal_blocks(const typename colouring::rot_run & run);
+	template <typename L, int K, bool Flip> void rot_friction_blocks(const typename colouring::rot_run & run);
+	template <typename L> void rot_load_body(const char * base, const int * off, typename L::vec (&v)[3], typename L::svec (&w)[3]) const;
+	template <typename L> void rot_store_body(char * base, const int * off, const typename L::vec (&v)[3], const typename L::svec (&w)[3]);
+	enum wide_field { wf_nx, wf_ny, wf_nz, wf_bx, wf_by, wf_bz, wf_acc, wf_target, wf_eff, wf_ima, wf_imb,
+		wf_tx, wf_ty, wf_tz, wf_fs, wf_mus, wf_mud, wf_count };
+	void iterate_contacts_coloured();
+	void build_colouring(bool wide_rows);
+	void wide_normal_rows(int begin, int end);
+	void wide_friction_rows(int begin, int end);
+#if HOP_WIDE_LANES > 0
+	// apply_linear's add, v += d·scale, for the lanes in `mask`; every other lane writes
+	// back the velocity it read, which is the same as not writing it: a body another
+	// lane of this colour writes is in no other lane of it (see build_colouring), and
+	// one no lane writes reads the same in all of them. So the stores need no branch.
+	template <typename L>
+	static void write_lanes(char * base, const int * off, typename L::vec mask, typename L::vec vx, typename L::vec vy,
+	                        typename L::vec vz, typename L::vec dx, typename L::vec dy, typename L::vec dz,
+	                        typename L::vec scale) {
+		float X[L::width], Y[L::width], Z[L::width];
+		L::store(X, L::select(mask, L::add(vx, L::mul(dx, scale)), vx));
+		L::store(Y, L::select(mask, L::add(vy, L::mul(dy, scale)), vy));
+		L::store(Z, L::select(mask, L::add(vz, L::mul(dz, scale)), vz));
+		for (int l = 0; l < L::width; ++l) {
+			float * v = reinterpret_cast<float *>(base + off[l]);
+			v[0] = X[l];
+			v[1] = Y[l];
+			v[2] = Z[l];
+		}
+	}
+#endif
 	// solve_contacts' phases, in the order it runs them (see its definition).
 	void build_contact_pairs(int nsolids);
 	void prepare_contact_pairs(T dt);
@@ -980,6 +1181,8 @@ private:
 	void apply_friction_rows(contact_pair & p, T d1, T d2);
 	void solve_normal(contact_pair & p, T inv_a, T inv_b, T inv_sum);
 	void solve_friction_rows(contact_pair & p, const vec3<T> & vrel);
+	void normal_visit(contact_pair & p);    // one pair's normal row, as each sweep visits it
+	void friction_visit(contact_pair & p);  // ...and its friction
 	struct position_body {          // correct_positions' working copy of a body
 		vec3<T> pos;                // pos_correction_
 		vec3<T> rot;                // rot_correction_
@@ -1709,40 +1912,8 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 
 			if (supported) {
 				solid_ptr->deactivate_count_++;
-				if (solid_ptr->deactivate_count_ > config_.deactivate_count) {
-					int j;
-					for (j = static_cast<int>(solid_ptr->constraints_.size()) - 1; j >= 0; --j) {
-						auto * con = solid_ptr->constraints_[j];
-						auto * start = con->start_solid_.get();
-						auto * end = con->end_solid_.get();
-						// Stay awake while the constraint is loaded — otherwise both
-						// endpoints can sleep at non-equilibrium and freeze the system.
-						// is_loaded's argument is a *distance* tolerance (how far the
-						// constraint may sit from rest and still count as unloaded), so
-						// it must be a small length — epsilon, not deactivate_speed.
-						// deactivate_speed is a velocity; feeding it here let a spring
-						// freeze a full deactivate_speed away from rest (e.g. 0.2 m
-						// past a 2 m rest length) before its endpoints went to sleep.
-						if (con->is_loaded(config_.epsilon))
-							break;
-						// Never deactivate a body constrained to a static/infinite-mass
-						// body — the constraint represents a persistent external force
-						// (e.g. spring anchored to the world).
-						if (start != solid_ptr) {
-							if (start->mass_ == solid<T, Q>::infinite_mass())
-								break;
-							if (start->active_ && start->deactivate_count_ <= config_.deactivate_count)
-								break;
-						} else if (end) {
-							if (end->mass_ == solid<T, Q>::infinite_mass())
-								break;
-							if (end->active_ && end->deactivate_count_ <= config_.deactivate_count)
-								break;
-						}
-					}
-					if (j < 0)
-						solid_ptr->deactivate();
-				}
+				if (solid_ptr->deactivate_count_ > config_.deactivate_count && joints_allow_sleep(solid_ptr))
+					sleep_with_partners(solid_ptr);
 			} else {
 				solid_ptr->deactivate_count_ = 0;
 			}
@@ -1750,6 +1921,53 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 			solid_ptr->deactivate_count_ = 0;
 		}
 	}
+}
+
+// Whether s's constraints let it sleep. Not while one is loaded, or otherwise both
+// endpoints can sleep at non-equilibrium and freeze the system. (is_loaded's argument is
+// a distance tolerance, how far the constraint may sit from rest and still count as
+// unloaded, so it is epsilon, not deactivate_speed: that is a velocity, and fed here it
+// let a spring freeze a full deactivate_speed away from rest, 0.2 m past a 2 m rest
+// length, before its endpoints went to sleep.) Never when constrained to an
+// infinite-mass body: the constraint is a persistent external force, a spring anchored
+// to the world. And only when each partner is asleep or has itself been at rest for
+// deactivate_count ticks.
+template <typename T, typename Q> bool simulator<T, Q>::joints_allow_sleep(const solid<T, Q> * s) const {
+	for (const auto * con : s->constraints_) {
+		if (con->is_loaded(config_.epsilon))
+			return false;
+		const solid<T, Q> * other = con->start_solid_.get() != s ? con->start_solid_.get() : con->end_solid_.get();
+		if (!other)
+			continue;
+		if (other->mass_ == solid<T, Q>::infinite_mass())
+			return false;
+		if (other->active_ && other->deactivate_count_ <= config_.deactivate_count)
+			return false;
+	}
+	return true;
+}
+
+// Put s to sleep together with every awake body its constraints join it to, directly or
+// through others, as they wake together (solid::activate) — or, if any of them is not
+// ready, none of them yet. A body that slept alone would hold its awake partner to a
+// frozen one, and the partner, pressed between that and whatever it rests on, can rock
+// against it for ever.
+template <typename T, typename Q> void simulator<T, Q>::sleep_with_partners(solid<T, Q> * s) {
+	auto & group = sleep_group_;
+	group.clear();
+	group.push_back(s);
+	for (size_t i = 0; i < group.size(); ++i) {
+		for (auto * con : group[i]->constraints_) {
+			solid<T, Q> * other = con->start_solid_.get() != group[i] ? con->start_solid_.get() : con->end_solid_.get();
+			if (!other || !other->active_ || std::find(group.begin(), group.end(), other) != group.end())
+				continue;
+			if (other->deactivate_count_ <= config_.deactivate_count || !joints_allow_sleep(other))
+				return;
+			group.push_back(other);
+		}
+	}
+	for (auto * b : group)
+		b->deactivate();
 }
 
 // Speculative Pass A: integrate velocity (semi-implicit Euler) and discover
@@ -3233,7 +3451,9 @@ void simulator<T, Q>::solve_contacts(T dt, bool has_speculative) {
 	// mutable velocity state into one dense array and let pairs address it by
 	// index, avoiding scattered solid loads/stores in every GS iteration.
 	const int nsolids = static_cast<int>(solids_.size());
-	solver_bodies_.resize(static_cast<size_t>(nsolids) + 1);
+	// One slot past the static world's is scratch: the coloured order's manifold
+	// blocks store a side that is held still there, and nothing reads it.
+	solver_bodies_.resize(static_cast<size_t>(nsolids) + 2);
 	for (int i = 0; i < nsolids; ++i) {
 		auto * s = solids_[i].get();
 		s->solver_body_index_ = i;
@@ -3820,9 +4040,79 @@ void simulator<T, Q>::warm_start_contacts() {
 	}
 }
 
+// One visit of a pair's normal row: the sequential sweep makes it in pair order, the
+// coloured one colour by colour (see iterate_contacts_coloured).
+template <typename T, typename Q>
+HOP_FORCE_INLINE void simulator<T, Q>::normal_visit(contact_pair & p) {
+	if (p.eff_n <= T {})
+		return;
+	solve_normal(p, p.inv_ma, p.inv_mb, p.eff_n);
+}
+
+// One visit of a pair's friction: Coulomb stick/slip on the linear path, the fixed
+// rows on the angular one.
+template <typename T, typename Q>
+HOP_FORCE_INLINE void simulator<T, Q>::friction_visit(contact_pair & p) {
+	const T zero_val {};
+	if (p.eff_n <= zero_val)
+		return;
+	if (p.accum_n <= zero_val || (p.mu_s <= zero_val && p.mu_d <= zero_val)) {
+		// No normal load, no grip: take back whatever the warm start applied.
+		if (p.friction_rows) {
+			sync_friction_rows<T>(p);
+			p.at1 = p.at2 = zero_val;
+		}
+		if (!is_zero(p.accum_t)) {
+			vec3<T> undo;
+			neg(undo, p.accum_t);
+			p.accum_t.reset();
+			apply_pair_impulse(p, undo, p.inv_ma, p.inv_mb);
+		}
+		return;
+	}
+	vec3<T> vrel;
+	contact_point_vrel(p, vrel);  // (v + ω×r) at the contact, or v_b−v_a+v_bias on the linear path
+	if (p.has_angular) {
+		solve_friction_rows(p, vrel);
+		return;
+	}
+	T vn = dot(vrel, p.normal);
+	vec3<T> vn_vec;
+	mul(vn_vec, p.normal, vn);
+	vec3<T> vt;
+	sub(vt, vrel, vn_vec);  // tangential relative velocity
+	// λ_t = −v_t / m_t, m_t = inv_m_sum on the linear path.
+	vec3<T> lambda_t;
+	mul(lambda_t, vt, p.friction_scale);
+	vec3<T> new_accum_t;
+	add(new_accum_t, p.accum_t, lambda_t);
+	// Coulomb stick/slip: the contact holds (static) as long as the
+	// tangential impulse needed to cancel sliding stays within the
+	// static cone mu_s·N. Once that's exceeded the contact slips and
+	// friction drops to the kinetic cone mu_d·N. The `max_d < mag` guard
+	// scales down only — it skips the degenerate mu_d > mu_s case, which
+	// would otherwise scale the impulse *up* and inject energy.
+	T mag = length(new_accum_t);
+	T max_s = p.mu_s * p.accum_n;
+	if (mag > max_s && mag > zero_val) {
+		T max_d = p.mu_d * p.accum_n;
+		if (max_d < mag)
+			mul(new_accum_t, max_d / mag);
+	}
+	vec3<T> delta;
+	sub(delta, new_accum_t, p.accum_t);
+	p.accum_t.set(new_accum_t);
+	if (!is_zero(delta)) {
+		apply_pair_impulse(p, delta, p.inv_ma, p.inv_mb);
+	}
+}
+
 template <typename T, typename Q>
 void simulator<T, Q>::iterate_contacts() {
-	const T zero_val {};
+	if (config_.contact_order == solver_order::coloured) {
+		iterate_contacts_coloured();
+		return;
+	}
 	const bool flip = (current_tick_ & 1) != 0;
 	// --- 4. Gauss–Seidel sweeps ---
 	// Each iteration solves the normal constraint (clamped accumulated
@@ -3845,12 +4135,8 @@ void simulator<T, Q>::iterate_contacts() {
 		// Normal sweep (flip direction each tick — see the build-loop comment).
 		// eff_n == inv_m_sum on the non-angular path, so the guard/solve are
 		// bit-identical there; the angular path folds in the lever-arm mass.
-		for (int k = 0; k < npairs; ++k) {
-			auto & p = contact_pairs_[flip ? npairs - 1 - k : k];
-			if (p.eff_n <= zero_val)
-				continue;
-			solve_normal(p, p.inv_ma, p.inv_mb, p.eff_n);
-		}
+		for (int k = 0; k < npairs; ++k)
+			normal_visit(contact_pairs_[flip ? npairs - 1 - k : k]);
 		// Joint sweep, between the normal and friction sweeps rather than in a pass of
 		// its own: a pinned limb resting on a floor converges only if the joint and the
 		// contact are solved against each other. Two separate passes fight, each undoing
@@ -3858,60 +4144,711 @@ void simulator<T, Q>::iterate_contacts() {
 		// and the joint's correction together.
 		solve_joints();
 		// Friction sweep (same per-tick flip)
-		for (int k = 0; k < npairs; ++k) {
-			auto & p = contact_pairs_[flip ? npairs - 1 - k : k];
-			if (p.eff_n <= zero_val)
-				continue;
-			if (p.accum_n <= zero_val || (p.mu_s <= zero_val && p.mu_d <= zero_val)) {
-				// No normal load, no grip: take back whatever the warm start applied.
-				if (p.friction_rows) {
-					sync_friction_rows<T>(p);
-					p.at1 = p.at2 = zero_val;
+		for (int k = 0; k < npairs; ++k)
+			friction_visit(contact_pairs_[flip ? npairs - 1 - k : k]);
+	}
+}
+
+// --- 4, coloured ---
+// The same sweeps, the same visits (normal_visit, friction_visit), in another order:
+// colour by colour, where no two contacts of a colour share a body the solve writes. A
+// colour's visits are then independent, and the order within a colour makes no
+// difference, so in float the linear contacts of a colour (neither body rotates) are
+// solved a SIMD width at a time, each lane doing what normal_visit and friction_visit
+// would. Contacts with a rotating body are coloured and solved a manifold at a time, in
+// Jacobian form, from blocks built once per tick (see build_rot_blocks and
+// rot_normal_blocks), a SIMD width of manifolds at once in float. Every width, and no
+// SIMD at all, gives the same result.
+template <typename T, typename Q>
+void simulator<T, Q>::iterate_contacts_coloured() {
+	bool wide_rows = false;
+#if HOP_WIDE_LANES > 0
+	wide_rows = std::is_same_v<T, float>;
+#endif
+	build_colouring(wide_rows);
+	auto & c = colouring_;
+	const bool flip = (current_tick_ & 1) != 0;
+	auto each_colour = [&](auto && visit) {
+		for (int cc = 0; cc <= colour_overflow; ++cc) {
+			const int col = flip ? colour_overflow - cc : cc;
+			visit(col);
+		}
+	};
+	// The scalar visits work on copies of their pairs laid out in visiting order. A
+	// colour's pairs are scattered through contact_pairs_, and a sweep that hops between
+	// them misses the cache far more than one that reads them in a row: on a deep pile
+	// that made the coloured order a third slower than the sequential one in fixed point.
+	// The visits and their order are the same either way, so the results are too.
+	const int nscalar = c.scalar_start[colour_overflow + 1];
+	c.ordered.resize(static_cast<size_t>(nscalar));
+	for (int i = 0; i < nscalar; ++i)
+		c.ordered[i] = contact_pairs_[c.scalar_pairs[i]];
+	auto scalar_run = [&](int col, auto && visit) {
+		const int b = c.scalar_start[col], e = c.scalar_start[col + 1];
+		for (int k = 0; k < e - b; ++k) // in turn, flipped as the sequential sweep is: overflow contacts may share bodies
+			visit(c.ordered[flip ? e - 1 - k : b + k]);
+	};
+	for (int iter = 0; iter < config_.solver_iterations; ++iter) {
+		each_colour([&](int col) {
+			wide_normal_rows(c.wide_start[col], c.wide_start[col + 1]);
+			scalar_run(col, [&](contact_pair & p) { normal_visit(p); });
+			rot_sweep(false, col, flip);
+		});
+		solve_joints(); // between the sweeps, as in the sequential order
+		each_colour([&](int col) {
+			wide_friction_rows(c.wide_start[col], c.wide_start[col + 1]);
+			scalar_run(col, [&](contact_pair & p) { friction_visit(p); });
+			rot_sweep(true, col, flip);
+		});
+	}
+	for (int i = 0; i < nscalar; ++i)
+		contact_pairs_[c.scalar_pairs[i]] = c.ordered[i];
+	// The manifold blocks held their rows' accumulators; hand them back, in block order.
+	for (int col = 0; col <= colour_overflow; ++col) {
+		const int w = col < colour_overflow ? rot_lanes::width : 1;
+		for (int r = c.rot_run_start[col]; r < c.rot_run_start[col + 1]; ++r) {
+			const auto & run = c.rot_runs[r];
+			for (int lane = 0; lane < run.n; ++lane) {
+				const T * d = c.rot_data.data() + c.rot_origin + run.data + lane / w * rot_stride(run.k) * w + lane % w;
+				const int first = c.rot_first[run.lane + lane];
+				for (int q = 0; q < run.k; ++q) {
+					auto & p = contact_pairs_[first + q];
+					p.accum_n = d[(rot_normal_at(q) + rn_acc) * w];
+					if (p.friction_rows) {
+						p.at1 = d[(rot_friction_at(run.k, q) + rf_at1) * w];
+						p.at2 = d[(rot_friction_at(run.k, q) + rf_at2) * w];
+					}
 				}
-				if (!is_zero(p.accum_t)) {
-					vec3<T> undo;
-					neg(undo, p.accum_t);
-					p.accum_t.reset();
-					apply_pair_impulse(p, undo, p.inv_ma, p.inv_mb);
-				}
-				continue;
-			}
-			vec3<T> vrel;
-			contact_point_vrel(p, vrel);  // (v + ω×r) at the contact, or v_b−v_a+v_bias on the linear path
-			if (p.has_angular) {
-				solve_friction_rows(p, vrel);
-				continue;
-			}
-			T vn = dot(vrel, p.normal);
-			vec3<T> vn_vec;
-			mul(vn_vec, p.normal, vn);
-			vec3<T> vt;
-			sub(vt, vrel, vn_vec);  // tangential relative velocity
-			// λ_t = −v_t / m_t, m_t = inv_m_sum on the linear path.
-			vec3<T> lambda_t;
-			mul(lambda_t, vt, p.friction_scale);
-			vec3<T> new_accum_t;
-			add(new_accum_t, p.accum_t, lambda_t);
-			// Coulomb stick/slip: the contact holds (static) as long as the
-			// tangential impulse needed to cancel sliding stays within the
-			// static cone mu_s·N. Once that's exceeded the contact slips and
-			// friction drops to the kinetic cone mu_d·N. The `max_d < mag` guard
-			// scales down only — it skips the degenerate mu_d > mu_s case, which
-			// would otherwise scale the impulse *up* and inject energy.
-			T mag = length(new_accum_t);
-			T max_s = p.mu_s * p.accum_n;
-			if (mag > max_s && mag > zero_val) {
-				T max_d = p.mu_d * p.accum_n;
-				if (max_d < mag)
-					mul(new_accum_t, max_d / mag);
-			}
-			vec3<T> delta;
-			sub(delta, new_accum_t, p.accum_t);
-			p.accum_t.set(new_accum_t);
-			if (!is_zero(delta)) {
-				apply_pair_impulse(p, delta, p.inv_ma, p.inv_mb);
 			}
 		}
+	}
+	// The wide rows held their contacts' accumulators; hand them back.
+	if (c.rows > 0) {
+		const float * acc = c.wide.data() + wf_acc * c.rows;
+		const float * tx = c.wide.data() + wf_tx * c.rows;
+		const float * ty = c.wide.data() + wf_ty * c.rows;
+		const float * tz = c.wide.data() + wf_tz * c.rows;
+		for (int i = 0; i < c.rows; ++i) {
+			if (c.wide_pair[i] < 0)
+				continue;
+			if constexpr (std::is_same_v<T, float>) {
+				auto & p = contact_pairs_[c.wide_pair[i]];
+				p.accum_n = acc[i];
+				p.accum_t.set(tx[i], ty[i], tz[i]);
+			}
+		}
+	}
+}
+
+// Greedy colouring in pair order (canonical, so the colouring is too): each contact
+// takes the lowest colour that neither of its written bodies' other contacts hold, a
+// rotating contact's whole manifold (the rows after it with the same pair and normal,
+// up to four) along with it. A
+// body is written if any contact moves it (finite mass, or spin), and it conflicts in
+// every contact it is in, including one where it is held still: a contact must not read
+// a body that another contact of its colour writes, or its result would depend on which
+// of them a SIMD width happened to put first.
+template <typename T, typename Q>
+void simulator<T, Q>::build_colouring(bool wide_rows) {
+	auto & c = colouring_;
+	const int npairs = static_cast<int>(contact_pairs_.size());
+	const int nbodies = static_cast<int>(solver_bodies_.size());
+	c.written.assign(static_cast<size_t>(nbodies), 0);
+	for (const auto & p : contact_pairs_) {
+		if (p.eff_n <= T {})
+			continue;
+		if (p.inv_ma > T {} || p.a_rotates)
+			c.written[p.index_a] = 1;
+		if (p.inv_mb > T {} || p.b_rotates)
+			c.written[p.index_b] = 1;
+	}
+	c.taken.assign(static_cast<size_t>(nbodies), 0);
+	c.colour.resize(static_cast<size_t>(npairs));
+	int scalar_n[colour_overflow + 1] = {};
+	int wide_n[colour_overflow + 1] = {};
+	c.rot.clear();
+	for (int k = 0; k < npairs; ++k) {
+		const auto & p = contact_pairs_[k];
+		if (p.eff_n <= T {}) { // normal_visit and friction_visit skip it
+			c.colour[k] = -1;
+			continue;
+		}
+		const bool wa = c.written[p.index_a] != 0, wb = c.written[p.index_b] != 0;
+		uint64_t held = 0;
+		if (wa) held |= c.taken[p.index_a];
+		if (wb) held |= c.taken[p.index_b];
+		int col = 0;
+		while (col < colour_overflow && ((held >> col) & 1))
+			++col;
+		if (col < colour_overflow) {
+			if (wa) c.taken[p.index_a] |= uint64_t(1) << col;
+			if (wb) c.taken[p.index_b] |= uint64_t(1) << col;
+		}
+		if (p.has_angular) {
+			// A rotating contact takes its whole manifold into this colour: the rows that
+			// follow it for the same pair with the same normal, up to four.
+			int len = 1;
+			while (len < 4 && k + len < npairs) {
+				const auto & r = contact_pairs_[k + len];
+				if (!r.has_angular || r.eff_n <= T {} || r.index_a != p.index_a || r.index_b != p.index_b ||
+				    !(r.normal == p.normal))
+					break;
+				++len;
+			}
+			c.rot.push_back({ k, len, col });
+			for (int q = 0; q < len; ++q) {
+				c.colour[k + q] = -1; // solved in the manifold blocks
+				// A row without friction rows (it has no friction) took a carried
+				// tangential impulse in the warm start; take it back now, as its first
+				// friction visit would. Its manifold's blocks carry no friction for it.
+				auto & r = contact_pairs_[k + q];
+				if (!r.friction_rows && !is_zero(r.accum_t)) {
+					vec3<T> undo;
+					neg(undo, r.accum_t);
+					r.accum_t.reset();
+					apply_pair_impulse(r, undo, r.inv_ma, r.inv_mb);
+				}
+			}
+			k += len - 1;
+			continue;
+		}
+		const bool wide = wide_rows && col < colour_overflow;
+		c.colour[k] = col + (wide ? 64 : 0);
+		++(wide ? wide_n : scalar_n)[col];
+	}
+	c.scalar_start.resize(colour_overflow + 2);
+	c.wide_start.resize(colour_overflow + 2);
+	c.scalar_start[0] = c.wide_start[0] = 0;
+	for (int col = 0; col <= colour_overflow; ++col) {
+		c.scalar_start[col + 1] = c.scalar_start[col] + scalar_n[col];
+		c.wide_start[col + 1] = c.wide_start[col] + ((wide_n[col] + 7) & ~7); // whole chunks at every width
+	}
+	c.rows = c.wide_start[colour_overflow + 1];
+	c.scalar_pairs.resize(static_cast<size_t>(c.scalar_start[colour_overflow + 1]));
+	c.fill.resize(2 * (colour_overflow + 1));
+	for (int col = 0; col <= colour_overflow; ++col) {
+		c.fill[col] = c.scalar_start[col];
+		c.fill[colour_overflow + 1 + col] = c.wide_start[col];
+	}
+	if constexpr (std::is_same_v<T, float>) {
+		// Padding rows are inert: they read the static world's slot (never written) and
+		// write nothing, having no inverse mass.
+		const int static_off = static_cast<int>(static_world_.solver_body_index_ * sizeof(solver_body));
+		c.wide_pair.assign(static_cast<size_t>(c.rows), -1);
+		c.wide_off_a.assign(static_cast<size_t>(c.rows), static_off);
+		c.wide_off_b.assign(static_cast<size_t>(c.rows), static_off);
+		c.wide.assign(static_cast<size_t>(c.rows) * wf_count, 0.0f);
+		float * eff = c.wide.data() + wf_eff * c.rows;
+		for (int i = 0; i < c.rows; ++i)
+			eff[i] = 1.0f;
+	}
+	for (int k = 0; k < npairs; ++k) {
+		const int code = c.colour[k];
+		if (code < 0)
+			continue;
+		if (code < 64) {
+			c.scalar_pairs[c.fill[code]++] = k;
+			continue;
+		}
+		if constexpr (std::is_same_v<T, float>) {
+			const auto & p = contact_pairs_[k];
+			const int i = c.fill[colour_overflow + 1 + (code - 64)]++;
+			c.wide_pair[i] = k;
+			c.wide_off_a[i] = static_cast<int>(p.index_a * sizeof(solver_body));
+			c.wide_off_b[i] = static_cast<int>(p.index_b * sizeof(solver_body));
+			float * w = c.wide.data();
+			const int n = c.rows;
+			w[wf_nx * n + i] = p.normal.x;
+			w[wf_ny * n + i] = p.normal.y;
+			w[wf_nz * n + i] = p.normal.z;
+			w[wf_bx * n + i] = p.v_bias.x;
+			w[wf_by * n + i] = p.v_bias.y;
+			w[wf_bz * n + i] = p.v_bias.z;
+			w[wf_acc * n + i] = p.accum_n;
+			w[wf_target * n + i] = p.target;
+			w[wf_eff * n + i] = p.eff_n;
+			w[wf_ima * n + i] = p.inv_ma;
+			w[wf_imb * n + i] = p.inv_mb;
+			w[wf_tx * n + i] = p.accum_t.x;
+			w[wf_ty * n + i] = p.accum_t.y;
+			w[wf_tz * n + i] = p.accum_t.z;
+			w[wf_fs * n + i] = p.friction_scale;
+			w[wf_mus * n + i] = p.mu_s;
+			w[wf_mud * n + i] = p.mu_d;
+		}
+	}
+	build_rot_blocks();
+}
+
+// normal_visit for the wide rows [begin, end), a SIMD width at a time. Each lane is
+// solve_normal on the linear path, operation for operation: vrel = (v_b − v_a) + v_bias,
+// vn = dot(vrel, n), λ = (target − vn) / eff_n, the accumulator clamped at 0, and the
+// change, if nonzero, applied through apply_linear to each side that has inverse mass.
+template <typename T, typename Q>
+void simulator<T, Q>::wide_normal_rows(int begin, int end) {
+#if HOP_WIDE_LANES > 0
+	if constexpr (std::is_same_v<T, float>) {
+		using L = wide::lanes;
+		using V = L::vec;
+		auto & c = colouring_;
+		char * base = reinterpret_cast<char *>(solver_bodies_.data());
+		float * w = c.wide.data();
+		const int n = c.rows;
+		const V zero = L::zero();
+		for (int i = begin; i < end; i += L::width) {
+			const int * oa = &c.wide_off_a[i];
+			const int * ob = &c.wide_off_b[i];
+			const V ax = L::gather(base, oa), ay = L::gather(base + 4, oa), az = L::gather(base + 8, oa);
+			const V bx = L::gather(base, ob), by = L::gather(base + 4, ob), bz = L::gather(base + 8, ob);
+			const V nx = L::load(w + wf_nx * n + i), ny = L::load(w + wf_ny * n + i), nz = L::load(w + wf_nz * n + i);
+			const V rx = L::add(L::sub(bx, ax), L::load(w + wf_bx * n + i));
+			const V ry = L::add(L::sub(by, ay), L::load(w + wf_by * n + i));
+			const V rz = L::add(L::sub(bz, az), L::load(w + wf_bz * n + i));
+			const V vn = L::add(L::add(L::mul(rx, nx), L::mul(ry, ny)), L::mul(rz, nz));
+			const V lambda = L::div(L::sub(L::load(w + wf_target * n + i), vn), L::load(w + wf_eff * n + i));
+			const V old = L::load(w + wf_acc * n + i);
+			V acc = L::add(old, lambda);
+			acc = L::select(L::lt(acc, zero), zero, acc);
+			L::store(w + wf_acc * n + i, acc);
+			const V e = L::sub(acc, old);
+			const V changed = L::ne(e, zero);
+			const V dx = L::mul(nx, e), dy = L::mul(ny, e), dz = L::mul(nz, e);
+			const V ima = L::load(w + wf_ima * n + i), imb = L::load(w + wf_imb * n + i);
+			write_lanes<L>(base, oa, L::and_(changed, L::gt(ima, zero)), ax, ay, az, dx, dy, dz, L::neg(ima));
+			write_lanes<L>(base, ob, L::and_(changed, L::gt(imb, zero)), bx, by, bz, dx, dy, dz, imb);
+		}
+		return;
+	}
+#endif
+	(void)begin;
+	(void)end;
+}
+
+// friction_visit for the wide rows [begin, end) on the linear path: the no-load
+// release, Coulomb stick/slip in the static and kinetic cones, and the change applied if
+// nonzero, each lane operation for operation as friction_visit.
+template <typename T, typename Q>
+void simulator<T, Q>::wide_friction_rows(int begin, int end) {
+#if HOP_WIDE_LANES > 0
+	if constexpr (std::is_same_v<T, float>) {
+		using L = wide::lanes;
+		using V = L::vec;
+		auto & c = colouring_;
+		char * base = reinterpret_cast<char *>(solver_bodies_.data());
+		float * w = c.wide.data();
+		const int n = c.rows;
+		const V zero = L::zero();
+		for (int i = begin; i < end; i += L::width) {
+			const int * oa = &c.wide_off_a[i];
+			const int * ob = &c.wide_off_b[i];
+			const V acc = L::load(w + wf_acc * n + i);
+			const V mus = L::load(w + wf_mus * n + i), mud = L::load(w + wf_mud * n + i);
+			const V otx = L::load(w + wf_tx * n + i), oty = L::load(w + wf_ty * n + i), otz = L::load(w + wf_tz * n + i);
+			// No normal load or no grip: release whatever the warm start applied.
+			const V release = L::or_(L::le(acc, zero), L::and_(L::le(mus, zero), L::le(mud, zero)));
+			const V held = L::or_(L::or_(L::ne(otx, zero), L::ne(oty, zero)), L::ne(otz, zero)); // !is_zero(accum_t)
+			const V ax = L::gather(base, oa), ay = L::gather(base + 4, oa), az = L::gather(base + 8, oa);
+			const V bx = L::gather(base, ob), by = L::gather(base + 4, ob), bz = L::gather(base + 8, ob);
+			const V nx = L::load(w + wf_nx * n + i), ny = L::load(w + wf_ny * n + i), nz = L::load(w + wf_nz * n + i);
+			const V rx = L::add(L::sub(bx, ax), L::load(w + wf_bx * n + i));
+			const V ry = L::add(L::sub(by, ay), L::load(w + wf_by * n + i));
+			const V rz = L::add(L::sub(bz, az), L::load(w + wf_bz * n + i));
+			const V vn = L::add(L::add(L::mul(rx, nx), L::mul(ry, ny)), L::mul(rz, nz));
+			const V fs = L::load(w + wf_fs * n + i);
+			// new = accum_t + (vrel − n·vn)·friction_scale
+			V tx = L::add(otx, L::mul(L::sub(rx, L::mul(nx, vn)), fs));
+			V ty = L::add(oty, L::mul(L::sub(ry, L::mul(ny, vn)), fs));
+			V tz = L::add(otz, L::mul(L::sub(rz, L::mul(nz, vn)), fs));
+			const V mag = L::sqrt(L::add(L::add(L::mul(tx, tx), L::mul(ty, ty)), L::mul(tz, tz)));
+			const V max_d = L::mul(mud, acc);
+			const V slip = L::and_(L::and_(L::gt(mag, L::mul(mus, acc)), L::gt(mag, zero)), L::lt(max_d, mag));
+			const V scale = L::div(max_d, mag);
+			tx = L::select(slip, L::mul(tx, scale), tx);
+			ty = L::select(slip, L::mul(ty, scale), ty);
+			tz = L::select(slip, L::mul(tz, scale), tz);
+			const V dx = L::select(release, L::neg(otx), L::sub(tx, otx));
+			const V dy = L::select(release, L::neg(oty), L::sub(ty, oty));
+			const V dz = L::select(release, L::neg(otz), L::sub(tz, otz));
+			// A released accumulator is reset to zero, one already zero is left as it is.
+			const V cleared = L::and_(release, held);
+			L::store(w + wf_tx * n + i, L::select(release, L::select(cleared, zero, otx), tx));
+			L::store(w + wf_ty * n + i, L::select(release, L::select(cleared, zero, oty), ty));
+			L::store(w + wf_tz * n + i, L::select(release, L::select(cleared, zero, otz), tz));
+			const V changed = L::or_(L::or_(L::ne(dx, zero), L::ne(dy, zero)), L::ne(dz, zero)); // !is_zero(delta)
+			const V ima = L::load(w + wf_ima * n + i), imb = L::load(w + wf_imb * n + i);
+			write_lanes<L>(base, oa, L::and_(changed, L::gt(ima, zero)), ax, ay, az, dx, dy, dz, L::neg(ima));
+			write_lanes<L>(base, ob, L::and_(changed, L::gt(imb, zero)), bx, by, bz, dx, dy, dz, imb);
+		}
+		return;
+	}
+#endif
+	(void)begin;
+	(void)end;
+}
+
+// The rotating manifolds' blocks, rebuilt each tick from the prepared pairs: the
+// Jacobian of each row in the form the sweeps want it (r×n and I⁻¹(r×n) per body for the
+// normal, the lever arms and I⁻¹(r×t) per body for the two friction rows), so a visit is
+// a fixed sequence of multiplies and adds with no branch. A side that neither moves nor
+// spins has zero in all of them; one with a kinematic spin keeps its r×n and lever arm,
+// so the spin it is given carries the other body, and zero responses, so it takes none.
+// Every block is padded to a whole lane width with inert lanes (all zero, reading the
+// static world's state and writing a scratch slot), so a lane width never changes which
+// manifolds share a block in a way the results could see: no two lanes of a colour
+// write a body another lane reads.
+template <typename T, typename Q>
+void simulator<T, Q>::build_rot_blocks() {
+	auto & c = colouring_;
+	c.rot_runs.clear();
+	c.rot_run_start.assign(colour_overflow + 2, 0);
+	if (c.rot.empty())
+		return;
+	constexpr int W = rot_lanes::width;
+	int count[colour_overflow][4] = {};
+	for (const auto & m : c.rot)
+		if (m.colour < colour_overflow)
+			++count[m.colour][m.k - 1];
+
+	// Layout: per ordinary colour, a run of blocks for each manifold size present; then
+	// a one-lane run per overflow manifold, in pair order.
+	c.rot_runs.reserve(colour_overflow * 4); // the ordinary colours' bound: a run per colour and size
+	int run_of[colour_overflow][4];
+	int data = 0, lanes = 0;
+	for (int col = 0; col < colour_overflow; ++col) {
+		c.rot_run_start[col] = static_cast<int>(c.rot_runs.size());
+		for (int k = 1; k <= 4; ++k) {
+			const int n = count[col][k - 1];
+			run_of[col][k - 1] = static_cast<int>(c.rot_runs.size());
+			if (n == 0)
+				continue;
+			const int blocks = (n + W - 1) / W;
+			c.rot_runs.push_back({ k, n, blocks, data, lanes });
+			data += blocks * rot_stride(k) * W;
+			lanes += blocks * W;
+		}
+	}
+	c.rot_run_start[colour_overflow] = static_cast<int>(c.rot_runs.size());
+	for (const auto & m : c.rot) {
+		if (m.colour < colour_overflow)
+			continue;
+		c.rot_runs.push_back({ m.k, 1, 1, data, lanes });
+		data += rot_stride(m.k);
+		++lanes;
+	}
+	c.rot_run_start[colour_overflow + 1] = static_cast<int>(c.rot_runs.size());
+
+	// Room to start the blocks on a 64-byte boundary. Every field of every lane is
+	// written below, so a vector that does not grow is not cleared.
+	c.rot_data.resize(static_cast<size_t>(data) + 64 / sizeof(T) + 1);
+	const auto addr = reinterpret_cast<uintptr_t>(c.rot_data.data());
+	const size_t mis = (64 - addr % 64) % 64;
+	c.rot_origin = addr % sizeof(T) == 0 && mis % sizeof(T) == 0 ? mis / sizeof(T) : 0;
+	c.rot_offs.resize(static_cast<size_t>(lanes) * 4);
+	c.rot_first.resize(static_cast<size_t>(lanes));
+	T * const blocks = c.rot_data.data() + c.rot_origin;
+
+	// The inert lanes that pad each ordinary run to whole blocks: they read the static
+	// world's slot and write the scratch one past it (see solve_contacts).
+	const int static_off = static_cast<int>(static_world_.solver_body_index_ * sizeof(solver_body));
+	const int sink_off = static_off + static_cast<int>(sizeof(solver_body));
+	for (int r = 0; r < c.rot_run_start[colour_overflow]; ++r) {
+		const auto & run = c.rot_runs[r];
+		for (int lane = run.n; lane < run.blocks * W; ++lane) {
+			const int block = lane / W, j = lane % W;
+			T * d = blocks + run.data + block * rot_stride(run.k) * W + j;
+			for (int f = 0; f < rot_stride(run.k); ++f)
+				d[f * W] = T {};
+			int * o = c.rot_offs.data() + 4 * (run.lane + block * W) + j;
+			o[0] = o[W] = static_off;
+			o[2 * W] = o[3 * W] = sink_off;
+		}
+	}
+	int next[colour_overflow][4] = {};
+	int over_run = c.rot_run_start[colour_overflow];
+	for (const auto & m : c.rot) {
+		if (m.colour < colour_overflow) {
+			const auto & run = c.rot_runs[run_of[m.colour][m.k - 1]];
+			const int lane = next[m.colour][m.k - 1]++;
+			const int block = lane / W, j = lane % W;
+			c.rot_first[run.lane + lane] = m.first;
+			rot_fill<W>(m, blocks + run.data + block * rot_stride(m.k) * W + j,
+			            c.rot_offs.data() + 4 * (run.lane + block * W) + j, sink_off);
+		} else {
+			const auto & run = c.rot_runs[over_run++];
+			c.rot_first[run.lane] = m.first;
+			rot_fill<1>(m, blocks + run.data, c.rot_offs.data() + 4 * run.lane, sink_off);
+		}
+	}
+}
+
+// One manifold's lane of its block: every field, the unused ones zero.
+template <typename T, typename Q>
+template <int W>
+void simulator<T, Q>::rot_fill(const typename colouring::rot_manifold & m, T * d, int * o, int sink_off) const {
+	auto put = [d](int field, T v) { d[field * W] = v; };
+	auto put3 = [d](int field, const vec3<T> & v) {
+		d[field * W] = v.x;
+		d[(field + 1) * W] = v.y;
+		d[(field + 2) * W] = v.z;
+	};
+	const vec3<T> none;
+	const auto & p0 = contact_pairs_[m.first];
+	o[0] = static_cast<int>(p0.index_a * sizeof(solver_body));
+	o[W] = static_cast<int>(p0.index_b * sizeof(solver_body));
+	o[2 * W] = p0.inv_ma > T {} || p0.a_rotates ? o[0] : sink_off;
+	o[3 * W] = p0.inv_mb > T {} || p0.b_rotates ? o[W] : sink_off;
+	put3(rh_nx, p0.normal);
+	put(rh_ima, p0.inv_ma);
+	put(rh_imb, p0.inv_mb);
+	const int fh = rot_friction_header(m.k);
+	put3(fh + rfh_t1x, p0.friction_rows ? p0.t1 : none);
+	put3(fh + rfh_t2x, p0.friction_rows ? p0.t2 : none);
+	put(fh + rfh_mus, p0.mu_s);
+	put(fh + rfh_mud, p0.mu_d);
+	const bool lever_a = p0.a_rotates || p0.a_kinematic_carry;
+	const bool lever_b = p0.b_rotates || p0.b_kinematic_carry;
+	for (int q = 0; q < m.k; ++q) {
+		const auto & p = contact_pairs_[m.first + q];
+		const int nb = rot_normal_at(q);
+		vec3<T> rxn;
+		if (lever_a)
+			cross(rxn, p.r_a, p.normal);
+		put3(nb + rn_cax, lever_a ? rxn : none);
+		if (lever_b)
+			cross(rxn, p.r_b, p.normal);
+		put3(nb + rn_cbx, lever_b ? rxn : none);
+		put3(nb + rn_iax, p.a_rotates ? p.ang_n_a : none);
+		put3(nb + rn_ibx, p.b_rotates ? p.ang_n_b : none);
+		put(nb + rn_m, wide::one<T, Q>::inv_mass(p.eff_n));
+		put(nb + rn_target, p.target);
+		put(nb + rn_acc, p.accum_n);
+		const int fb = rot_friction_at(m.k, q);
+		put3(fb + rf_rax, lever_a ? p.r_a : none);
+		put3(fb + rf_rbx, lever_b ? p.r_b : none);
+		if (p.friction_rows) {
+			put3(fb + rf_1ax, p.ang_t1_a); // zero for a side that does not rotate
+			put3(fb + rf_2ax, p.ang_t2_a);
+			put3(fb + rf_1bx, p.ang_t1_b);
+			put3(fb + rf_2bx, p.ang_t2_b);
+			put(fb + rf_k11, p.kt11);
+			put(fb + rf_k12, p.kt12);
+			put(fb + rf_k22, p.kt22);
+			put(fb + rf_at1, p.at1);
+			put(fb + rf_at2, p.at2);
+		} else {
+			for (int f = rf_1ax; f < rf_count; ++f)
+				put(fb + f, T {});
+		}
+	}
+}
+
+// One sweep (normal or friction) over a colour's rotating manifolds. An ordinary
+// colour's blocks are independent, so their order is free; the overflow colour's are
+// solved one at a time in pair order, reversed on the ticks the sequential sweep is.
+template <typename T, typename Q>
+void simulator<T, Q>::rot_sweep(bool friction, int colour, bool flip) {
+	const auto & c = colouring_;
+	const int b = c.rot_run_start[colour], n = c.rot_run_start[colour + 1] - b;
+	if (colour < colour_overflow) {
+		for (int i = 0; i < n; ++i)
+			rot_run_sweep<rot_lanes>(friction, c.rot_runs[b + i], flip);
+	} else {
+		for (int i = 0; i < n; ++i)
+			rot_run_sweep<wide::one<T, Q>>(friction, c.rot_runs[b + (flip ? n - 1 - i : i)], flip);
+	}
+}
+
+template <typename T, typename Q>
+template <typename L>
+void simulator<T, Q>::rot_run_sweep(bool friction, const typename colouring::rot_run & run, bool flip) {
+	auto sweep = [&](auto points) {
+		constexpr int K = decltype(points)::value;
+		if (friction)
+			flip ? rot_friction_blocks<L, K, true>(run) : rot_friction_blocks<L, K, false>(run);
+		else
+			flip ? rot_normal_blocks<L, K, true>(run) : rot_normal_blocks<L, K, false>(run);
+	};
+	switch (run.k) {
+	case 1: sweep(std::integral_constant<int, 1> {}); break;
+	case 2: sweep(std::integral_constant<int, 2> {}); break;
+	case 3: sweep(std::integral_constant<int, 3> {}); break;
+	case 4: sweep(std::integral_constant<int, 4> {}); break;
+	default: break;
+	}
+}
+
+// A lane width of bodies' velocity and spin, from or to the byte offsets in off.
+template <typename T, typename Q>
+template <typename L>
+HOP_FORCE_INLINE void simulator<T, Q>::rot_load_body(const char * base, const int * off, typename L::vec (&v)[3],
+                                                     typename L::svec (&w)[3]) const {
+	if constexpr (L::width == 1) {
+		const solver_body & s = *reinterpret_cast<const solver_body *>(base + off[0]);
+		v[0] = s.velocity.x;
+		v[1] = s.velocity.y;
+		v[2] = s.velocity.z;
+		w[0] = s.angular_velocity.x;
+		w[1] = s.angular_velocity.y;
+		w[2] = s.angular_velocity.z;
+	} else {
+		static_assert(sizeof(solver_body) == 6 * sizeof(float), "the lanes read a body as six floats");
+		typename L::vec r[6];
+		L::load6(base, off, r);
+		v[0] = r[0];
+		v[1] = r[1];
+		v[2] = r[2];
+		w[0] = r[3];
+		w[1] = r[4];
+		w[2] = r[5];
+	}
+}
+
+template <typename T, typename Q>
+template <typename L>
+HOP_FORCE_INLINE void simulator<T, Q>::rot_store_body(char * base, const int * off, const typename L::vec (&v)[3],
+                                                      const typename L::svec (&w)[3]) {
+	if constexpr (L::width == 1) {
+		solver_body & s = *reinterpret_cast<solver_body *>(base + off[0]);
+		s.velocity.set(v[0], v[1], v[2]);
+		s.angular_velocity.set(w[0], w[1], w[2]);
+	} else {
+		const typename L::vec r[6] = { v[0], v[1], v[2], w[0], w[1], w[2] };
+		L::store6(base, off, r);
+	}
+}
+
+// The normal rows of a run of k-point manifolds, a lane width at a time. Each lane loads
+// its two bodies once, solves its points in turn (reversed on flipped ticks, as the
+// sequential sweep visits a manifold's rows), and stores them once:
+//   vn = n·(v_b − v_a) + (r_b×n)·ω_b − (r_a×n)·ω_a
+//   λ  = (target − vn) / k,   the accumulator clamped at 0
+//   v_a −= n·λ/m_a,  v_b += n·λ/m_b,  ω_a −= I_a⁻¹(r_a×n)·λ,  ω_b += I_b⁻¹(r_b×n)·λ
+template <typename T, typename Q>
+template <typename L, int K, bool Flip>
+void simulator<T, Q>::rot_normal_blocks(const typename colouring::rot_run & run) {
+	using V = typename L::vec;
+	using S = typename L::svec;
+	constexpr int W = L::width;
+	constexpr int stride = rot_stride(K) * W;
+	T * d = colouring_.rot_data.data() + colouring_.rot_origin + run.data;
+	const int * o = colouring_.rot_offs.data() + 4 * run.lane;
+	char * base = reinterpret_cast<char *>(solver_bodies_.data());
+	for (int b = 0; b < run.blocks; ++b, d += stride, o += 4 * W) {
+		V va[3], vb[3];
+		S wa[3], wb[3];
+		rot_load_body<L>(base, o, va, wa);
+		rot_load_body<L>(base, o + W, vb, wb);
+		const V nx = L::load(d + rh_nx * W), ny = L::load(d + rh_ny * W), nz = L::load(d + rh_nz * W);
+		const V ima = L::load(d + rh_ima * W), imb = L::load(d + rh_imb * W);
+		for (int i = 0; i < K; ++i) {
+			T * f = d + rot_normal_at(Flip ? K - 1 - i : i) * W;
+			auto ld = [f](int field) { return L::load(f + field * L::width); };
+			const V dx = L::sub(vb[0], va[0]), dy = L::sub(vb[1], va[1]), dz = L::sub(vb[2], va[2]);
+			V vn = L::add(L::add(L::mul(nx, dx), L::mul(ny, dy)), L::mul(nz, dz));
+			const V sb = L::add(L::add(L::mul_spin(wb[0], ld(rn_cbx)), L::mul_spin(wb[1], ld(rn_cby))),
+			                    L::mul_spin(wb[2], ld(rn_cbz)));
+			const V sa = L::add(L::add(L::mul_spin(wa[0], ld(rn_cax)), L::mul_spin(wa[1], ld(rn_cay))),
+			                    L::mul_spin(wa[2], ld(rn_caz)));
+			vn = L::sub(L::add(vn, sb), sa);
+			const V lambda = L::mass(L::sub(ld(rn_target), vn), ld(rn_m));
+			const V old = ld(rn_acc);
+			const V acc = L::max0(L::add(old, lambda));
+			L::store(f + rn_acc * W, acc);
+			const V e = L::sub(acc, old);
+			const V ea = L::mul(e, ima), eb = L::mul(e, imb);
+			va[0] = L::sub(va[0], L::mul(nx, ea));
+			va[1] = L::sub(va[1], L::mul(ny, ea));
+			va[2] = L::sub(va[2], L::mul(nz, ea));
+			vb[0] = L::add(vb[0], L::mul(nx, eb));
+			vb[1] = L::add(vb[1], L::mul(ny, eb));
+			vb[2] = L::add(vb[2], L::mul(nz, eb));
+			wa[0] = L::sub(wa[0], L::spin(ld(rn_iax), e));
+			wa[1] = L::sub(wa[1], L::spin(ld(rn_iay), e));
+			wa[2] = L::sub(wa[2], L::spin(ld(rn_iaz), e));
+			wb[0] = L::add(wb[0], L::spin(ld(rn_ibx), e));
+			wb[1] = L::add(wb[1], L::spin(ld(rn_iby), e));
+			wb[2] = L::add(wb[2], L::spin(ld(rn_ibz), e));
+		}
+		rot_store_body<L>(base, o + 2 * W, va, wa);
+		rot_store_body<L>(base, o + 3 * W, vb, wb);
+	}
+}
+
+// The friction rows of a run of k-point manifolds, as rot_normal_blocks does the normal
+// ones. Per point: the slip of the contact point in the rows' tangents, cancelled in one
+// step by K⁻¹, the 2D accumulator held to the static cone or scaled to the kinetic one,
+// and the change applied through the rows. A point that has lost its load has a cone of
+// zero, so the same steps take back what the warm start gave it, through the rows.
+template <typename T, typename Q>
+template <typename L, int K, bool Flip>
+void simulator<T, Q>::rot_friction_blocks(const typename colouring::rot_run & run) {
+	using V = typename L::vec;
+	using S = typename L::svec;
+	constexpr int W = L::width;
+	constexpr int stride = rot_stride(K) * W;
+	T * d = colouring_.rot_data.data() + colouring_.rot_origin + run.data;
+	const int * o = colouring_.rot_offs.data() + 4 * run.lane;
+	char * base = reinterpret_cast<char *>(solver_bodies_.data());
+	for (int b = 0; b < run.blocks; ++b, d += stride, o += 4 * W) {
+		V va[3], vb[3];
+		S wa[3], wb[3];
+		rot_load_body<L>(base, o, va, wa);
+		rot_load_body<L>(base, o + W, vb, wb);
+		const T * h = d + rot_friction_header(K) * W;
+		const V t1x = L::load(h + rfh_t1x * W), t1y = L::load(h + rfh_t1y * W), t1z = L::load(h + rfh_t1z * W);
+		const V t2x = L::load(h + rfh_t2x * W), t2y = L::load(h + rfh_t2y * W), t2z = L::load(h + rfh_t2z * W);
+		const V mus = L::load(h + rfh_mus * W), mud = L::load(h + rfh_mud * W);
+		const V ima = L::load(d + rh_ima * W), imb = L::load(d + rh_imb * W);
+		for (int i = 0; i < K; ++i) {
+			const int q = Flip ? K - 1 - i : i;
+			const V acc = L::load(d + (rot_normal_at(q) + rn_acc) * W);
+			T * f = d + rot_friction_at(K, q) * W;
+			auto ld = [f](int field) { return L::load(f + field * L::width); };
+			// The contact point's velocity on each body, v + ω×r.
+			const V rax = ld(rf_rax), ray = ld(rf_ray), raz = ld(rf_raz);
+			const V rbx = ld(rf_rbx), rby = ld(rf_rby), rbz = ld(rf_rbz);
+			const V pax = L::add(va[0], L::sub(L::mul_spin(wa[1], raz), L::mul_spin(wa[2], ray)));
+			const V pay = L::add(va[1], L::sub(L::mul_spin(wa[2], rax), L::mul_spin(wa[0], raz)));
+			const V paz = L::add(va[2], L::sub(L::mul_spin(wa[0], ray), L::mul_spin(wa[1], rax)));
+			const V pbx = L::add(vb[0], L::sub(L::mul_spin(wb[1], rbz), L::mul_spin(wb[2], rby)));
+			const V pby = L::add(vb[1], L::sub(L::mul_spin(wb[2], rbx), L::mul_spin(wb[0], rbz)));
+			const V pbz = L::add(vb[2], L::sub(L::mul_spin(wb[0], rby), L::mul_spin(wb[1], rbx)));
+			const V rx = L::sub(pbx, pax), ry = L::sub(pby, pay), rz = L::sub(pbz, paz);
+			const V v1 = L::add(L::add(L::mul(t1x, rx), L::mul(t1y, ry)), L::mul(t1z, rz));
+			const V v2 = L::add(L::add(L::mul(t2x, rx), L::mul(t2y, ry)), L::mul(t2z, rz));
+			const V c1 = ld(rf_at1), c2 = ld(rf_at2);
+			const V k12 = ld(rf_k12);
+			V n1 = L::sub(c1, L::add(L::mul(ld(rf_k11), v1), L::mul(k12, v2)));
+			V n2 = L::sub(c2, L::add(L::mul(k12, v1), L::mul(ld(rf_k22), v2)));
+			// Coulomb: past the static cone μs·N the accumulator is scaled back to the
+			// kinetic one μd·N (only ever down).
+			const V mag = L::hypot(n1, n2);
+			const V max_d = L::mul(mud, acc);
+			const auto slip = L::and_(L::gt(mag, L::mul(mus, acc)), L::gt(mag, max_d));
+			const V scale = L::ratio_or_one(slip, max_d, mag);
+			n1 = L::mul(n1, scale);
+			n2 = L::mul(n2, scale);
+			L::store(f + rf_at1 * W, n1);
+			L::store(f + rf_at2 * W, n2);
+			const V d1 = L::sub(n1, c1), d2 = L::sub(n2, c2);
+			const V px = L::add(L::mul(t1x, d1), L::mul(t2x, d2));
+			const V py = L::add(L::mul(t1y, d1), L::mul(t2y, d2));
+			const V pz = L::add(L::mul(t1z, d1), L::mul(t2z, d2));
+			va[0] = L::sub(va[0], L::mul(px, ima));
+			va[1] = L::sub(va[1], L::mul(py, ima));
+			va[2] = L::sub(va[2], L::mul(pz, ima));
+			vb[0] = L::add(vb[0], L::mul(px, imb));
+			vb[1] = L::add(vb[1], L::mul(py, imb));
+			vb[2] = L::add(vb[2], L::mul(pz, imb));
+			wa[0] = L::sub(wa[0], L::add(L::spin(ld(rf_1ax), d1), L::spin(ld(rf_2ax), d2)));
+			wa[1] = L::sub(wa[1], L::add(L::spin(ld(rf_1ay), d1), L::spin(ld(rf_2ay), d2)));
+			wa[2] = L::sub(wa[2], L::add(L::spin(ld(rf_1az), d1), L::spin(ld(rf_2az), d2)));
+			wb[0] = L::add(wb[0], L::add(L::spin(ld(rf_1bx), d1), L::spin(ld(rf_2bx), d2)));
+			wb[1] = L::add(wb[1], L::add(L::spin(ld(rf_1by), d1), L::spin(ld(rf_2by), d2)));
+			wb[2] = L::add(wb[2], L::add(L::spin(ld(rf_1bz), d1), L::spin(ld(rf_2bz), d2)));
+		}
+		rot_store_body<L>(base, o + 2 * W, va, wa);
+		rot_store_body<L>(base, o + 3 * W, vb, wb);
 	}
 }
 

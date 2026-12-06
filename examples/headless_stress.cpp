@@ -14,17 +14,23 @@
 //
 // A scalar flag may appear anywhere (it is removed before the positional args
 // are read): --float (default), --double, --fixed16, --fixed32, --fixed (= --fixed16).
+// --coloured or --sequential, likewise anywhere, picks the solver_order (otherwise the
+// simulator's default: coloured in floating point, sequential in fixed point). A
+// coloured run's DONE line ends with a hash of every body's final position and
+// velocity, for checking that builds of different SIMD widths agree.
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <hop/bvh_manager.h>
 #include <hop/hop.h>
 #include <vector>
 #include "example_common.h"
 
 static float WALL_FRICTION = 0.0f;
+static int ORDER = 0; // +1 --coloured, -1 --sequential, 0 the simulator's default
 
 template <typename T> static T ff(float f) { return hop::scalar_traits<T>::from_milli((int)(f * 1000.0f)); }
 // Read a scalar back as float for the stats; exact when T is float.
@@ -86,6 +92,8 @@ template <typename T, typename Q> static int run(int argc, char ** argv) {
 	if (PI >= 0) config.position_iterations = PI;
 	if (SI >= 0) config.shock_iterations = SI;
 	if (MC >= 0) config.micro_collision_threshold = ff(MC);
+	if (ORDER != 0) config.contact_order = ORDER > 0 ? hop::solver_order::coloured : hop::solver_order::sequential;
+	const bool coloured = config.contact_order == hop::solver_order::coloured;
 	sim.set_config(config);
 
 	T half = fi(ROOM_HALF), hgt = fi(ROOM_HEIGHT), thick = fi(1), zero = T{};
@@ -175,13 +183,38 @@ template <typename T, typename Q> static int run(int argc, char ** argv) {
 	}
 	auto t1 = std::chrono::high_resolution_clock::now();
 	double secs = std::chrono::duration<double>(t1 - t0).count();
-	printf("DONE  time=%.2fs  asleep=%d/%d  finalKE=%.2f  meanZ=%.3f  breachTicks=%d  finalBelow=%d  finalMinZ=%.3f  COM=(%+.3f,%+.3f)\n",
+	printf("DONE  time=%.2fs  asleep=%d/%d  finalKE=%.2f  meanZ=%.3f  breachTicks=%d  finalBelow=%d  finalMinZ=%.3f  COM=(%+.3f,%+.3f)",
 	       secs, finalAsleep, COUNT, finalKE, finalMeanZ, totalBreach, finalBelow, finalMinZ, finalComX, finalComY);
+	if (coloured) {
+		unsigned long long h = 1469598103934665603ull; // FNV-1a over the raw final state
+		auto mix = [&h](const void * p, size_t n) {
+			for (size_t k = 0; k < n; ++k) {
+				h ^= static_cast<const unsigned char *>(p)[k];
+				h *= 1099511628211ull;
+			}
+		};
+		for (auto & b : spheres) {
+			mix(&b->get_position(), sizeof(b->get_position()));
+			mix(&b->get_velocity(), sizeof(b->get_velocity()));
+		}
+		printf("  state=%016llx", h);
+	}
+	printf("\n");
 	return 0;
 }
 
 int main(int argc, char ** argv) {
 	setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffer so streamed/redirected output is live
+	int kept = 1;
+	for (int i = 1; i < argc; ++i) {
+		if (!std::strcmp(argv[i], "--coloured"))
+			ORDER = 1;
+		else if (!std::strcmp(argv[i], "--sequential"))
+			ORDER = -1;
+		else
+			argv[kept++] = argv[i];
+	}
+	argc = kept;
 	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
 	return ex::with_scalars(kind, [&](auto tag, auto qtag) { return run<typename decltype(tag)::type, typename decltype(qtag)::type>(argc, argv); });
 }
