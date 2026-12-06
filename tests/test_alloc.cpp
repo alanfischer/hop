@@ -29,31 +29,36 @@ void operator delete(void * p) noexcept { std::free(p); }
 void operator delete(void * p, std::size_t) noexcept { std::free(p); }
 
 using namespace hop;
-using T = double;
+
+// In double, and in float for the coloured order's SIMD rows, which only float has.
+template <typename T> struct alloc_case {
 using V = vec3<T>;
 
-static V v(T x, T y, T z) { V r; r.set(x, y, z); return r; }
+static V v(double x, double y, double z) { V r; r.set(T(x), T(y), T(z)); return r; }
 
 static std::shared_ptr<shape<T>> make_shape(int i) {
 	switch (i % 4) {
 	case 0: return std::make_shared<shape<T>>(aa_box<T>(v(-.3, -.3, -.3), v(.3, .3, .3)));
-	case 1: return std::make_shared<shape<T>>(sphere<T>(V {}, .3));
-	case 2: return std::make_shared<shape<T>>(capsule<T>(v(0, -.2, 0), v(0, .4, 0), .2));
+	case 1: return std::make_shared<shape<T>>(sphere<T>(V {}, T(.3)));
+	case 2: return std::make_shared<shape<T>>(capsule<T>(v(0, -.2, 0), v(0, .4, 0), T(.2)));
 	default: {
 		convex_solid<T> cs;
 		const T k = 1 / std::sqrt(T(3));
 		for (int s = 0; s < 8; ++s)
-			cs.planes.push_back(plane<T>(v(s & 1 ? k : -k, s & 2 ? k : -k, s & 4 ? k : -k), .3));
+			cs.planes.push_back(plane<T>(v(s & 1 ? k : -k, s & 2 ? k : -k, s & 4 ? k : -k), T(.3)));
 		return std::make_shared<shape<T>>(cs);
 	}
 	}
 }
 
 // Allocations over `ticks` warm ticks of a tumbling, jointed pile: every shape type, or
-// spheres alone.
-static long warm_allocations(contact_mode mode, int count, bool spheres, int ticks) {
+// spheres alone. Without spin, every contact is linear, which in coloured order is the
+// SIMD rows' case.
+static long warm_allocations(contact_mode mode, int count, bool spheres, int ticks,
+                             solver_order order = solver_order::sequential, bool spin = true) {
 	simulator_config<T> config;
 	config.default_contact_mode = mode;
+	config.contact_order = order;
 	simulator<T> sim(v(0, -20, 0), config);
 	bvh_manager<T> bvh;
 	sim.set_manager(&bvh);
@@ -69,9 +74,11 @@ static long warm_allocations(contact_mode mode, int count, bool spheres, int tic
 		auto s = std::make_shared<solid<T>>();
 		s->add_shape(make_shape(spheres ? 1 : i));
 		s->set_mass(1);
-		s->set_inertia(v(.05, .05, .05));
+		if (spin) {
+			s->set_inertia(v(.05, .05, .05));
+			s->set_angular_velocity(v(i % 3, 1, i % 5));
+		}
 		s->set_position(v((i % 8) * .8 - 2.8, .5 + (i / 64) * .8, ((i / 8) % 8) * .8 - 2.8));
-		s->set_angular_velocity(v(i % 3, 1, i % 5));
 		sim.add_solid(s);
 		if (i % 4) {
 			auto c = std::make_shared<constraint<T>>(bodies.back(), s);
@@ -90,6 +97,12 @@ static long warm_allocations(contact_mode mode, int count, bool spheres, int tic
 	g_counting = false;
 	return g_allocs;
 }
+};
+
+static long warm_allocations(contact_mode mode, int count, bool spheres, int ticks,
+                             solver_order order = solver_order::sequential, bool spin = true) {
+	return alloc_case<double>::warm_allocations(mode, count, spheres, ticks, order, spin);
+}
 
 int main() {
 	long n = warm_allocations(contact_mode::sweep_slide, 32, false, 60);
@@ -102,6 +115,19 @@ int main() {
 	// a stable sort reaches for a buffer.
 	n = warm_allocations(contact_mode::speculative, 192, true, 30);
 	printf("  speculative, 192 spheres: %ld allocations\n", n);
+	assert(n <= 4 && "a warm tick allocates nothing");
+	// The coloured order's colouring and wide rows are rebuilt every tick, in place.
+	n = warm_allocations(contact_mode::speculative, 32, false, 60, solver_order::coloured);
+	printf("  speculative, coloured, 32 mixed bodies: %ld allocations\n", n);
+	assert(n <= 4 && "a warm tick allocates nothing");
+	n = warm_allocations(contact_mode::speculative, 192, true, 30, solver_order::coloured, false);
+	printf("  speculative, coloured, 192 spheres without spin: %ld allocations\n", n);
+	assert(n <= 4 && "a warm tick allocates nothing");
+	n = warm_allocations(contact_mode::sweep_slide, 192, true, 30, solver_order::coloured, false);
+	printf("  sweep_slide, coloured, 192 spheres without spin: %ld allocations\n", n);
+	assert(n <= 4 && "a warm tick allocates nothing");
+	n = alloc_case<float>::warm_allocations(contact_mode::speculative, 192, true, 30, solver_order::coloured, false);
+	printf("  float, speculative, coloured, 192 spheres without spin: %ld allocations\n", n);
 	assert(n <= 4 && "a warm tick allocates nothing");
 	printf("test_alloc: PASS\n");
 	return 0;
