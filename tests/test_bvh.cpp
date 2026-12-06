@@ -628,6 +628,61 @@ static void test_bvh_manager_rebuild_is_invisible() {
 	printf("  bvh_manager rebuild is invisible to the simulation: OK\n");
 }
 
+// A manager's post_update(s) runs between speculative commits, and may remove a solid.
+// The commits after it must not meet that solid: clamp_to_static's partners are gathered
+// once a tick, and an add or a remove has to throw that gather away. (Under
+// AddressSanitizer, a stale gather is a use-after-free here.)
+template <typename T>
+static void test_remove_anchor_between_commits() {
+	using tr = scalar_traits<T>;
+	struct remover : bvh_manager<T> {
+		simulator<T> * sim = nullptr;
+		std::shared_ptr<solid<T>> victim;
+		void post_update(solid<T> * s, T dt) override {
+			bvh_manager<T>::post_update(s, dt);
+			if (victim && !s->has_infinite_mass()) {
+				sim->remove_solid(victim);
+				victim.reset(); // the simulator held the last other reference
+			}
+		}
+	};
+	simulator<T> sim;
+	auto c = sim.get_config();
+	c.default_contact_mode = contact_mode::speculative;
+	sim.set_config(c);
+	remover mgr;
+	mgr.sim = &sim;
+	sim.set_manager(&mgr);
+	auto slab = [&](T z) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T{});
+		s->add_shape(std::make_shared<shape<T>>(
+		    aa_box<T>(vec3<T>(-tr::from_int(8), -tr::from_int(8), -tr::half()), vec3<T>(tr::from_int(8), tr::from_int(8), tr::half()))));
+		s->set_position(vec3<T>(T{}, T{}, z));
+		sim.add_solid(s);
+		return s;
+	};
+	slab(-tr::half());                       // the floor
+	mgr.victim = slab(-tr::from_int(3));     // a slab under it, removed mid-tick
+	std::vector<std::shared_ptr<solid<T>>> balls;
+	for (int i = 0; i < 24; ++i) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_mass(tr::one());
+		s->add_shape(std::make_shared<shape<T>>(sphere<T>(vec3<T>{}, tr::half())));
+		s->set_position(vec3<T>(tr::from_int(i % 6 * 2 - 5), tr::from_int(i / 6 * 2 - 3), tr::from_milli(700)));
+		s->set_velocity(vec3<T>(T{}, T{}, -tr::from_int(30))); // fast: the commit leaves what discovery covered
+		sim.add_solid(s);
+		balls.push_back(s);
+	}
+	for (int t = 0; t < 20; ++t)
+		sim.update(tr::from_milli(16));
+	assert(!mgr.victim);
+	for (auto & b : balls)
+		assert(b->get_position().z > T{}); // still stopped by the floor
+	printf("  removing an anchor between speculative commits: OK\n");
+}
+
 int main() {
 	printf("test_bvh (float):\n");
 	test_bvh_empty<float>();
@@ -656,6 +711,7 @@ int main() {
 	test_bvh_manager_auto_register<float>();
 	test_bvh_manager_static_moved<float>();
 	test_bvh_manager_rebuild_is_invisible<float>();
+	test_remove_anchor_between_commits<float>();
 
 	printf("test_bvh_manager (fixed16):\n");
 	test_bvh_manager_basic<fixed16>();
@@ -666,6 +722,7 @@ int main() {
 	test_bvh_manager_auto_register<fixed16>();
 	test_bvh_manager_static_moved<fixed16>();
 	test_bvh_manager_rebuild_is_invisible<fixed16>();
+	test_remove_anchor_between_commits<fixed16>();
 
 	printf("ALL PASSED\n");
 	return 0;

@@ -176,6 +176,7 @@ public:
 		s->activate();
 		spacial_collection_.resize(solids_.size());
 		pushout_collection_.resize(solids_.size());
+		anchors_tick_ = -1; // regather (see find_anchors_in_aa_box)
 		if (manager_)
 			manager_->solid_added(s.get());
 	}
@@ -184,6 +185,7 @@ public:
 		// Purge any cached references to this solid from every other body's
 		// contact cache so the solver doesn't dereference a dead partner.
 		auto * dead = s.get();
+		anchors_tick_ = -1; // nor clamp_to_static a dead anchor, if removed mid-tick
 		for (auto & other : solids_) {
 			if (other.get() == dead)
 				continue;
@@ -732,7 +734,8 @@ private:
 	int num_spacial_collection_ = 0;
 
 	// The infinite-mass solids, in solids_ (= solve_id) order, gathered at most once a
-	// tick and only by a tick that needs them (see find_anchors_in_aa_box).
+	// tick and only by a tick that needs them (see find_anchors_in_aa_box), and again
+	// after an add or a remove, which a manager's post_update may make between commits.
 	std::vector<solid<T, Q> *> anchors_;
 	int anchors_tick_ = -1;
 	// Up to this many, a scan of anchors_ beats a broad-phase query, which walks the
