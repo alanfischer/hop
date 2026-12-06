@@ -2,10 +2,14 @@
 //
 // Runs four scenes (scenes::build_bounce, build_tumble, build_turntable, and a pile of
 // spinning boxes and spheres with friction that settles and sleeps) in float, double,
-// fixed16 and fixed32, each in both contact modes, and hashes every body's raw position,
-// velocity, orientation, angular velocity and sleep state after every tick. Two builds
-// that print the same 32 lines simulated the same thing bit for bit; a change in solve
-// order shows up in every scene where two contacts share a body.
+// fixed16 and fixed32, each in both contact modes and both solver orders, and hashes
+// every body's raw position, velocity, orientation, angular velocity and sleep state
+// after every tick. Two builds that print the same 64 lines simulated the same thing
+// bit for bit; a change in solve order shows up in every scene where two contacts share
+// a body.
+//
+// The coloured lines must also match between a build with SIMD and one without
+// (-DHOP_NO_SIMD), or with a different width (-mavx2): see solver_order::coloured.
 //
 // Usage: build it before and after a change, and diff the outputs.
 //   headless_fingerprint > before.txt   ...change...   headless_fingerprint | diff - before.txt
@@ -34,18 +38,21 @@ template <typename Sim> static uint64_t hash_bodies(const Sim & sim, uint64_t h)
 	return h;
 }
 
-template <typename T> static void set_mode(hop::simulator<T> & sim, bool spec) {
+template <typename T> static void set_mode(hop::simulator<T> & sim, bool spec, hop::solver_order order) {
 	auto c = sim.get_config();
 	c.default_contact_mode = spec ? hop::contact_mode::speculative : hop::contact_mode::sweep_slide;
+	c.contact_order = order;
 	sim.set_config(c);
 }
 
 template <typename T, typename Build>
 static void run_scene(const char * tname, const char * sname, Build build, int ticks) {
-	for (int spec = 0; spec < 2; ++spec) {
+	for (int run = 0; run < 4; ++run) {
+		const bool spec = run & 1;
+		const auto order = run < 2 ? hop::solver_order::sequential : hop::solver_order::coloured;
 		hop::bvh_manager<T> mgr;
 		hop::simulator<T> sim;
-		set_mode(sim, spec);
+		set_mode(sim, spec, order);
 		build(sim, mgr);
 		const T dt = scenes::num<T>(1.0 / 64);
 		uint64_t h = 1469598103934665603ull;
@@ -53,7 +60,8 @@ static void run_scene(const char * tname, const char * sname, Build build, int t
 			sim.update(dt);
 			h = hash_bodies(sim, h);
 		}
-		printf("%-8s %-10s %-11s %016llx\n", tname, sname, spec ? "speculative" : "sweep_slide", (unsigned long long)h);
+		printf("%-8s %-10s %-11s %-10s %016llx\n", tname, sname, spec ? "speculative" : "sweep_slide",
+		       order == hop::solver_order::sequential ? "sequential" : "coloured", (unsigned long long)h);
 	}
 }
 
