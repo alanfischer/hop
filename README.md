@@ -164,12 +164,14 @@ For a `sweep_slide` pile, two knobs hide the churn without removing it:
 
 `simulator_config::contact_order` picks the order the Gauss–Seidel sweeps visit contacts in:
 
-- **`solver_order::sequential`** (the default) — contact pairs one at a time, in pair order, alternating direction each tick. This is the order hop has always used, and its results are unchanged.
-- **`solver_order::coloured`** — the pairs are first split into colours, so that no two pairs of a colour move the same body. The solver then works through the colours one at a time. Within a colour the pairs are independent, so in `float` on x86 the solver takes several at once in SIMD lanes: 4 with SSE2, which every x86-64 compiler has, and 8 with AVX2 (`-mavx2`, `/arch:AVX2`).
+- **`solver_order::sequential`** (the default in fixed point) — contact pairs one at a time, in pair order, alternating direction each tick. This is the order hop has always used, and its results are unchanged.
+- **`solver_order::coloured`** (the default in `float` and `double`) — the pairs are first split into colours, so that no two pairs of a colour move the same body. The solver then works through the colours one at a time. Within a colour the pairs are independent, so in `float` on x86 the solver takes several at once in SIMD lanes: 4 with SSE2, which every x86-64 compiler has, and 8 with AVX2 (`-mavx2`, `/arch:AVX2`).
   - Contacts between non-rotating bodies are coloured one row at a time and solved a lane per row, exactly as the one-at-a-time code solves them.
   - Contacts with a rotating body are coloured a *manifold* at a time: a pair's up to four rows that share a normal take one colour and one lane, which solves them in turn, loading the two bodies once. Their Jacobians (r×n and I⁻¹(r×n) per body, the friction rows' lever arms, responses and 2×2 inverse mass) are laid out once per tick in blocks of a lane width, so a visit is a fixed run of multiplies and adds with no branch. In `double`, fixed point, or without SIMD, the same kernel runs one manifold at a time.
 
 Coloured is a different order, not an approximation: it converges like sequential, and a pile settles to about the same height and sleeps as far as it does under sequential (`tests/test_coloured_solver.cpp`). What it changes is the low bits, so a scene run in one order does not replay bit for bit in the other. It pays where the solver is the cost.
+
+The default follows the scalar type: coloured where it is faster (`float`, and `double`), sequential where it is not (fixed point). Floating-point scenes written before the coloured order existed therefore run in a different order now, and do not replay bit for bit against recordings made then; set `contact_order = solver_order::sequential` to keep the old results.
 
 Measured on one Xeon core (`taskset`, interleaved runs, medians; the solve phase is `iterate_contacts` alone):
 

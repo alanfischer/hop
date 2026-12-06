@@ -13,6 +13,7 @@
 #include <hop/math/project.h>
 #include <hop/math/wide.h>
 #include <hop/solid.h>
+#include <type_traits>
 #include <vector>
 
 // For the solver's per-contact visits, which the sweeps call in their innermost loops:
@@ -39,7 +40,8 @@ enum class integrator_type {
 
 // The order the contact solver's sweeps visit contacts in (simulator_config::contact_order).
 enum class solver_order {
-	// Every contact in turn: Gauss–Seidel, each visit seeing the one before.
+	// Every contact in turn: Gauss–Seidel, each visit seeing the one before. The
+	// default in fixed point, where it is the faster of the two.
 	sequential,
 	// Contacts are coloured so no two of a colour share a body the solve moves, and a
 	// colour's contacts are solved together: in float, 4 or 8 at a time on x86 (see
@@ -48,6 +50,7 @@ enum class solver_order {
 	// iterations) its solve runs 2-3x faster with AVX2; elsewhere it gains a little or
 	// nothing. Its results do not depend on the SIMD width, or on
 	// whether there is any, while multiplies and adds are not fused (-ffp-contract=off).
+	// The default in floating point.
 	coloured,
 };
 
@@ -70,7 +73,9 @@ template <typename T, typename Q = T> struct simulator_config {
 	int solver_iterations = 16;
 	// The order those sweeps take the contacts in (see solver_order). A different order
 	// is a different simulation: changing this changes a scene, not just its speed.
-	solver_order contact_order = solver_order::sequential;
+	// coloured in floating point, where it is faster; sequential in fixed point, where
+	// it is.
+	solver_order contact_order = std::is_floating_point_v<T> ? solver_order::coloured : solver_order::sequential;
 	// A body sleeps after deactivate_count consecutive ticks slower than
 	// deactivate_speed. Raising the speed or lowering the count sleeps more of a pile,
 	// and past a point freezes bodies mid-motion.

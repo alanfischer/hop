@@ -14,9 +14,10 @@
 //
 // A scalar flag may appear anywhere (it is removed before the positional args
 // are read): --float (default), --double, --fixed16, --fixed32, --fixed (= --fixed16).
-// --coloured, likewise anywhere, solves contacts in solver_order::coloured, and the DONE
-// line then ends with a hash of every body's final position and velocity, for checking
-// that builds of different SIMD widths agree.
+// --coloured or --sequential, likewise anywhere, picks the solver_order (otherwise the
+// simulator's default: coloured in floating point, sequential in fixed point). A
+// coloured run's DONE line ends with a hash of every body's final position and
+// velocity, for checking that builds of different SIMD widths agree.
 
 #include <chrono>
 #include <cmath>
@@ -29,7 +30,7 @@
 #include "example_common.h"
 
 static float WALL_FRICTION = 0.0f;
-static bool COLOURED = false;
+static int ORDER = 0; // +1 --coloured, -1 --sequential, 0 the simulator's default
 
 template <typename T> static T ff(float f) { return hop::scalar_traits<T>::from_milli((int)(f * 1000.0f)); }
 // Read a scalar back as float for the stats; exact when T is float.
@@ -91,7 +92,8 @@ template <typename T, typename Q> static int run(int argc, char ** argv) {
 	if (PI >= 0) config.position_iterations = PI;
 	if (SI >= 0) config.shock_iterations = SI;
 	if (MC >= 0) config.micro_collision_threshold = ff(MC);
-	if (COLOURED) config.contact_order = hop::solver_order::coloured;
+	if (ORDER != 0) config.contact_order = ORDER > 0 ? hop::solver_order::coloured : hop::solver_order::sequential;
+	const bool coloured = config.contact_order == hop::solver_order::coloured;
 	sim.set_config(config);
 
 	T half = fi(ROOM_HALF), hgt = fi(ROOM_HEIGHT), thick = fi(1), zero = T{};
@@ -183,7 +185,7 @@ template <typename T, typename Q> static int run(int argc, char ** argv) {
 	double secs = std::chrono::duration<double>(t1 - t0).count();
 	printf("DONE  time=%.2fs  asleep=%d/%d  finalKE=%.2f  meanZ=%.3f  breachTicks=%d  finalBelow=%d  finalMinZ=%.3f  COM=(%+.3f,%+.3f)",
 	       secs, finalAsleep, COUNT, finalKE, finalMeanZ, totalBreach, finalBelow, finalMinZ, finalComX, finalComY);
-	if (COLOURED) {
+	if (coloured) {
 		unsigned long long h = 1469598103934665603ull; // FNV-1a over the raw final state
 		auto mix = [&h](const void * p, size_t n) {
 			for (size_t k = 0; k < n; ++k) {
@@ -206,7 +208,9 @@ int main(int argc, char ** argv) {
 	int kept = 1;
 	for (int i = 1; i < argc; ++i) {
 		if (!std::strcmp(argv[i], "--coloured"))
-			COLOURED = true;
+			ORDER = 1;
+		else if (!std::strcmp(argv[i], "--sequential"))
+			ORDER = -1;
 		else
 			argv[kept++] = argv[i];
 	}
