@@ -1054,45 +1054,27 @@ private:
 	// Colour colour_overflow holds the contacts no colour had room for; they are
 	// solved one at a time, in pair order, after the others.
 	static constexpr int colour_overflow = 63;
-	// A colour's contacts solved a SIMD width at a time: one set for the linear path,
-	// one for the angular. Each holds its rows field by field (a run of `rows` floats
-	// per field), each colour's run of rows padded to a multiple of 8.
-	struct wide_set {
-		std::vector<int> start;             // per colour, + 1: into the rows
-		std::vector<int> pair;              // per row: its contact, or -1 for padding
-		std::vector<int> off_a, off_b;      // per row: byte offset of each body's solver state
-		std::vector<float> data;            // per field, one run of rows
-		int rows = 0;
-		float * field(int f) { return data.data() + static_cast<size_t>(f) * static_cast<size_t>(rows); }
-	};
 	struct colouring {
 		std::vector<uint8_t> written;       // per solver body: does any contact write it
 		std::vector<uint64_t> taken;        // per solver body: the colours its contacts hold
-		std::vector<int> colour;            // per contact: colour, + 64 if linear lanes, + 128 if angular; -1 if unsolved
+		std::vector<int> colour;            // per contact: colour, +64 if wide; -1 if unsolved (eff_n <= 0)
 		std::vector<int> scalar_start;      // per colour, + 1: into scalar_pairs
 		std::vector<int> scalar_pairs;      // contacts solved one at a time, by colour
 		std::vector<contact_pair> ordered;  // ...and copies of them in that order (see iterate_contacts_coloured)
-		wide_set lin, ang;
+		std::vector<int> wide_start;        // per colour, + 1: into the wide rows, each run padded to 8
+		std::vector<int> wide_pair;         // per wide row: its contact, or -1 for padding
+		std::vector<int> wide_off_a;        // per wide row: byte offset of each body's solver state
+		std::vector<int> wide_off_b;
+		std::vector<float> wide;            // per wide row, one run per wide_field
 		std::vector<int> fill;              // build scratch
+		int rows = 0;
 	} colouring_;
-	enum linear_field { wf_nx, wf_ny, wf_nz, wf_bx, wf_by, wf_bz, wf_acc, wf_target, wf_eff, wf_ima, wf_imb,
+	enum wide_field { wf_nx, wf_ny, wf_nz, wf_bx, wf_by, wf_bz, wf_acc, wf_target, wf_eff, wf_ima, wf_imb,
 		wf_tx, wf_ty, wf_tz, wf_fs, wf_mus, wf_mud, wf_count };
-	// The angular rows: a rotating pair's normal row and friction rows. The flags are
-	// 0 or 1: wa/wb whether that side's v + ω×r reads ω (it spins, or carries a
-	// kinematic spin), rot_a/rot_b whether it takes a spin change, rows whether the
-	// pair has friction rows (it has, unless it has no grip at all).
-	enum angular_field { af_nx, af_ny, af_nz, af_acc, af_target, af_eff, af_ima, af_imb,
-		af_rax, af_ray, af_raz, af_rbx, af_rby, af_rbz, af_nax, af_nay, af_naz, af_nbx, af_nby, af_nbz,
-		af_wa, af_wb, af_rot_a, af_rot_b, af_rows,
-		af_t1x, af_t1y, af_t1z, af_t2x, af_t2y, af_t2z, af_k11, af_k12, af_k22, af_at1, af_at2, af_mus, af_mud,
-		af_tx, af_ty, af_tz,
-		af_a1x, af_a1y, af_a1z, af_a2x, af_a2y, af_a2z, af_b1x, af_b1y, af_b1z, af_b2x, af_b2y, af_b2z, af_count };
 	void iterate_contacts_coloured();
-	void build_colouring();
+	void build_colouring(bool wide_rows);
 	void wide_normal_rows(int begin, int end);
 	void wide_friction_rows(int begin, int end);
-	void wide_angular_normal_rows(int begin, int end);
-	void wide_angular_friction_rows(int begin, int end);
 #if HOP_WIDE_LANES > 0
 	// apply_linear's add, v += d·scale, for the lanes in `mask`; every other lane writes
 	// back the velocity it read, which is the same as not writing it: a body another
@@ -1113,9 +1095,6 @@ private:
 			v[2] = Z[l];
 		}
 	}
-	template <typename L>
-	static void lane_vrel(const float * d, int n, int i, const typename L::vec (&a)[6], const typename L::vec (&b)[6],
-	                      typename L::vec (&vr)[3]);
 #endif
 	// solve_contacts' phases, in the order it runs them (see its definition).
 	void build_contact_pairs(int nsolids);
@@ -4090,14 +4069,17 @@ void simulator<T, Q>::iterate_contacts() {
 // The same sweeps, the same visits (normal_visit, friction_visit), in another order:
 // colour by colour, where no two contacts of a colour share a body the solve writes. A
 // colour's visits are then independent, and the order within a colour makes no
-// difference, so in float a colour's contacts are solved a SIMD width at a time, each
-// lane doing what normal_visit and friction_visit would: those between non-rotating
-// bodies in one set of lanes, those with a rotating body in another (when the rotation
-// scalar is float too). The overflow colour, and every contact in other scalar types,
-// takes the visits one at a time. Every width, and no SIMD at all, gives the same result.
+// difference, so in float the linear contacts of a colour (the common case: neither
+// body rotates) are solved a SIMD width at a time, each lane doing what normal_visit and
+// friction_visit would. Contacts with a rotating body take the scalar visit within their
+// colour. Every width, and no SIMD at all, gives the same result.
 template <typename T, typename Q>
 void simulator<T, Q>::iterate_contacts_coloured() {
-	build_colouring();
+	bool wide_rows = false;
+#if HOP_WIDE_LANES > 0
+	wide_rows = std::is_same_v<T, float>;
+#endif
+	build_colouring(wide_rows);
 	auto & c = colouring_;
 	const bool flip = (current_tick_ & 1) != 0;
 	auto each_colour = [&](auto && visit) {
@@ -4122,48 +4104,31 @@ void simulator<T, Q>::iterate_contacts_coloured() {
 	};
 	for (int iter = 0; iter < config_.solver_iterations; ++iter) {
 		each_colour([&](int col) {
-			wide_normal_rows(c.lin.start[col], c.lin.start[col + 1]);
-			wide_angular_normal_rows(c.ang.start[col], c.ang.start[col + 1]);
+			wide_normal_rows(c.wide_start[col], c.wide_start[col + 1]);
 			scalar_run(col, [&](contact_pair & p) { normal_visit(p); });
 		});
 		solve_joints(); // between the sweeps, as in the sequential order
 		each_colour([&](int col) {
-			wide_friction_rows(c.lin.start[col], c.lin.start[col + 1]);
-			wide_angular_friction_rows(c.ang.start[col], c.ang.start[col + 1]);
+			wide_friction_rows(c.wide_start[col], c.wide_start[col + 1]);
 			scalar_run(col, [&](contact_pair & p) { friction_visit(p); });
 		});
 	}
 	for (int i = 0; i < nscalar; ++i)
 		contact_pairs_[c.scalar_pairs[i]] = c.ordered[i];
 	// The wide rows held their contacts' accumulators; hand them back.
-	if constexpr (std::is_same_v<T, float>) {
-		const float * acc = c.lin.field(wf_acc);
-		const float * tx = c.lin.field(wf_tx);
-		const float * ty = c.lin.field(wf_ty);
-		const float * tz = c.lin.field(wf_tz);
-		for (int i = 0; i < c.lin.rows; ++i) {
-			if (c.lin.pair[i] < 0)
+	if (c.rows > 0) {
+		const float * acc = c.wide.data() + wf_acc * c.rows;
+		const float * tx = c.wide.data() + wf_tx * c.rows;
+		const float * ty = c.wide.data() + wf_ty * c.rows;
+		const float * tz = c.wide.data() + wf_tz * c.rows;
+		for (int i = 0; i < c.rows; ++i) {
+			if (c.wide_pair[i] < 0)
 				continue;
-			auto & p = contact_pairs_[c.lin.pair[i]];
-			p.accum_n = acc[i];
-			p.accum_t.set(tx[i], ty[i], tz[i]);
-		}
-	}
-	if constexpr (std::is_same_v<T, float> && std::is_same_v<Q, float>) {
-		const float * acc = c.ang.field(af_acc);
-		const float * at1 = c.ang.field(af_at1);
-		const float * at2 = c.ang.field(af_at2);
-		const float * tx = c.ang.field(af_tx);
-		const float * ty = c.ang.field(af_ty);
-		const float * tz = c.ang.field(af_tz);
-		for (int i = 0; i < c.ang.rows; ++i) {
-			if (c.ang.pair[i] < 0)
-				continue;
-			auto & p = contact_pairs_[c.ang.pair[i]];
-			p.accum_n = acc[i];
-			p.at1 = at1[i];
-			p.at2 = at2[i];
-			p.accum_t.set(tx[i], ty[i], tz[i]);
+			if constexpr (std::is_same_v<T, float>) {
+				auto & p = contact_pairs_[c.wide_pair[i]];
+				p.accum_n = acc[i];
+				p.accum_t.set(tx[i], ty[i], tz[i]);
+			}
 		}
 	}
 }
@@ -4175,9 +4140,7 @@ void simulator<T, Q>::iterate_contacts_coloured() {
 // a body that another contact of its colour writes, or its result would depend on which
 // of them a SIMD width happened to put first.
 template <typename T, typename Q>
-void simulator<T, Q>::build_colouring() {
-	constexpr bool linear_lanes = HOP_WIDE_LANES > 0 && std::is_same_v<T, float>;
-	constexpr bool angular_lanes = linear_lanes && std::is_same_v<Q, float>;
+void simulator<T, Q>::build_colouring(bool wide_rows) {
 	auto & c = colouring_;
 	const int npairs = static_cast<int>(contact_pairs_.size());
 	const int nbodies = static_cast<int>(solver_bodies_.size());
@@ -4193,8 +4156,7 @@ void simulator<T, Q>::build_colouring() {
 	c.taken.assign(static_cast<size_t>(nbodies), 0);
 	c.colour.resize(static_cast<size_t>(npairs));
 	int scalar_n[colour_overflow + 1] = {};
-	int lin_n[colour_overflow + 1] = {};
-	int ang_n[colour_overflow + 1] = {};
+	int wide_n[colour_overflow + 1] = {};
 	for (int k = 0; k < npairs; ++k) {
 		const auto & p = contact_pairs_[k];
 		if (p.eff_n <= T {}) { // normal_visit and friction_visit skip it
@@ -4208,124 +4170,73 @@ void simulator<T, Q>::build_colouring() {
 		int col = 0;
 		while (col < colour_overflow && ((held >> col) & 1))
 			++col;
-		int kind = 0; // 0: one at a time, 1: linear lanes, 2: angular lanes
 		if (col < colour_overflow) {
 			if (wa) c.taken[p.index_a] |= uint64_t(1) << col;
 			if (wb) c.taken[p.index_b] |= uint64_t(1) << col;
-			if (!p.has_angular)
-				kind = linear_lanes ? 1 : 0;
-			// A rotating pair with grip has friction rows; one without has none to solve.
-			else if (p.friction_rows || (p.mu_s <= T {} && p.mu_d <= T {}))
-				kind = angular_lanes ? 2 : 0;
 		}
-		c.colour[k] = col + 64 * kind;
-		++(kind == 0 ? scalar_n : kind == 1 ? lin_n : ang_n)[col];
+		const bool wide = wide_rows && col < colour_overflow && !p.has_angular;
+		c.colour[k] = col + (wide ? 64 : 0);
+		++(wide ? wide_n : scalar_n)[col];
 	}
 	c.scalar_start.resize(colour_overflow + 2);
-	c.scalar_start[0] = 0;
-	for (int col = 0; col <= colour_overflow; ++col)
+	c.wide_start.resize(colour_overflow + 2);
+	c.scalar_start[0] = c.wide_start[0] = 0;
+	for (int col = 0; col <= colour_overflow; ++col) {
 		c.scalar_start[col + 1] = c.scalar_start[col] + scalar_n[col];
+		c.wide_start[col + 1] = c.wide_start[col] + ((wide_n[col] + 7) & ~7); // whole chunks at every width
+	}
+	c.rows = c.wide_start[colour_overflow + 1];
 	c.scalar_pairs.resize(static_cast<size_t>(c.scalar_start[colour_overflow + 1]));
-	// Padding rows are inert: they read the static world's slot (never written), have no
-	// inverse mass and no spin, and so write back what they read.
-	const int static_off = static_cast<int>(static_world_.solver_body_index_ * sizeof(solver_body));
-	auto lay_out = [&](wide_set & ws, const int * count, int fields, int eff_field) {
-		ws.start.resize(colour_overflow + 2);
-		ws.start[0] = 0;
-		for (int col = 0; col <= colour_overflow; ++col)
-			ws.start[col + 1] = ws.start[col] + ((count[col] + 7) & ~7); // whole chunks at every width
-		ws.rows = ws.start[colour_overflow + 1];
-		ws.pair.assign(static_cast<size_t>(ws.rows), -1);
-		ws.off_a.assign(static_cast<size_t>(ws.rows), static_off);
-		ws.off_b.assign(static_cast<size_t>(ws.rows), static_off);
-		ws.data.assign(static_cast<size_t>(ws.rows) * static_cast<size_t>(fields), 0.0f);
-		float * eff = ws.field(eff_field);
-		for (int i = 0; i < ws.rows; ++i)
-			eff[i] = 1.0f;
-	};
-	lay_out(c.lin, lin_n, wf_count, wf_eff);
-	lay_out(c.ang, ang_n, af_count, af_eff);
-	c.fill.resize(3 * (colour_overflow + 1));
+	c.fill.resize(2 * (colour_overflow + 1));
 	for (int col = 0; col <= colour_overflow; ++col) {
 		c.fill[col] = c.scalar_start[col];
-		c.fill[colour_overflow + 1 + col] = c.lin.start[col];
-		c.fill[2 * (colour_overflow + 1) + col] = c.ang.start[col];
+		c.fill[colour_overflow + 1 + col] = c.wide_start[col];
+	}
+	if constexpr (std::is_same_v<T, float>) {
+		// Padding rows are inert: they read the static world's slot (never written) and
+		// write nothing, having no inverse mass.
+		const int static_off = static_cast<int>(static_world_.solver_body_index_ * sizeof(solver_body));
+		c.wide_pair.assign(static_cast<size_t>(c.rows), -1);
+		c.wide_off_a.assign(static_cast<size_t>(c.rows), static_off);
+		c.wide_off_b.assign(static_cast<size_t>(c.rows), static_off);
+		c.wide.assign(static_cast<size_t>(c.rows) * wf_count, 0.0f);
+		float * eff = c.wide.data() + wf_eff * c.rows;
+		for (int i = 0; i < c.rows; ++i)
+			eff[i] = 1.0f;
 	}
 	for (int k = 0; k < npairs; ++k) {
 		const int code = c.colour[k];
 		if (code < 0)
 			continue;
-		const int col = code & 63, kind = code >> 6;
-		const auto & p = contact_pairs_[k];
-		if (kind == 0) {
-			c.scalar_pairs[c.fill[col]++] = k;
+		if (code < 64) {
+			c.scalar_pairs[c.fill[code]++] = k;
 			continue;
 		}
-		wide_set & ws = kind == 1 ? c.lin : c.ang;
-		const int i = c.fill[kind * (colour_overflow + 1) + col]++;
-		ws.pair[i] = k;
-		ws.off_a[i] = static_cast<int>(p.index_a * sizeof(solver_body));
-		ws.off_b[i] = static_cast<int>(p.index_b * sizeof(solver_body));
-		if constexpr (linear_lanes) {
-			if (kind == 1) {
-				auto put = [&](int f, float v) { ws.field(f)[i] = v; };
-				put(wf_nx, p.normal.x);
-				put(wf_ny, p.normal.y);
-				put(wf_nz, p.normal.z);
-				put(wf_bx, p.v_bias.x);
-				put(wf_by, p.v_bias.y);
-				put(wf_bz, p.v_bias.z);
-				put(wf_acc, p.accum_n);
-				put(wf_target, p.target);
-				put(wf_eff, p.eff_n);
-				put(wf_ima, p.inv_ma);
-				put(wf_imb, p.inv_mb);
-				put(wf_tx, p.accum_t.x);
-				put(wf_ty, p.accum_t.y);
-				put(wf_tz, p.accum_t.z);
-				put(wf_fs, p.friction_scale);
-				put(wf_mus, p.mu_s);
-				put(wf_mud, p.mu_d);
-			}
-		}
-		if constexpr (angular_lanes) {
-			if (kind == 2) {
-				auto put = [&](int f, float v) { ws.field(f)[i] = v; };
-				auto put3 = [&](int f, const vec3<float> & v) {
-					put(f, v.x);
-					put(f + 1, v.y);
-					put(f + 2, v.z);
-				};
-				put3(af_nx, p.normal);
-				put(af_acc, p.accum_n);
-				put(af_target, p.target);
-				put(af_eff, p.eff_n);
-				put(af_ima, p.inv_ma);
-				put(af_imb, p.inv_mb);
-				put3(af_rax, p.r_a);
-				put3(af_rbx, p.r_b);
-				put3(af_nax, p.ang_n_a);
-				put3(af_nbx, p.ang_n_b);
-				put(af_wa, p.a_rotates || p.a_kinematic_carry ? 1.0f : 0.0f);
-				put(af_wb, p.b_rotates || p.b_kinematic_carry ? 1.0f : 0.0f);
-				put(af_rot_a, p.a_rotates ? 1.0f : 0.0f);
-				put(af_rot_b, p.b_rotates ? 1.0f : 0.0f);
-				put(af_rows, p.friction_rows ? 1.0f : 0.0f);
-				put3(af_t1x, p.t1);
-				put3(af_t2x, p.t2);
-				put(af_k11, p.kt11);
-				put(af_k12, p.kt12);
-				put(af_k22, p.kt22);
-				put(af_at1, p.at1);
-				put(af_at2, p.at2);
-				put(af_mus, p.mu_s);
-				put(af_mud, p.mu_d);
-				put3(af_tx, p.accum_t);
-				put3(af_a1x, p.ang_t1_a);
-				put3(af_a2x, p.ang_t2_a);
-				put3(af_b1x, p.ang_t1_b);
-				put3(af_b2x, p.ang_t2_b);
-			}
+		if constexpr (std::is_same_v<T, float>) {
+			const auto & p = contact_pairs_[k];
+			const int i = c.fill[colour_overflow + 1 + (code - 64)]++;
+			c.wide_pair[i] = k;
+			c.wide_off_a[i] = static_cast<int>(p.index_a * sizeof(solver_body));
+			c.wide_off_b[i] = static_cast<int>(p.index_b * sizeof(solver_body));
+			float * w = c.wide.data();
+			const int n = c.rows;
+			w[wf_nx * n + i] = p.normal.x;
+			w[wf_ny * n + i] = p.normal.y;
+			w[wf_nz * n + i] = p.normal.z;
+			w[wf_bx * n + i] = p.v_bias.x;
+			w[wf_by * n + i] = p.v_bias.y;
+			w[wf_bz * n + i] = p.v_bias.z;
+			w[wf_acc * n + i] = p.accum_n;
+			w[wf_target * n + i] = p.target;
+			w[wf_eff * n + i] = p.eff_n;
+			w[wf_ima * n + i] = p.inv_ma;
+			w[wf_imb * n + i] = p.inv_mb;
+			w[wf_tx * n + i] = p.accum_t.x;
+			w[wf_ty * n + i] = p.accum_t.y;
+			w[wf_tz * n + i] = p.accum_t.z;
+			w[wf_fs * n + i] = p.friction_scale;
+			w[wf_mus * n + i] = p.mu_s;
+			w[wf_mud * n + i] = p.mu_d;
 		}
 	}
 }
@@ -4340,14 +4251,14 @@ void simulator<T, Q>::wide_normal_rows(int begin, int end) {
 	if constexpr (std::is_same_v<T, float>) {
 		using L = wide::lanes;
 		using V = L::vec;
-		wide_set & c = colouring_.lin;
+		auto & c = colouring_;
 		char * base = reinterpret_cast<char *>(solver_bodies_.data());
-		float * w = c.data.data();
+		float * w = c.wide.data();
 		const int n = c.rows;
 		const V zero = L::zero();
 		for (int i = begin; i < end; i += L::width) {
-			const int * oa = &c.off_a[i];
-			const int * ob = &c.off_b[i];
+			const int * oa = &c.wide_off_a[i];
+			const int * ob = &c.wide_off_b[i];
 			const V ax = L::gather(base, oa), ay = L::gather(base + 4, oa), az = L::gather(base + 8, oa);
 			const V bx = L::gather(base, ob), by = L::gather(base + 4, ob), bz = L::gather(base + 8, ob);
 			const V nx = L::load(w + wf_nx * n + i), ny = L::load(w + wf_ny * n + i), nz = L::load(w + wf_nz * n + i);
@@ -4383,14 +4294,14 @@ void simulator<T, Q>::wide_friction_rows(int begin, int end) {
 	if constexpr (std::is_same_v<T, float>) {
 		using L = wide::lanes;
 		using V = L::vec;
-		wide_set & c = colouring_.lin;
+		auto & c = colouring_;
 		char * base = reinterpret_cast<char *>(solver_bodies_.data());
-		float * w = c.data.data();
+		float * w = c.wide.data();
 		const int n = c.rows;
 		const V zero = L::zero();
 		for (int i = begin; i < end; i += L::width) {
-			const int * oa = &c.off_a[i];
-			const int * ob = &c.off_b[i];
+			const int * oa = &c.wide_off_a[i];
+			const int * ob = &c.wide_off_b[i];
 			const V acc = L::load(w + wf_acc * n + i);
 			const V mus = L::load(w + wf_mus * n + i), mud = L::load(w + wf_mud * n + i);
 			const V otx = L::load(w + wf_tx * n + i), oty = L::load(w + wf_ty * n + i), otz = L::load(w + wf_tz * n + i);
@@ -4428,191 +4339,6 @@ void simulator<T, Q>::wide_friction_rows(int begin, int end) {
 			const V ima = L::load(w + wf_ima * n + i), imb = L::load(w + wf_imb * n + i);
 			write_lanes<L>(base, oa, L::and_(changed, L::gt(ima, zero)), ax, ay, az, dx, dy, dz, L::neg(ima));
 			write_lanes<L>(base, ob, L::and_(changed, L::gt(imb, zero)), bx, by, bz, dx, dy, dz, imb);
-		}
-		return;
-	}
-#endif
-	(void)begin;
-	(void)end;
-}
-
-#if HOP_WIDE_LANES > 0
-// The angular rows' v + ω×r at the contact for each side, then v_b − v_a: lane for lane
-// contact_point_vrel's angular path, the ω×r added only on a side that spins or carries
-// a kinematic spin.
-template <typename T, typename Q>
-template <typename L>
-inline void simulator<T, Q>::lane_vrel(const float * d, int n, int i, const typename L::vec (&a)[6],
-                                       const typename L::vec (&b)[6], typename L::vec (&vr)[3]) {
-	using V = typename L::vec;
-	auto ld = [d, n, i](int f) { return L::load(d + f * n + i); };
-	const V zero = L::zero();
-	auto side = [&](const V (&s)[6], int r0, int flag, V (&v)[3]) {
-		const V rx = ld(r0), ry = ld(r0 + 1), rz = ld(r0 + 2);
-		// cross(ω, r)
-		const V cx = L::sub(L::mul(s[4], rz), L::mul(s[5], ry));
-		const V cy = L::sub(L::mul(s[5], rx), L::mul(s[3], rz));
-		const V cz = L::sub(L::mul(s[3], ry), L::mul(s[4], rx));
-		const V spins = L::gt(ld(flag), zero);
-		v[0] = L::select(spins, L::add(s[0], cx), s[0]);
-		v[1] = L::select(spins, L::add(s[1], cy), s[1]);
-		v[2] = L::select(spins, L::add(s[2], cz), s[2]);
-	};
-	V va[3], vb[3];
-	side(a, af_rax, af_wa, va);
-	side(b, af_rbx, af_wb, vb);
-	for (int k = 0; k < 3; ++k)
-		vr[k] = L::sub(vb[k], va[k]);
-}
-#endif
-
-// normal_visit for the angular wide rows [begin, end): solve_normal on the angular path,
-// lane for lane. The change, if nonzero, goes through apply_normal_impulse: n·λ to each
-// side with inverse mass, the precomputed I⁻¹(r×n)·λ to each side that spins.
-template <typename T, typename Q>
-void simulator<T, Q>::wide_angular_normal_rows(int begin, int end) {
-#if HOP_WIDE_LANES > 0
-	if constexpr (std::is_same_v<T, float> && std::is_same_v<Q, float>) {
-		using L = wide::lanes;
-		using V = L::vec;
-		static_assert(sizeof(solver_body) == 6 * sizeof(float), "load6/store6 read a solver body as six floats");
-		wide_set & ws = colouring_.ang;
-		float * const d = ws.data.data();
-		const int n = ws.rows;
-		char * const base = reinterpret_cast<char *>(solver_bodies_.data());
-		const V zero = L::zero();
-		for (int i = begin; i < end; i += L::width) {
-			auto ld = [d, n, i](int f) { return L::load(d + f * n + i); };
-			const int * oa = &ws.off_a[i];
-			const int * ob = &ws.off_b[i];
-			V a[6], b[6];
-			L::load6(base, oa, a);
-			L::load6(base, ob, b);
-			V vr[3];
-			lane_vrel<L>(d, n, i, a, b, vr);
-			const V nrm[3] = { ld(af_nx), ld(af_ny), ld(af_nz) };
-			const V vn = L::add(L::add(L::mul(vr[0], nrm[0]), L::mul(vr[1], nrm[1])), L::mul(vr[2], nrm[2]));
-			const V lambda = L::div(L::sub(ld(af_target), vn), ld(af_eff));
-			const V old = ld(af_acc);
-			V acc = L::add(old, lambda);
-			acc = L::select(L::lt(acc, zero), zero, acc);
-			L::store(d + af_acc * n + i, acc);
-			const V e = L::sub(acc, old);
-			const V changed = L::ne(e, zero);
-			const V ima = ld(af_ima), imb = ld(af_imb);
-			const V lin_a = L::and_(changed, L::gt(ima, zero)), lin_b = L::and_(changed, L::gt(imb, zero));
-			const V spin_a = L::and_(changed, L::gt(ld(af_rot_a), zero));
-			const V spin_b = L::and_(changed, L::gt(ld(af_rot_b), zero));
-			const V scale_a = L::neg(ima);
-			V na[6], nb[6];
-			for (int k = 0; k < 3; ++k) {
-				const V dn = L::mul(nrm[k], e);
-				na[k] = L::select(lin_a, L::add(a[k], L::mul(dn, scale_a)), a[k]);
-				nb[k] = L::select(lin_b, L::add(b[k], L::mul(dn, imb)), b[k]);
-				na[3 + k] = L::select(spin_a, L::sub(a[3 + k], L::mul(ld(af_nax + k), e)), a[3 + k]);
-				nb[3 + k] = L::select(spin_b, L::add(b[3 + k], L::mul(ld(af_nbx + k), e)), b[3 + k]);
-			}
-			L::store6(base, oa, na);
-			L::store6(base, ob, nb);
-		}
-		return;
-	}
-#endif
-	(void)begin;
-	(void)end;
-}
-
-// friction_visit for the angular wide rows [begin, end), lane for lane: with no load or
-// no grip, the release (the rows synced into accum_t, then whatever it holds taken
-// back); otherwise solve_friction_rows, the slip cancelled through K⁻¹ and clamped to
-// the Coulomb cones, and the change applied through apply_friction_rows. Taking an
-// impulse back goes through spin_change, which needs each body's whole inverse inertia;
-// it happens about once per contact that loses its load, so those lanes call
-// apply_pair_impulse one at a time.
-template <typename T, typename Q>
-void simulator<T, Q>::wide_angular_friction_rows(int begin, int end) {
-#if HOP_WIDE_LANES > 0
-	if constexpr (std::is_same_v<T, float> && std::is_same_v<Q, float>) {
-		using L = wide::lanes;
-		using V = L::vec;
-		static_assert(sizeof(solver_body) == 6 * sizeof(float), "load6/store6 read a solver body as six floats");
-		wide_set & ws = colouring_.ang;
-		float * const d = ws.data.data();
-		const int n = ws.rows;
-		char * const base = reinterpret_cast<char *>(solver_bodies_.data());
-		const V zero = L::zero();
-		for (int i = begin; i < end; i += L::width) {
-			auto ld = [d, n, i](int f) { return L::load(d + f * n + i); };
-			auto st = [d, n, i](int f, V v) { L::store(d + f * n + i, v); };
-			const int * oa = &ws.off_a[i];
-			const int * ob = &ws.off_b[i];
-			const V acc = ld(af_acc), mus = ld(af_mus), mud = ld(af_mud);
-			const V release = L::or_(L::le(acc, zero), L::and_(L::le(mus, zero), L::le(mud, zero)));
-			const V rows = L::gt(ld(af_rows), zero);
-			const V c1 = ld(af_at1), c2 = ld(af_at2);
-			const V t1[3] = { ld(af_t1x), ld(af_t1y), ld(af_t1z) };
-			const V t2[3] = { ld(af_t2x), ld(af_t2y), ld(af_t2z) };
-			const V old_t[3] = { ld(af_tx), ld(af_ty), ld(af_tz) };
-			// The release: sync_friction_rows, then is accum_t zero?
-			V synced[3];
-			for (int k = 0; k < 3; ++k)
-				synced[k] = L::select(rows, L::add(L::mul(t1[k], c1), L::mul(t2[k], c2)), old_t[k]);
-			const V held = L::or_(L::or_(L::ne(synced[0], zero), L::ne(synced[1], zero)), L::ne(synced[2], zero));
-			// The grip: solve_friction_rows.
-			V a[6], b[6];
-			L::load6(base, oa, a);
-			L::load6(base, ob, b);
-			V vr[3];
-			lane_vrel<L>(d, n, i, a, b, vr);
-			const V v1 = L::add(L::add(L::mul(vr[0], t1[0]), L::mul(vr[1], t1[1])), L::mul(vr[2], t1[2]));
-			const V v2 = L::add(L::add(L::mul(vr[0], t2[0]), L::mul(vr[1], t2[1])), L::mul(vr[2], t2[2]));
-			const V k11 = ld(af_k11), k12 = ld(af_k12), k22 = ld(af_k22);
-			V n1 = L::sub(c1, L::add(L::mul(k11, v1), L::mul(k12, v2)));
-			V n2 = L::sub(c2, L::add(L::mul(k12, v1), L::mul(k22, v2)));
-			const V mag = L::sqrt(L::add(L::add(L::mul(n1, n1), L::mul(n2, n2)), L::mul(zero, zero))); // length(n1, n2, 0)
-			const V max_d = L::mul(mud, acc);
-			const V slip = L::and_(L::and_(L::gt(mag, L::mul(mus, acc)), L::gt(mag, zero)), L::lt(max_d, mag));
-			const V f = L::div(max_d, mag);
-			n1 = L::select(slip, L::mul(n1, f), n1);
-			n2 = L::select(slip, L::mul(n2, f), n2);
-			const V d1 = L::sub(n1, c1), d2 = L::sub(n2, c2);
-			// A release zeroes the rows (if any) and clears accum_t if it held anything.
-			st(af_at1, L::select(release, L::select(rows, zero, c1), n1));
-			st(af_at2, L::select(release, L::select(rows, zero, c2), n2));
-			for (int k = 0; k < 3; ++k)
-				st(af_tx + k, L::select(release, L::select(held, zero, synced[k]), old_t[k]));
-			// apply_friction_rows, where the grip changed something.
-			const V changed = L::select(release, zero, L::or_(L::ne(d1, zero), L::ne(d2, zero)));
-			const V ima = ld(af_ima), imb = ld(af_imb);
-			const V lin_a = L::and_(changed, L::gt(ima, zero)), lin_b = L::and_(changed, L::gt(imb, zero));
-			const V spin_a = L::and_(changed, L::gt(ld(af_rot_a), zero));
-			const V spin_b = L::and_(changed, L::gt(ld(af_rot_b), zero));
-			const V scale_a = L::neg(ima);
-			V na[6], nb[6];
-			for (int k = 0; k < 3; ++k) {
-				const V dt = L::add(L::mul(t1[k], d1), L::mul(t2[k], d2));
-				na[k] = L::select(lin_a, L::add(a[k], L::mul(dt, scale_a)), a[k]);
-				nb[k] = L::select(lin_b, L::add(b[k], L::mul(dt, imb)), b[k]);
-				const V wa = L::add(L::mul(ld(af_a1x + k), d1), L::mul(ld(af_a2x + k), d2));
-				const V wb = L::add(L::mul(ld(af_b1x + k), d1), L::mul(ld(af_b2x + k), d2));
-				na[3 + k] = L::select(spin_a, L::sub(a[3 + k], wa), a[3 + k]);
-				nb[3 + k] = L::select(spin_b, L::add(b[3 + k], wb), b[3 + k]);
-			}
-			L::store6(base, oa, na);
-			L::store6(base, ob, nb);
-			// The take-backs, after the stores: their lanes wrote back what they read.
-			if (const int undo = L::bits(L::and_(release, held))) {
-				float X[L::width], Y[L::width], Z[L::width];
-				L::store(X, synced[0]);
-				L::store(Y, synced[1]);
-				L::store(Z, synced[2]);
-				for (int l = 0; l < L::width; ++l) {
-					if (!((undo >> l) & 1))
-						continue;
-					contact_pair & p = contact_pairs_[ws.pair[i + l]];
-					apply_pair_impulse(p, vec3<T>(-X[l], -Y[l], -Z[l]), p.inv_ma, p.inv_mb);
-				}
-			}
 		}
 		return;
 	}
