@@ -1,6 +1,6 @@
 // demo_scenes.cpp — the shared scenes of examples/scenes.h, in a window.
 //
-// headless_fingerprint and headless_scalars measure these scenes across scalars,
+// headless_fingerprint and headless_scalars measure most of these scenes across scalars,
 // contact modes and solver orders without drawing them; this shows any one of them
 // running, in any one of those settings:
 //
@@ -10,6 +10,7 @@
 //                  hop carries by its angular velocity, without turning it)
 //   4  spinners    three free bodies spinning in zero gravity; the middle one flips
 //   5  pile        216 boxes and spheres with friction settling and sleeping in a room
+//   6  tower       a Jenga-style tower of 39 planks, standing until something knocks it
 //
 //   S : speculative <-> sweep_slide   O : coloured <-> sequential (both rebuild)
 //   R : rebuild   Space : pause   Enter : one tick while paused
@@ -18,7 +19,7 @@
 // It steps 1/64 s ticks in real time, as headless_fingerprint does. Bodies are
 // coloured by speed, and grey once asleep.
 //
-// Usage: demo_scenes [1-5 | bounce | tumble | turntable | spinners | pile] [scalar flags]
+// Usage: demo_scenes [1-6 | bounce | tumble | turntable | spinners | pile | tower] [scalar flags]
 // (--float, --fixed16, --rot-fixed16, ...: see example_common.h).
 
 #include <cmath>
@@ -43,6 +44,7 @@ struct scene_info {
 };
 constexpr scene_info scene_table[] = {
 	{ "bounce", 3, 14 }, { "tumble", 0.5f, 15 }, { "turntable", 0, 15 }, { "spinners", 3, 10 }, { "pile", 1.5f, 15 },
+	{ "tower", 2, 11 },
 };
 constexpr int scene_count = static_cast<int>(std::size(scene_table));
 
@@ -66,6 +68,7 @@ template <typename T, typename Q> struct world {
 			sim.set_manager(&bvh);
 			sc = scenes::build_mixed_pile(sim);
 			break;
+		case 5: sc = scenes::build_tower(sim); break;
 		default: sc = scenes::build_bounce(sim); break;
 		}
 	}
@@ -149,7 +152,7 @@ template <typename T, typename Q> int run(int scene) {
 		         12, 42, 20, { 170, 170, 200, 255 });
 		DrawText(TextFormat("t %.2f s   energy %.3f J   asleep %d / %d", w->time, energy, asleep, dynamic), 12, 68, 20,
 		         GREEN);
-		view::draw_footer(paused, "1-5: scene   S: contact mode   O: solver order   R: rebuild   Space: pause   Enter: step   "
+		view::draw_footer(paused, "1-6: scene   S: contact mode   O: solver order   R: rebuild   Space: pause   Enter: step   "
 		                          "drag/arrows: orbit   wheel/+-: zoom");
 		EndDrawing();
 	}

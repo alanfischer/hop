@@ -6,6 +6,8 @@ Supports `float`, `double`, `fixed12`, `fixed16`, and `fixed32` scalar types via
 
 For 8-bit machines there is also `hop::lite`, a small translation-only simulator built on the same swept-collision idea, and `fixed8`, a Q8.8 scalar for it. Their proof is a C64: [`examples/c64`](examples/c64/README.md) runs the bounce demo's room in `fixed8` on a 6502, bit-identical to the same scene on a PC, and [`docs/c64_log.md`](docs/c64_log.md) is the log of getting it there.
 
+**Play with it in your browser: [alan.fish/hop](https://alan.fish/hop/)** — a tower to pull apart, a pile to throw balls into, and more, in float or fixed point.
+
 ![demo_bounce — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce.gif)
 ![demo_bounce_fixed — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce_fixed16.gif)
 <img src="examples/c64/bounce_c64.gif" width="384" alt="bounce_c64 — the same room in fixed8 on an emulated Commodore 64, drawn as a wireframe in the C64's hi-res bitmap with its bodies as sprites">
@@ -49,7 +51,7 @@ The design notes are in `docs/rotation_plan.md`.
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
 - **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits) and `fixed8` (Q8.8 in 16 bits, for small scenes) for 8-bit targets, each wrapping identically on every platform, with hooks to swap in a platform's own multiply, divide and square root
 - **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one collider shape (a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
-- **JavaScript bindings** — WebAssembly build via Emscripten/embind for browser-based physics
+- **Web playground** — the example scenes in WebAssembly, to play with in a browser at [alan.fish/hop](https://alan.fish/hop/)
 - **Zero external dependencies** — only the C++ standard library
 
 ## Overlap / Intersection Queries
@@ -287,23 +289,20 @@ auto body = std::make_shared<solid<fixed16, fixed32>>();
 body->set_angular_velocity({fixed32{}, fixed32{}, fixed32::from_int(3)});
 ```
 
-## Web Demo
+## Web Playground
 
-A browser-based [demo](web/) using WebAssembly + Three.js is included — precompiled, no build step needed. Just serve the `web/` directory:
+**Try it in your browser: [alan.fish/hop](https://alan.fish/hop/).** Pull planks out of a tower, throw balls into a pile, and run any scene in floating or fixed point. The scenes are those in `examples/scenes.h`, run by hop compiled to WebAssembly and drawn with three.js.
 
-```sh
-cd web && python3 -m http.server 8080
-# Open http://localhost:8080
-```
-
-To rebuild the WASM bindings from source (requires [Emscripten](https://emscripten.org)):
+To build it yourself you need [Emscripten](https://emscripten.org):
 
 ```sh
 source emsdk/emsdk_env.sh
-mkdir -p build-web && cd build-web
-emcmake cmake .. -DHOP_BUILD_WEB=ON -DHOP_BUILD_TESTS=OFF -DHOP_BUILD_EXAMPLES=OFF
-emmake make
+emcmake cmake -B build-web -DHOP_BUILD_WEB=ON -DHOP_BUILD_TESTS=OFF -DHOP_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+python3 -m http.server -d web 8080   # then open http://localhost:8080
 ```
+
+That writes `web/hop_playground.js` and `.wasm` next to the page. Add `-DHOP_EXAMPLES_ALL_SCALARS=ON` for every scalar in its menus. The `pages` workflow builds it the same way and deploys it on each push to `main`.
 
 ## Building
 

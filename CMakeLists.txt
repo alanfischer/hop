@@ -116,23 +116,26 @@ if(HOP_BUILD_BENCHMARKS)
     target_compile_options(hop_bench PRIVATE -O2)
 endif()
 
-# WebAssembly bindings (build with emcmake)
-option(HOP_BUILD_WEB "Build WebAssembly bindings" OFF)
+# The web playground (web/index.html), built with emcmake: web/hop_playground.js and
+# .wasm. HOP_EXAMPLES_ALL_SCALARS adds every scalar to its menus, as to the examples.
+option(HOP_BUILD_WEB "Build the WebAssembly playground" OFF)
 if(HOP_BUILD_WEB)
-    add_executable(hop_web web/hop_bindings.cpp)
-    target_link_libraries(hop_web PRIVATE hop)
-    set_target_properties(hop_web PROPERTIES
-        OUTPUT_NAME "hop"
+    add_executable(hop_playground web/playground_bindings.cpp)
+    target_link_libraries(hop_playground PRIVATE hop)
+    target_include_directories(hop_playground PRIVATE examples)
+    if(HOP_EXAMPLES_ALL_SCALARS)
+        target_compile_definitions(hop_playground PRIVATE HOP_EXAMPLES_ALL_SCALARS)
+    endif()
+    set_target_properties(hop_playground PROPERTIES
         SUFFIX ".js"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/web"
     )
-    target_compile_options(hop_web PRIVATE -O2)
-    target_link_options(hop_web PRIVATE
+    target_compile_options(hop_playground PRIVATE -O2)
+    target_link_options(hop_playground PRIVATE
         --bind
-        -sWASM=1
         -sALLOW_MEMORY_GROWTH=1
         -sMODULARIZE=1
-        -sEXPORT_NAME=createHopModule
+        -sEXPORT_NAME=createPlayground
         -sENVIRONMENT=web
         -O2
     )
