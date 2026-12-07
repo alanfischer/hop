@@ -43,6 +43,7 @@ template <typename T, typename Q> struct world {
 	bvh_manager<T, Q> bvh; // declared before sim, so it outlives it
 	simulator<T, Q> sim;
 	scenes::scene<simulator<T, Q>> pile;
+	std::vector<std::shared_ptr<solid<T, Q>>> boxes; // pile.bodies without the floor
 
 	explicit world(const options & o) {
 		using tr = scalar_traits<T>;
@@ -55,14 +56,14 @@ template <typename T, typename Q> struct world {
 		config.contact_order = o.coloured ? solver_order::coloured : solver_order::sequential;
 		sim.set_config(config);
 		pile = scenes::build_box_pile(sim, o.side, o.layers, 40);
+		boxes.assign(pile.bodies.begin() + pile.first_dynamic, pile.bodies.end());
 	}
 
 	double mean_z() const {
 		double z = 0;
-		const int boxes = static_cast<int>(pile.bodies.size()) - pile.first_dynamic;
-		for (int i = pile.first_dynamic; i < static_cast<int>(pile.bodies.size()); ++i)
-			z += ex::dbl(pile.bodies[i]->get_position().z);
-		return boxes ? z / boxes : 0.0;
+		for (const auto & b : boxes)
+			z += ex::dbl(b->get_position().z);
+		return boxes.empty() ? 0.0 : z / boxes.size();
 	}
 };
 
@@ -141,11 +142,8 @@ template <typename T, typename Q> static int run_window(options o) {
 		BeginMode3D(cam.camera());
 		DrawPlane({ 0, 0, 0 }, { 40, 40 }, { 34, 34, 48, 255 });
 		DrawGrid(40, 1.0f);
-		const auto & bodies = w->pile.bodies;
-		for (size_t i = w->pile.first_dynamic; i < bodies.size(); ++i)
-			view::draw_solid(*bodies[i], view::heat_color(view::fl(length(bodies[i]->get_velocity())), 4.0f));
-		for (auto & b : thrown)
-			view::draw_solid(*b, ORANGE);
+		view::draw_solids(w->boxes, [](const solid<T, Q> & b) { return view::heat_color(view::fl(length(b.get_velocity())), 4.0f); });
+		view::draw_solids(thrown, [](const solid<T, Q> &) { return ORANGE; });
 		EndMode3D();
 
 		DrawText(TextFormat("%dx%dx%d boxes   iterations %d   %s   %s", o.side, o.side, o.layers, o.iterations,
@@ -153,10 +151,7 @@ template <typename T, typename Q> static int run_window(options o) {
 		         12, 12, 20, RAYWHITE);
 		DrawText(TextFormat("tick %d   mean z %.4f m   physics %.2f ms", tick, w->mean_z(), (double)phys_ms), 12, 38, 20,
 		         phys_ms < 16 ? GREEN : YELLOW);
-		if (paused)
-			DrawText("PAUSED", 580, 330, 40, { 255, 220, 60, 220 });
-		DrawText("Space: pause   R: rebuild   O: solver order   T: throw   drag/arrows: orbit   wheel/+-: zoom", 12, 694,
-		         16, { 120, 120, 150, 255 });
+		view::draw_footer(paused, "Space: pause   R: rebuild   O: solver order   T: throw   drag/arrows: orbit   wheel/+-: zoom");
 		EndDrawing();
 	}
 	CloseWindow();
@@ -165,14 +160,7 @@ template <typename T, typename Q> static int run_window(options o) {
 
 int main(int argc, char ** argv) {
 	const ex::scalar_pair kinds = ex::parse_scalars(argc, argv);
-	bool headless = false;
-	int kept = 1;
-	for (int i = 1; i < argc; ++i)
-		if (std::strcmp(argv[i], "--headless") == 0)
-			headless = true;
-		else
-			argv[kept++] = argv[i];
-	argc = kept;
+	const bool headless = ex::take_flag(argc, argv, "--headless");
 	options o;
 	if (argc > 1) o.side = std::atoi(argv[1]);
 	if (argc > 2) o.layers = std::atoi(argv[2]);

@@ -31,8 +31,7 @@
 
 using ex::num;
 
-// Read a scalar back as float for the stats; exact when T is float.
-template <typename T> static float fl(T v) { return (float)ex::dbl(v); }
+using view::fl; // a scalar read back as float for the stats; exact when T is float
 template <typename T> static hop::vec3<T> v3(float x, float y, float z) { return { num<T>(x), num<T>(y), num<T>(z) }; }
 
 template <typename T, typename Q>
@@ -67,15 +66,14 @@ static std::shared_ptr<hop::solid<T, Q>> ball(hop::simulator<T, Q> & sim, hop::v
 	return s;
 }
 
-// One test: a simulator, the ticks it runs for, what it prints after each tick and at
-// the end, and where the window's camera looks.
+// One test: a simulator, the ticks it runs for, what it prints after each tick, and
+// where the window's camera looks.
 template <typename T, typename Q> struct micro {
 	std::string title;
 	std::unique_ptr<hop::simulator<T, Q>> sim;
 	int ticks = 0;
 	std::function<void(int)> report; // after tick t
-	std::function<void()> done = [] {};
-	bool floor = false; // the first solid is the 100 m floor: draw a grid instead
+	std::shared_ptr<hop::solid<T, Q>> floor; // the 100 m floor, if any: the window draws a grid instead
 	float look_z = 1, dist = 8;
 
 	explicit micro(std::string t) : title(std::move(t)), sim(std::make_unique<hop::simulator<T, Q>>()) {}
@@ -92,26 +90,22 @@ template <typename T, typename Q>
 static micro<T, Q> test_single_drop() {
 	micro<T, Q> m("single ball drop, COR=0.5, drop from z=5, r=0.4");
 	auto & sim = *m.sim;
-	floor_solid(sim);
+	m.floor = floor_solid(sim);
 	auto b = ball(sim, v3<T>(0,0,5), 0.4f, 0.5f);
-	auto peak_after_bounce = std::make_shared<float>(0.0f);
-	auto bounced = std::make_shared<bool>(false);
 	m.ticks = 600;
-	m.report = [b, peak_after_bounce, bounced](int t) {
+	m.report = [b, peak_after_bounce = 0.0f, bounced = false](int t) mutable {
 		auto pT = b->get_position(); auto vT = b->get_velocity();
 		struct { float x, y, z; } p { fl(pT.x), fl(pT.y), fl(pT.z) }, v { fl(vT.x), fl(vT.y), fl(vT.z) };
 		// detect first bounce (moving up after having been near floor)
-		if (!*bounced && v.z > 0.1f && p.z < 1.5f) *bounced = true;
-		if (*bounced) *peak_after_bounce = std::max(*peak_after_bounce, p.z);
+		if (!bounced && v.z > 0.1f && p.z < 1.5f) bounced = true;
+		if (bounced) peak_after_bounce = std::max(peak_after_bounce, p.z);
 		if (t % 30 == 0)
 			printf("t=%3d z=%.4f vz=%.4f active=%d\n", t, p.z, v.z, (int)b->active());
+		// Expected: drop height above rest ~ (5-0.4)=4.6. After COR=0.5 bounce, rebound
+		// height ~ 0.5^2 * 4.6 = 1.15 above rest => peak z ~ 1.55.
+		if (t == 600)
+			printf("peak after first bounce: z=%.3f (ideal ~1.55 for COR=0.5)\n", peak_after_bounce);
 	};
-	// Expected: drop height above rest ~ (5-0.4)=4.6. After COR=0.5 bounce, rebound
-	// height ~ 0.5^2 * 4.6 = 1.15 above rest => peak z ~ 1.55.
-	m.done = [peak_after_bounce] {
-		printf("peak after first bounce: z=%.3f (ideal ~1.55 for COR=0.5)\n", *peak_after_bounce);
-	};
-	m.floor = true;
 	m.look_z = 2.5f;
 	m.dist = 10;
 	return m;
@@ -124,7 +118,7 @@ static micro<T, Q> test_stack(int N) {
 	auto config = sim.get_config();
 	config.solver_iterations = 32;
 	sim.set_config(config);
-	floor_solid(sim);
+	m.floor = floor_solid(sim);
 	std::vector<std::shared_ptr<hop::solid<T, Q>>> bs;
 	for (int i = 0; i < N; ++i) bs.push_back(ball(sim, v3<T>(0,0,0.4f + i*0.85f + 0.5f), 0.4f, 0.5f));
 	m.ticks = 900;
@@ -138,7 +132,6 @@ static micro<T, Q> test_stack(int N) {
 		}
 	};
 	// ideal settled centers: 0.4, 1.2, 2.0, ... (touching, diameter 0.8)
-	m.floor = true;
 	m.look_z = N * 0.45f;
 	m.dist = N * 1.3f + 5;
 	return m;
@@ -276,20 +269,25 @@ template <typename T, typename Q> static void run_headless(micro<T, Q> m) {
 		m.sim->update(num<T>(1.0f/60.0f));
 		m.report(t);
 	}
-	m.done();
+}
+
+// The solids the window draws: all but the floor, which a grid stands in for.
+template <typename T, typename Q> static std::vector<std::shared_ptr<hop::solid<T, Q>>> drawn(const micro<T, Q> & m) {
+	std::vector<std::shared_ptr<hop::solid<T, Q>>> out;
+	for (const auto & s : m.sim->get_solids())
+		if (s != m.floor) out.push_back(s);
+	return out;
 }
 
 template <typename T, typename Q> static void run_window(std::string name, std::vector<std::string> args) {
-	auto m = std::make_unique<micro<T, Q>>(make_test<T, Q>(name, args));
-	printf("\n=== %s ===\n", m->title.c_str());
+	micro<T, Q> m = make_test<T, Q>(name, args);
+	auto bodies = drawn(m);
+	printf("\n=== %s ===\n", m.title.c_str());
 	InitWindow(1280, 720, "hop — micro tests");
 	SetTargetFPS(60);
 	view::orbit cam;
-	auto aim = [&] {
-		cam.tz = m->look_z;
-		cam.dist = m->dist;
-	};
-	aim();
+	cam.tz = m.look_z;
+	cam.dist = m.dist;
 	cam.pitch = 0.25f;
 	bool paused = false;
 	int tick = 0;
@@ -302,53 +300,47 @@ template <typename T, typename Q> static void run_window(std::string name, std::
 			if (IsKeyPressed(KEY_ONE + k)) next = test_names[k];
 		if (IsKeyPressed(KEY_R)) next = name;
 		if (!next.empty()) {
-			// The command line's parameters belong to the test it named.
-			m = std::make_unique<micro<T, Q>>(make_test<T, Q>(next, next == name ? args : std::vector<std::string> {}));
-			if (next != name) {
+			if (next != name) { // the command line's parameters belong to the test it named
 				name = next;
 				args.clear();
 			}
-			printf("\n=== %s ===\n", m->title.c_str());
-			aim();
+			m = make_test<T, Q>(name, args);
+			bodies = drawn(m);
+			printf("\n=== %s ===\n", m.title.c_str());
+			cam.tz = m.look_z;
+			cam.dist = m.dist;
 			tick = 0;
 		}
 		if (!paused) {
-			m->sim->update(num<T>(1.0f/60.0f));
+			m.sim->update(num<T>(1.0f/60.0f));
 			++tick;
-			if (tick <= m->ticks) m->report(tick);
-			if (tick == m->ticks) m->done();
+			if (tick <= m.ticks) m.report(tick);
 		}
+
+		float ke = 0;
+		int active = 0, dynamic = 0;
+		for (const auto & s : bodies)
+			if (!s->has_infinite_mass()) {
+				const float speed = fl(hop::length(s->get_velocity()));
+				ke += 0.5f * fl(s->get_mass()) * speed * speed;
+				++dynamic;
+				if (s->active()) ++active;
+			}
 
 		BeginDrawing();
 		ClearBackground({ 18, 18, 26, 255 });
 		BeginMode3D(cam.camera());
 		DrawGrid(20, 1.0f);
-		const auto & solids = m->sim->get_solids();
-		float ke = 0;
-		int active = 0, dynamic = 0;
-		for (size_t i = m->floor ? 1 : 0; i < solids.size(); ++i) {
-			const auto & s = *solids[i];
-			if (s.has_infinite_mass())
-				continue;
-			const float speed = view::fl(hop::length(s.get_velocity()));
-			ke += 0.5f * view::fl(s.get_mass()) * speed * speed;
-			++dynamic;
-			if (s.active()) ++active;
-			view::draw_solid(s, s.active() ? view::heat_color(speed, 8.0f) : GRAY);
-		}
-		for (size_t i = m->floor ? 1 : 0; i < solids.size(); ++i)
-			if (solids[i]->has_infinite_mass())
-				view::draw_solid(*solids[i], view::fixed_color);
+		view::draw_solids(bodies, [](const hop::solid<T, Q> & s) {
+			return s.active() ? view::heat_color(fl(hop::length(s.get_velocity())), 8.0f) : GRAY;
+		});
 		EndMode3D();
 
-		DrawText(m->title.c_str(), 12, 12, 20, RAYWHITE);
-		DrawText(TextFormat("tick %d / %d   KE %.4f   active %d / %d   %s", tick, m->ticks, (double)ke, active, dynamic,
+		DrawText(m.title.c_str(), 12, 12, 20, RAYWHITE);
+		DrawText(TextFormat("tick %d / %d   KE %.4f   active %d / %d   %s", tick, m.ticks, (double)ke, active, dynamic,
 		                    ex::scalar_name<T, Q>()),
-		         12, 38, 20, tick <= m->ticks ? GREEN : GRAY);
-		if (paused)
-			DrawText("PAUSED", 580, 330, 40, { 255, 220, 60, 220 });
-		DrawText("1-6: drop stack box gas wedge sos   R: restart   Space: pause   drag/arrows: orbit   wheel/+-: zoom", 12,
-		         694, 16, { 120, 120, 150, 255 });
+		         12, 38, 20, tick <= m.ticks ? GREEN : GRAY);
+		view::draw_footer(paused, "1-6: drop stack box gas wedge sos   R: restart   Space: pause   drag/arrows: orbit   wheel/+-: zoom");
 		EndDrawing();
 	}
 	CloseWindow();
@@ -356,13 +348,9 @@ template <typename T, typename Q> static void run_window(std::string name, std::
 
 int main(int argc, char**argv) {
 	const ex::scalar_pair kind = ex::parse_scalars(argc, argv);
-	bool headless = false;
-	std::vector<std::string> args;
-	for (int i = 1; i < argc; ++i)
-		if (!strcmp(argv[i], "--headless")) headless = true;
-		else args.push_back(argv[i]);
-	const std::string name = args.empty() ? "" : args[0];
-	if (!args.empty()) args.erase(args.begin());
+	const bool headless = ex::take_flag(argc, argv, "--headless");
+	const std::string name = argc > 1 ? argv[1] : "";
+	const std::vector<std::string> args(argv + std::min(argc, 2), argv + argc);
 	ex::with_scalars(kind, [&](auto tag, auto qtag) {
 		using T = typename decltype(tag)::type;
 		using Q = typename decltype(qtag)::type;

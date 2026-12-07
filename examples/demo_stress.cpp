@@ -40,6 +40,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,12 +49,12 @@
 #include <string>
 #include <vector>
 #include "example_common.h"
+#include "scenes.h"
 #include "viewer.h"
 
 template <typename T> static T fi(int n) { return hop::scalar_traits<T>::from_int(n); }
 template <typename T> static T ff(float f) { return hop::scalar_traits<T>::from_milli((int)(f * 1000.0f)); }
-// Read a scalar back as float for the stats; exact when T is float.
-template <typename T> static float fl(T v) { return (float)ex::dbl(v); }
+using view::fl; // a scalar read back as float for the stats; exact when T is float
 
 struct options {
 	bool headless = false;
@@ -263,18 +264,12 @@ template <typename T, typename Q> static void run(const options & o) {
 		            physics / 1000, physics / o.ticks, finalAsleep, COUNT, finalKE, finalMeanZ, totalBreach, finalBelow,
 		            finalMinZ, finalComX, finalComY);
 		if (coloured) {
-			unsigned long long h = 1469598103934665603ull; // FNV-1a over the raw final state
-			auto mix = [&h](const void * p, size_t n) {
-				for (size_t k = 0; k < n; ++k) {
-					h ^= static_cast<const unsigned char *>(p)[k];
-					h *= 1099511628211ull;
-				}
-			};
+			uint64_t h = scenes::fnv_basis; // over the raw final positions and velocities
 			for (auto & b : spheres) {
-				mix(&b->get_position(), sizeof(b->get_position()));
-				mix(&b->get_velocity(), sizeof(b->get_velocity()));
+				h = scenes::fnv(h, &b->get_position(), sizeof(b->get_position()));
+				h = scenes::fnv(h, &b->get_velocity(), sizeof(b->get_velocity()));
 			}
-			std::printf("  state=%016llx", h);
+			std::printf("  state=%016llx", static_cast<unsigned long long>(h));
 		}
 		std::printf("\n");
 		return;
@@ -320,7 +315,7 @@ template <typename T, typename Q> static void run(const options & o) {
 
 		for (auto & s : spheres) {
 			Vector3 p     = view::to_rl(s->get_position());
-			float   speed = tr::to_float(hop::length(s->get_velocity()));
+			float   speed = fl(hop::length(s->get_velocity()));
 			Color   color = s->active() ? view::heat_color(speed) : GRAY;
 			DrawSphereEx(p, SPHERE_R, 4, 6, color);
 		}

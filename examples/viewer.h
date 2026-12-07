@@ -16,11 +16,14 @@
 #include <hop/hop.h>
 #include <raylib.h>
 #include <rlgl.h>
+#include <utility>
 #include <vector>
+#include "example_common.h"
 
 namespace view {
 
-template <typename T> float fl(T v) { return static_cast<float>(hop::scalar_cast<double>(v)); }
+// A scalar as float, for drawing and for printed stats; exact when T is float.
+template <typename T> float fl(T v) { return static_cast<float>(ex::dbl(v)); }
 
 template <typename T> Vector3 to_rl(const hop::vec3<T> & v) { return { fl(v.x), fl(v.z), fl(v.y) }; }
 
@@ -47,8 +50,7 @@ inline Color darker(Color c, float k = 0.55f) {
 inline Color shaded(Color c, Vector3 n) {
 	const float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
 	const float lit = len > 0 ? (n.x * 0.32f + n.y * 0.88f + n.z * 0.36f) / len : 1;
-	const float k = 0.45f + 0.55f * std::max(lit, 0.0f);
-	return { (unsigned char)(c.r * k), (unsigned char)(c.g * k), (unsigned char)(c.b * k), c.a };
+	return darker(c, 0.45f + 0.55f * std::max(lit, 0.0f));
 }
 
 // A point in the solid's local frame, in raylib's world frame.
@@ -59,121 +61,109 @@ template <typename S, typename T> Vector3 world_point(const S & s, const hop::ve
 	return to_rl(w);
 }
 
-template <typename S, typename T> void draw_box(const S & s, const hop::aa_box<T> & b, Color fill, Color wire, bool filled) {
+// draw_solid draws a solid's faces in one pass and its edges in the other, so that
+// draw_solids can do every body's faces and then every body's edges: raylib starts a
+// new draw call each time it switches between triangles and lines.
+enum class pass { faces, edges };
+
+template <typename S, typename T> void draw_box(const S & s, const hop::aa_box<T> & b, Color fill, pass p) {
 	Vector3 c[8];
 	for (int i = 0; i < 8; ++i)
 		c[i] = world_point(s, hop::vec3<T>((i & 1) ? b.maxs.x : b.mins.x, (i & 2) ? b.maxs.y : b.mins.y,
 		                                   (i & 4) ? b.maxs.z : b.mins.z));
-	if (filled) {
-		static const int faces[6][4] = { { 0, 1, 3, 2 }, { 4, 6, 7, 5 }, { 0, 4, 5, 1 },
-		                                 { 2, 3, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 } };
-		const Vector3 mid = { (c[0].x + c[7].x) / 2, (c[0].y + c[7].y) / 2, (c[0].z + c[7].z) / 2 };
-		rlDisableBackfaceCulling();
-		for (auto & f : faces) {
-			const Vector3 fc = { (c[f[0]].x + c[f[2]].x) / 2, (c[f[0]].y + c[f[2]].y) / 2, (c[f[0]].z + c[f[2]].z) / 2 };
-			const Color shade = shaded(fill, { fc.x - mid.x, fc.y - mid.y, fc.z - mid.z });
-			DrawTriangle3D(c[f[0]], c[f[1]], c[f[2]], shade);
-			DrawTriangle3D(c[f[0]], c[f[2]], c[f[3]], shade);
-		}
-		rlEnableBackfaceCulling();
+	if (p == pass::edges) {
+		const Color wire = darker(fill);
+		for (int i = 0; i < 8; ++i)
+			for (int k = 1; k < 8; k <<= 1)
+				if (i < (i ^ k))
+					DrawLine3D(c[i], c[i ^ k], wire);
+		return;
 	}
-	for (int i = 0; i < 8; ++i)
-		for (int k = 1; k < 8; k <<= 1)
-			if (i < (i ^ k))
-				DrawLine3D(c[i], c[i ^ k], wire);
+	static const int faces[6][4] = { { 0, 1, 3, 2 }, { 4, 6, 7, 5 }, { 0, 4, 5, 1 },
+	                                 { 2, 3, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 } };
+	const Vector3 mid = { (c[0].x + c[7].x) / 2, (c[0].y + c[7].y) / 2, (c[0].z + c[7].z) / 2 };
+	for (auto & f : faces) {
+		const Vector3 fc = { (c[f[0]].x + c[f[2]].x) / 2, (c[f[0]].y + c[f[2]].y) / 2, (c[f[0]].z + c[f[2]].z) / 2 };
+		const Color shade = shaded(fill, { fc.x - mid.x, fc.y - mid.y, fc.z - mid.z });
+		DrawTriangle3D(c[f[0]], c[f[1]], c[f[2]], shade);
+		DrawTriangle3D(c[f[0]], c[f[2]], c[f[3]], shade);
+	}
 }
 
-// A convex_solid's faces, from its planes: every vertex where three planes meet inside
-// all the others, then each plane's vertices in order round their centre.
-template <typename S, typename T> void draw_convex(const S & s, const hop::convex_solid<T> & cs, Color fill, Color wire) {
-	struct P {
-		double nx, ny, nz, d;
-	};
-	std::vector<P> pl;
-	for (const auto & p : cs.planes)
-		pl.push_back({ hop::scalar_cast<double>(p.normal.x), hop::scalar_cast<double>(p.normal.y),
-		               hop::scalar_cast<double>(p.normal.z), hop::scalar_cast<double>(p.distance) });
-	struct V {
-		double x, y, z;
-	};
-	std::vector<V> verts;
-	const size_t n = pl.size();
-	for (size_t i = 0; i < n; ++i)
-		for (size_t j = i + 1; j < n; ++j)
-			for (size_t k = j + 1; k < n; ++k) {
-				const P &a = pl[i], &b = pl[j], &c = pl[k];
-				// Cramer's rule on [a; b; c] x = [a.d; b.d; c.d].
-				const double bxc[3] = { b.ny * c.nz - b.nz * c.ny, b.nz * c.nx - b.nx * c.nz, b.nx * c.ny - b.ny * c.nx };
-				const double det = a.nx * bxc[0] + a.ny * bxc[1] + a.nz * bxc[2];
-				if (std::fabs(det) < 1e-9)
-					continue;
-				const double cxa[3] = { c.ny * a.nz - c.nz * a.ny, c.nz * a.nx - c.nx * a.nz, c.nx * a.ny - c.ny * a.nx };
-				const double axb[3] = { a.ny * b.nz - a.nz * b.ny, a.nz * b.nx - a.nx * b.nz, a.nx * b.ny - a.ny * b.nx };
-				V v { (a.d * bxc[0] + b.d * cxa[0] + c.d * axb[0]) / det, (a.d * bxc[1] + b.d * cxa[1] + c.d * axb[1]) / det,
-					  (a.d * bxc[2] + b.d * cxa[2] + c.d * axb[2]) / det };
-				bool inside = true;
-				for (const auto & p : pl)
-					if (p.nx * v.x + p.ny * v.y + p.nz * v.z > p.d + 1e-6)
-						inside = false;
-				if (inside)
-					verts.push_back(v);
+// A convex_solid's faces: for each plane, the solid's vertices on it (hop caches them
+// in cs.vertices, one copy per plane triple, so a vertex where four planes meet comes
+// four times), each once, in order round their centre.
+template <typename S, typename T> void draw_convex(const S & s, const hop::convex_solid<T> & cs, Color fill, pass p) {
+	using v3 = hop::vec3<double>;
+	hop::ensure_vertices(cs);
+	const Color wire = darker(fill);
+	for (const auto & pl : cs.planes) {
+		const v3 n = hop::vec3_cast<double>(pl.normal);
+		const double d = ex::dbl(pl.distance);
+		std::vector<v3> face;
+		for (const auto & vt : cs.vertices) {
+			const v3 v = hop::vec3_cast<double>(vt);
+			if (std::fabs(hop::dot(n, v) - d) > 1e-4)
+				continue;
+			bool seen = false;
+			for (const auto & f : face) {
+				v3 e;
+				hop::sub(e, f, v);
+				seen |= hop::dot(e, e) < 1e-8;
 			}
-	auto to_world = [&](const V & v) {
-		return world_point(s, hop::vec3<T>(hop::scalar_cast<T>(v.x), hop::scalar_cast<T>(v.y), hop::scalar_cast<T>(v.z)));
-	};
-	rlDisableBackfaceCulling();
-	for (const auto & p : pl) {
-		std::vector<V> face;
-		for (const auto & v : verts)
-			if (std::fabs(p.nx * v.x + p.ny * v.y + p.nz * v.z - p.d) < 1e-5)
+			if (!seen)
 				face.push_back(v);
+		}
 		if (face.size() < 3)
 			continue;
-		V c { 0, 0, 0 };
+		v3 c;
 		for (const auto & v : face)
-			c = { c.x + v.x, c.y + v.y, c.z + v.z };
-		c = { c.x / face.size(), c.y / face.size(), c.z / face.size() };
+			hop::add(c, v);
+		hop::div(c, static_cast<double>(face.size()));
 		// Two axes in the plane, to sort the face's vertices by angle.
-		V u { face[0].x - c.x, face[0].y - c.y, face[0].z - c.z };
-		V w { p.ny * u.z - p.nz * u.y, p.nz * u.x - p.nx * u.z, p.nx * u.y - p.ny * u.x };
-		std::sort(face.begin(), face.end(), [&](const V & a, const V & b) {
-			auto ang = [&](const V & v) {
-				const V d { v.x - c.x, v.y - c.y, v.z - c.z };
-				return std::atan2(d.x * w.x + d.y * w.y + d.z * w.z, d.x * u.x + d.y * u.y + d.z * u.z);
-			};
-			return ang(a) < ang(b);
-		});
-		const Vector3 cw = to_world(c);
-		const Vector3 out = to_world({ c.x + p.nx, c.y + p.ny, c.z + p.nz });
-		const Color shade = shaded(fill, { out.x - cw.x, out.y - cw.y, out.z - cw.z });
-		for (size_t i = 0; i < face.size(); ++i) {
-			const Vector3 a = to_world(face[i]), b = to_world(face[(i + 1) % face.size()]);
-			DrawTriangle3D(cw, a, b, shade);
-			DrawLine3D(a, b, wire);
+		v3 u, w;
+		hop::sub(u, face[0], c);
+		hop::cross(w, n, u);
+		std::vector<std::pair<double, v3>> ring;
+		for (const auto & v : face) {
+			v3 e;
+			hop::sub(e, v, c);
+			ring.push_back({ std::atan2(hop::dot(e, w), hop::dot(e, u)), v });
+		}
+		std::sort(ring.begin(), ring.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
+		auto at = [&](const v3 & v) { return world_point(s, hop::vec3_cast<T>(v)); };
+		const Vector3 cw = at(c);
+		v3 out = c;
+		hop::add(out, n);
+		const Vector3 ow = at(out);
+		const Color shade = shaded(fill, { ow.x - cw.x, ow.y - cw.y, ow.z - cw.z });
+		for (size_t i = 0; i < ring.size(); ++i) {
+			const Vector3 a = at(ring[i].second), b = at(ring[(i + 1) % ring.size()].second);
+			if (p == pass::faces)
+				DrawTriangle3D(cw, a, b, shade);
+			else
+				DrawLine3D(a, b, wire);
 		}
 	}
-	rlEnableBackfaceCulling();
 }
 
-// Every shape of a solid. A fixed solid's boxes are see-through, so walls round a scene
-// don't hide what is inside: draw fixed solids after the moving ones, or the walls'
-// faces hide what is behind them from the depth test. Spheres carry a body-fixed axle
-// so their spin shows.
-template <typename T, typename Q> void draw_solid(const hop::solid<T, Q> & s, Color fill) {
+// One pass of every shape of a solid. Spheres carry a body-fixed axle so their spin
+// shows. Faces are drawn with backface culling off (draw_solids turns it off).
+template <typename T, typename Q> void draw_solid(const hop::solid<T, Q> & s, Color fill, pass p) {
 	const Color wire = darker(fill);
 	for (const auto & sh : s.get_shapes()) {
 		switch (sh->get_type()) {
 		case hop::shape_type::box:
-			if (s.has_infinite_mass())
-				draw_box(s, sh->get_box(), Color { fill.r, fill.g, fill.b, 40 }, wire, true);
-			else
-				draw_box(s, sh->get_box(), fill, wire, true);
+			draw_box(s, sh->get_box(), fill, p);
 			break;
 		case hop::shape_type::sphere: {
 			const auto & sp = sh->get_sphere();
 			const float r = fl(sp.radius);
 			const Vector3 c = world_point(s, sp.origin);
-			DrawSphereEx(c, r, 6, 8, fill);
+			if (p == pass::faces) {
+				DrawSphereEx(c, r, 6, 8, fill);
+				break;
+			}
 			DrawSphereWires(c, r * 1.002f, 6, 8, darker(fill, 0.8f));
 			hop::vec3<T> pole(sp.origin.x, sp.origin.y, sp.origin.z + sp.radius), anti(sp.origin.x, sp.origin.y, sp.origin.z - sp.radius);
 			DrawLine3D(world_point(s, pole), world_point(s, anti), wire);
@@ -185,17 +175,44 @@ template <typename T, typename Q> void draw_solid(const hop::solid<T, Q> & s, Co
 			hop::add(end, cp.direction);
 			const Vector3 a = world_point(s, cp.origin), b = world_point(s, end);
 			const float r = fl(cp.radius);
-			DrawCapsule(a, b, r, 8, 6, fill);
-			DrawCapsuleWires(a, b, r, 8, 6, wire);
+			if (p == pass::faces)
+				DrawCapsule(a, b, r, 8, 6, fill);
+			else
+				DrawCapsuleWires(a, b, r, 8, 6, wire);
 			break;
 		}
 		case hop::shape_type::convex_solid:
-			draw_convex(s, sh->get_convex_solid(), fill, wire);
+			draw_convex(s, sh->get_convex_solid(), fill, p);
 			break;
 		default:
 			break;
 		}
 	}
+}
+
+// Every solid in `bodies` (shared_ptrs to solids): a moving one in colour(solid), a
+// fixed one see-through in fixed_color, so walls round a scene don't hide what is
+// inside. The fixed ones go last, or their faces would hide what is behind them from
+// the depth test.
+template <typename Range, typename ColorFn> void draw_solids(const Range & bodies, ColorFn colour) {
+	rlDisableBackfaceCulling();
+	for (pass p : { pass::faces, pass::edges })
+		for (const auto & b : bodies)
+			if (!b->has_infinite_mass())
+				draw_solid(*b, colour(*b), p);
+	for (pass p : { pass::faces, pass::edges })
+		for (const auto & b : bodies)
+			if (b->has_infinite_mass())
+				draw_solid(*b, p == pass::faces ? Color { fixed_color.r, fixed_color.g, fixed_color.b, 40 } : fixed_color, p);
+	rlEnableBackfaceCulling();
+}
+
+// The bottom of a demo's screen: PAUSED in the middle when paused, the keys along the
+// foot.
+inline void draw_footer(bool paused, const char * keys) {
+	if (paused)
+		DrawText("PAUSED", 580, 330, 40, { 255, 220, 60, 220 });
+	DrawText(keys, 12, 694, 16, { 120, 120, 150, 255 });
 }
 
 // An orbit camera round a target, in hop's Z-up coordinates.
