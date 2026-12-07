@@ -32,8 +32,12 @@ if(HOP_BUILD_EXAMPLES)
     if(MSVC)
         add_compile_options(/bigobj)
     endif()
+    # Every demo opens a window by default; those that also have a --headless (or
+    # --selftest) mode say so.
     add_executable(demo_bounce examples/demo_bounce.cpp)
     target_link_libraries(demo_bounce PRIVATE hop raylib)
+    # --headless [ticks] times the same scene and prints settling stats; its options
+    # sweep the solver and sleep settings (see the file's header).
     add_executable(demo_stress examples/demo_stress.cpp)
     target_link_libraries(demo_stress PRIVATE hop raylib)
 
@@ -53,7 +57,7 @@ if(HOP_BUILD_EXAMPLES)
     add_executable(demo_pi_blocks examples/demo_pi_blocks.cpp)
     target_link_libraries(demo_pi_blocks PRIVATE hop raylib)
 
-    # Opens a window by default; --headless runs the acceptance tables.
+    # A 21-box corpse dropped on a floor; --headless runs the acceptance tables.
     add_executable(demo_ragdoll examples/demo_ragdoll.cpp)
     target_link_libraries(demo_ragdoll PRIVATE hop raylib)
 
@@ -63,14 +67,20 @@ if(HOP_BUILD_EXAMPLES)
     target_link_libraries(demo_gib_floor PRIVATE hop raylib)
     target_include_directories(demo_gib_floor PRIVATE examples)
 
-    # Window-less diagnostics harnesses; no raylib.
-    add_executable(headless_micro examples/headless_micro.cpp)
-    target_link_libraries(headless_micro PRIVATE hop)
-    add_executable(headless_stress examples/headless_stress.cpp)
-    target_link_libraries(headless_stress PRIVATE hop)
-    # A resting pile of spinning boxes, timed: the contact solver's rotating path.
-    add_executable(headless_boxpile examples/headless_boxpile.cpp)
-    target_link_libraries(headless_boxpile PRIVATE hop)
+    # Tiny settling / restitution / energy tests; --headless prints their numbers.
+    add_executable(demo_micro examples/demo_micro.cpp)
+    target_link_libraries(demo_micro PRIVATE hop raylib)
+    # A resting pile of spinning boxes: the contact solver's rotating path. --headless
+    # times it and prints a hash.
+    add_executable(demo_boxpile examples/demo_boxpile.cpp)
+    target_link_libraries(demo_boxpile PRIVATE hop raylib)
+    # The scenes of examples/scenes.h, which the headless harnesses below measure.
+    add_executable(demo_scenes examples/demo_scenes.cpp)
+    target_link_libraries(demo_scenes PRIVATE hop raylib)
+
+    # Window-less measuring harnesses; no raylib. Each compares many runs at once, so
+    # there is no single run to watch: demo_scenes shows their scenes.
+
     # Every position/rotation scalar pairing against double (simulator<T, Q>).
     add_executable(headless_scalars examples/headless_scalars.cpp)
     target_link_libraries(headless_scalars PRIVATE hop)
