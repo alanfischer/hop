@@ -18,6 +18,7 @@
 #include <hop/hop.h>
 #include "example_common.h"
 #include "scenes.h"
+#include "viewer.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <string>
@@ -174,54 +175,6 @@ static void draw_octahedron(const hop::vec3<T> & pos, const hop::mat3<Q> & R, T 
 	DrawLine3D(v[1], v[5], wire); DrawLine3D(v[5], v[0], wire);
 }
 
-// Draw a constraint as a line between two world points. Springs zigzag, ropes
-// are straight; both fade to red when stretched well past their rest length.
-static void draw_constraint_line(Vector3 a, Vector3 b, float rest_length, bool is_spring) {
-	float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-	float len = sqrtf(dx * dx + dy * dy + dz * dz);
-	float stretch = (rest_length > 0.0f) ? (len / rest_length) : 1.0f;
-	// Slack rope: gray. Spring at rest: gray. Stretched: blend to red.
-	float tension = stretch <= 1.0f ? 0.0f : fminf((stretch - 1.0f) * 1.5f, 1.0f);
-	Color c = {
-		(unsigned char)(180 + 75 * tension),
-		(unsigned char)(180 * (1.0f - tension)),
-		(unsigned char)(180 * (1.0f - tension)),
-		220,
-	};
-	if (!is_spring) {
-		DrawLine3D(a, b, c);
-		return;
-	}
-	// Zigzag for springs: 12 segments offset perpendicular to the spring axis.
-	const int segs = 14;
-	// Build an arbitrary unit vector perpendicular to (dx,dy,dz).
-	Vector3 axis = { dx / fmaxf(len, 1e-4f), dy / fmaxf(len, 1e-4f), dz / fmaxf(len, 1e-4f) };
-	Vector3 up = fabsf(axis.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
-	Vector3 perp = {
-		axis.y * up.z - axis.z * up.y,
-		axis.z * up.x - axis.x * up.z,
-		axis.x * up.y - axis.y * up.x,
-	};
-	float pl = sqrtf(perp.x * perp.x + perp.y * perp.y + perp.z * perp.z);
-	if (pl > 1e-4f) {
-		perp.x /= pl; perp.y /= pl; perp.z /= pl;
-	}
-	float amp = 0.08f;
-	Vector3 prev = a;
-	for (int i = 1; i <= segs; ++i) {
-		float t = (float)i / segs;
-		float side = ((i & 1) == 0) ? -amp : amp;
-		// Pinch amplitude near endpoints so the spring meets each anchor cleanly.
-		float pinch = (i == segs) ? 0.0f : 4.0f * t * (1.0f - t);
-		Vector3 pt = {
-			a.x + dx * t + perp.x * side * pinch,
-			a.y + dy * t + perp.y * side * pinch,
-			a.z + dz * t + perp.z * side * pinch,
-		};
-		DrawLine3D(prev, pt, c);
-		prev = pt;
-	}
-}
 
 static const char * capture_dir = nullptr;
 
@@ -524,7 +477,7 @@ template <typename T, typename Q> void run() {
 			DrawCapsule(bot_rl, top_rl, 0.4f, 8, 8, pendulum_in_zone ? tint_in : GREEN);
 			DrawCapsuleWires(bot_rl, top_rl, 0.4f, 8, 8, DARKGREEN);
 			// Spring line: ceiling anchor to capsule centroid.
-			draw_constraint_line(to_raylib(pendulum_anchor), mid_rl, 2.0f, /*spring*/ true);
+			view::draw_constraint_line(to_raylib(pendulum_anchor), mid_rl, 2.0f, /*spring*/ true);
 		}
 
 		// Rope-leashed horizontal capsule — spine endpoints rotated by the orientation.
@@ -538,7 +491,7 @@ template <typename T, typename Q> void run() {
 			DrawCapsule(a, b, 0.3f, 8, 8, leash_in_zone ? tint_in : ORANGE);
 			DrawCapsuleWires(a, b, 0.3f, 8, 8, { 200, 100, 0, 255 });
 			// Rope from anchor to capsule centroid
-			draw_constraint_line(to_raylib(leash_anchor), m, 3.0f, /*spring*/ false);
+			view::draw_constraint_line(to_raylib(leash_anchor), m, 3.0f, /*spring*/ false);
 		}
 
 		// Octahedron + sphere spring pair
@@ -549,7 +502,7 @@ template <typename T, typename Q> void run() {
 			draw_octahedron(octa_solid->get_position(), octa_solid->get_orientation(), tr::from_milli(500), octa_color, DARKBLUE);
 			DrawSphere(sphere_pos, 0.4f, partner_in_zone ? tint_in : VIOLET);
 			DrawSphereWires(sphere_pos, 0.4f, 8, 8, DARKPURPLE);
-			draw_constraint_line(octa_pos, sphere_pos, 1.5f, /*spring*/ true);
+			view::draw_constraint_line(octa_pos, sphere_pos, 1.5f, /*spring*/ true);
 		}
 
 		// Bola: two roped spheres
@@ -560,7 +513,7 @@ template <typename T, typename Q> void run() {
 			DrawSphereWires(ba, 0.35f, 8, 8, MAROON);
 			DrawSphere(bb, 0.35f, bola_b_in_zone ? tint_in : PINK);
 			DrawSphereWires(bb, 0.35f, 8, 8, MAROON);
-			draw_constraint_line(ba, bb, 1.4f, /*spring*/ false);
+			view::draw_constraint_line(ba, bb, 1.4f, /*spring*/ false);
 		}
 
 		// Sparks

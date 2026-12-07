@@ -1,5 +1,5 @@
-// scenes.h — render-free scene builders shared by the web demo and the scalar
-// fingerprint harness.
+// scenes.h — render-free scene builders shared by the web demo, demo_scenes and the
+// headless harnesses.
 //
 // Each builder fills a simulator and returns the bodies worth drawing, so a
 // front end (three.js, raylib, a headless hash) needs nothing scene-specific
@@ -311,6 +311,50 @@ template <typename Sim> scene<Sim> build_box_pile(Sim & sim, int side, int layer
 				b->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(tr::from_milli(200))));
 				sim.add_solid(b);
 				sc.bodies.push_back(b);
+			}
+	return sc;
+}
+
+// headless_fingerprint's pile: 216 spheres and boxes with friction dropped into a small
+// room, where they stack, roll and sleep. Every third body is a box; of the spheres,
+// half turn and half don't. Exercises the stacking solver, shock propagation, friction
+// rows on rotating boxes, and sleep. The caller sets the manager and config.
+template <typename Sim> scene<Sim> build_mixed_pile(Sim & sim) {
+	using T = typename Sim::scalar_type;
+	using tr = hop::scalar_traits<T>;
+	using solid_t = typename Sim::solid_class;
+	using shape_t = typename Sim::shape_class;
+	scene<Sim> sc;
+	const T r = num<T>(0.0);
+	add_static_box(sim, sc, v3<T>(4, 4, 0.5), v3<T>(0, 0, -0.5), r);
+	add_static_box(sim, sc, v3<T>(0.5, 4, 4), v3<T>(-4.5, 0, 3), r);
+	add_static_box(sim, sc, v3<T>(0.5, 4, 4), v3<T>(4.5, 0, 3), r);
+	add_static_box(sim, sc, v3<T>(4, 0.5, 4), v3<T>(0, -4.5, 3), r);
+	add_static_box(sim, sc, v3<T>(4, 0.5, 4), v3<T>(0, 4.5, 3), r);
+	sc.first_dynamic = static_cast<int>(sc.bodies.size());
+	int n = 0;
+	for (int z = 0; z < 6; ++z)
+		for (int y = 0; y < 6; ++y)
+			for (int x = 0; x < 6; ++x, ++n) {
+				auto s = std::make_shared<solid_t>();
+				s->set_mass(tr::one());
+				hop::material<T> m;
+				m.restitution = num<T>(0.3);
+				m.static_friction = num<T>(0.5);
+				m.dynamic_friction = num<T>(0.4);
+				s->set_material(m);
+				if (n % 3 == 0) {
+					const T h = num<T>(0.3);
+					s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(hop::vec3<T>(-h, -h, -h), hop::vec3<T>(h, h, h))));
+					s->set_inertia(v3<T>(0.06, 0.06, 0.06));
+				} else {
+					s->add_shape(std::make_shared<shape_t>(hop::sphere<T>(hop::vec3<T>(), num<T>(0.3))));
+					if (n % 3 == 1) s->set_inertia(v3<T>(0.036, 0.036, 0.036));
+				}
+				s->set_position(v3<T>(-2.5 + x * 0.9 + (z % 2) * 0.1, -2.5 + y * 0.9, 1 + z * 0.9));
+				s->set_velocity(v3<T>(((n * 7) % 5 - 2) * 0.3, ((n * 3) % 5 - 2) * 0.3, 0));
+				sim.add_solid(s);
+				sc.bodies.push_back(s);
 			}
 	return sc;
 }

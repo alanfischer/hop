@@ -146,7 +146,7 @@ Two semantics worth knowing about the swept GJK path:
 
 By default hop's tick runs in the **reverse of the textbook sequential-impulse order**. A standard rigid-body engine solves velocity constraints *first* and then integrates positions; hop integrates positions first (in `update_solid`, including gravity and the swept push-out that snaps a body to its earliest time of impact), and *then* runs the contact solver (`solve_contacts`) to fix up velocities. Position always advances by an exact TOI snap rather than a predicted-then-corrected step, which is what keeps the swept collision and fixed-point determinism clean.
 
-The cost is a small **energy injection at contacts**: each tick a resting body sinks slightly into its neighbor under gravity, the push-out lifts it back out, and only then does the velocity solver run. For a few contacts this is invisible. A deep pile transmits load and *looks* settled, but its kinetic energy plateaus instead of decaying, so it never fully sleeps. `examples/demo_stress.cpp` (6,859 spheres) shows it, and `examples/headless_stress.cpp` measures it.
+The cost is a small **energy injection at contacts**: each tick a resting body sinks slightly into its neighbor under gravity, the push-out lifts it back out, and only then does the velocity solver run. For a few contacts this is invisible. A deep pile transmits load and *looks* settled, but its kinetic energy plateaus instead of decaying, so it never fully sleeps. `examples/demo_stress.cpp` (6,859 spheres) shows it, and its `--headless` mode measures it.
 
 **So each body chooses its strategy: `contact_mode`, not a global switch.** Set it with `solid::set_contact_mode`, before or after `add_solid`; a body that never chooses gets `simulator_config::default_contact_mode` when it is added.
 
@@ -177,13 +177,13 @@ Measured on one Xeon core (`taskset`, interleaved runs, medians; the solve phase
 
 | scene | iterations | solve phase vs sequential | whole step vs sequential |
 |---|---|---|---|
-| box pile, 512 spinning boxes (`headless_boxpile 8 8 N coloured`), AVX2 | 16 | 2.1× faster | 1.2× |
+| box pile, 512 spinning boxes (`demo_boxpile --headless 8 8 N coloured`), AVX2 | 16 | 2.1× faster | 1.2× |
 | same, SSE2 | 16 | 1.8× | 1.1× |
 | same, AVX2 | 64 | 2.2× | 1.5× |
 | same, SSE2 | 64 | 1.9× | 1.35× |
-| 6,859 non-rotating spheres (`headless_stress 150 6 12 64 0.75 0.4 1 0.0 1000000 1 --coloured`), AVX2 / SSE2 | 64 | 3.0× / 2.5× | 1.7× / 1.6× |
+| 6,859 non-rotating spheres (`demo_stress --headless 150 --iters 64 --cor 0.75 --wall-cor 0.5 --friction 0.4 --no-roll --sleep-speed 0 --sleep-ticks 1000000 --coloured`), AVX2 / SSE2 | 64 | 3.0× / 2.5× | 1.7× / 1.6× |
 
-On the box pile the coloured order rests the pile where sequential does (mean height 1.597 m against 1.597 m) with about as many contact rows. Before manifolds were coloured whole, a box's four rows under it took four colours, the pile settled 2 cm lower, the extra overlap made 25% more rows, and the coloured order was 1.3× *slower* than sequential there. The default `headless_stress` scene, where the narrowphase dominates, gains 5–10%. In `double` and fixed point there are no lanes; the shared kernel then solves a manifold at a time, which on the box pile is 1.15× faster than sequential in `double` and 15% slower in `fixed16` (1.2× faster than the row-at-a-time coloured solve it replaces in both).
+On the box pile the coloured order rests the pile where sequential does (mean height 1.597 m against 1.597 m) with about as many contact rows. Before manifolds were coloured whole, a box's four rows under it took four colours, the pile settled 2 cm lower, the extra overlap made 25% more rows, and the coloured order was 1.3× *slower* than sequential there. The same spheres frictionless under `sweep_slide` (`demo_stress --headless --cor 0.75 --wall-cor 0.5 --friction 0 --no-roll --sweep-slide`), where the narrowphase dominates, gain 5–10%. In `double` and fixed point there are no lanes; the shared kernel then solves a manifold at a time, which on the box pile is 1.15× faster than sequential in `double` and 15% slower in `fixed16` (1.2× faster than the row-at-a-time coloured solve it replaces in both).
 
 Coloured results do not depend on the SIMD width. Each SIMD lane does exactly the IEEE operations a single lane does (the row lanes those of the one-at-a-time code, the manifold lanes those of the one-lane instance of their kernel), so SSE2, AVX2 and a `HOP_NO_SIMD` build give the same bits, and the test requires it. As with any float determinism across builds, this holds only while the compiler does not fuse a multiply and an add into an FMA. Build with `-ffp-contract=off` (GCC, Clang) wherever FMA is available, which means an `-march` that has it, or ARM. Define `HOP_NO_SIMD` to turn the lanes off.
 
@@ -318,12 +318,12 @@ Requires a C++17 compiler. Header-only — link against the `hop` CMake interfac
 
 ### Examples
 
-`cmake .. -DHOP_BUILD_EXAMPLES=ON` builds the raylib demos in `examples/` (and the window-less `headless_micro` / `headless_stress` harnesses). Every example takes a scalar flag that picks the arithmetic it simulates in:
+`cmake .. -DHOP_BUILD_EXAMPLES=ON` builds the raylib demos in `examples/`. Every demo opens a window; `demo_stress`, `demo_boxpile`, `demo_micro`, `demo_pi_blocks` and `demo_ragdoll` also run the same scene with `--headless` and print numbers instead (`demo_gib_floor` with `--selftest`). `demo_scenes` shows the shared scenes of `examples/scenes.h`, which the two window-less harnesses, `headless_scalars` and `headless_fingerprint`, measure across scalars and solver settings. Every example takes a scalar flag that picks the arithmetic it simulates in:
 
 ```sh
 ./demo_bounce --fixed      # = --fixed16
 ./demo_ragdoll --headless --fixed32
-./headless_stress 600 --double
+./demo_stress --headless 600 --double
 ```
 
 The flags are `--float`, `--fixed16`, `--fixed8` and `--fixed` (an alias for `--fixed16`), and with `-DHOP_EXAMPLES_ALL_SCALARS=ON` also `--double`, `--fixed12` and `--fixed32`. Each type an example can pick is compiled into it, once per position and rotation scalar: the default three make 9 simulators per example, all six make 36 and about four times the build. A second flag, `--rot-float`, `--rot-fixed32` and so on, picks the rotation scalar (`simulator<T, Q>`; without one rotation uses the position scalar):

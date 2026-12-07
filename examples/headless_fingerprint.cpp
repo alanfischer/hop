@@ -1,7 +1,8 @@
 // headless_fingerprint.cpp — a bit-identity check for changes meant to alter nothing.
 //
-// Runs four scenes (scenes::build_bounce, build_tumble, build_turntable, and a pile of
-// spinning boxes and spheres with friction that settles and sleeps) in float, double,
+// Runs four scenes (scenes::build_bounce, build_tumble, build_turntable and
+// build_mixed_pile, a pile of boxes and spheres with friction that settles and sleeps:
+// demo_scenes shows all four) in float, double,
 // fixed16 and fixed32, each in both contact modes and both solver orders, and hashes
 // every body's raw position, velocity, orientation, angular velocity and sleep state
 // after every tick. Two builds that print the same 64 lines simulated the same thing
@@ -56,49 +57,12 @@ static void run_scene(const char * tname, const char * sname, Build build, int t
 	}
 }
 
-// A pile of spheres and boxes with friction in a small room: the stacking solver,
-// shock propagation, friction rows on rotating boxes, sleeping.
-template <typename T> static void build_pile(hop::simulator<T> & sim, hop::bvh_manager<T> & mgr) {
-	using tr = hop::scalar_traits<T>;
-	sim.set_manager(&mgr);
-	scenes::scene<hop::simulator<T>> sc;
-	const T r = scenes::num<T>(0.0);
-	scenes::add_static_box(sim, sc, scenes::v3<T>(4, 4, 0.5), scenes::v3<T>(0, 0, -0.5), r);
-	scenes::add_static_box(sim, sc, scenes::v3<T>(0.5, 4, 4), scenes::v3<T>(-4.5, 0, 3), r);
-	scenes::add_static_box(sim, sc, scenes::v3<T>(0.5, 4, 4), scenes::v3<T>(4.5, 0, 3), r);
-	scenes::add_static_box(sim, sc, scenes::v3<T>(4, 0.5, 4), scenes::v3<T>(0, -4.5, 3), r);
-	scenes::add_static_box(sim, sc, scenes::v3<T>(4, 0.5, 4), scenes::v3<T>(0, 4.5, 3), r);
-	int n = 0;
-	for (int z = 0; z < 6; ++z)
-		for (int y = 0; y < 6; ++y)
-			for (int x = 0; x < 6; ++x, ++n) {
-				auto s = std::make_shared<hop::solid<T>>();
-				s->set_mass(tr::one());
-				hop::material<T> m;
-				m.restitution = scenes::num<T>(0.3);
-				m.static_friction = scenes::num<T>(0.5);
-				m.dynamic_friction = scenes::num<T>(0.4);
-				s->set_material(m);
-				if (n % 3 == 0) {
-					const T h = scenes::num<T>(0.3);
-					s->add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(hop::vec3<T>(-h, -h, -h), hop::vec3<T>(h, h, h))));
-					s->set_inertia(scenes::v3<T>(0.06, 0.06, 0.06));
-				} else {
-					s->add_shape(std::make_shared<hop::shape<T>>(hop::sphere<T>(hop::vec3<T>(), scenes::num<T>(0.3))));
-					if (n % 3 == 1) s->set_inertia(scenes::v3<T>(0.036, 0.036, 0.036));
-				}
-				s->set_position(scenes::v3<T>(-2.5 + x * 0.9 + (z % 2) * 0.1, -2.5 + y * 0.9, 1 + z * 0.9));
-				s->set_velocity(scenes::v3<T>(((n * 7) % 5 - 2) * 0.3, ((n * 3) % 5 - 2) * 0.3, 0));
-				sim.add_solid(s);
-			}
-}
-
 template <typename T> static void all(const char * tname) {
 	using S = hop::simulator<T>; using M = hop::bvh_manager<T>;
 	run_scene<T>(tname, "bounce", [](S & s, M &) { scenes::build_bounce(s); }, 640);
 	run_scene<T>(tname, "tumble", [](S & s, M &) { scenes::build_tumble(s); }, 640);
 	run_scene<T>(tname, "turntable", [](S & s, M &) { scenes::build_turntable(s); }, 384);
-	run_scene<T>(tname, "pile", [](S & s, M & m) { build_pile(s, m); }, 640);
+	run_scene<T>(tname, "pile", [](S & s, M & m) { s.set_manager(&m); scenes::build_mixed_pile(s); }, 640);
 }
 
 int main() {

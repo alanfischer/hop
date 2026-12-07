@@ -144,6 +144,22 @@ inline scalar_kind take_scalar_flag(int & argc, char ** argv, const char * prefi
 	return def;
 }
 
+// Removes every `flag` from argv (argc follows) and says whether there was one: for
+// switches like --headless, so the positional arguments after it read the same.
+inline bool take_flag(int & argc, char ** argv, const char * flag) {
+	bool found = false;
+	int out = 1;
+	for (int i = 1; i < argc; ++i) {
+		if (std::strcmp(argv[i], flag) == 0)
+			found = true;
+		else
+			argv[out++] = argv[i];
+	}
+	argc = out;
+	argv[argc] = nullptr;
+	return found;
+}
+
 // Calls f(scalar_tag<T>{}) with the T that `kind` names, returning its result.
 // Every instantiation must return the same type. A kind that isn't built runs float.
 template <typename F> auto with_scalar(scalar_kind kind, F && f) {
