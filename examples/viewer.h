@@ -1,9 +1,9 @@
 // viewer.h — shared raylib drawing for the examples that also run headless.
 //
-// Draws any solid from the shapes it holds (box, sphere, capsule, convex_solid), so a
-// demo whose scene comes from scenes.h, or one built inline, needs no drawing code of
-// its own. Also an orbit camera (drag with the left mouse button or use the arrow
-// keys, wheel or +/- to zoom) and a speed-to-colour ramp.
+// Draws any solid from the shapes it holds (box, sphere, capsule, convex_solid), and
+// any simulator's constraints, so a demo whose scene comes from scenes.h, or one built
+// inline, needs no drawing code of its own. Also an orbit camera (drag with the left
+// mouse button or use the arrow keys, wheel or +/- to zoom) and a speed-to-colour ramp.
 //
 // demo_stress draws its 6,859 spheres itself, more cheaply.
 //
@@ -205,6 +205,70 @@ template <typename Range, typename ColorFn> void draw_solids(const Range & bodie
 			if (b->has_infinite_mass())
 				draw_solid(*b, p == pass::faces ? Color { fixed_color.r, fixed_color.g, fixed_color.b, 40 } : fixed_color, p);
 	rlEnableBackfaceCulling();
+}
+
+// Draw a constraint as a line between two world points. Springs zigzag, ropes
+// are straight; both fade to red when stretched well past their rest length.
+inline void draw_constraint_line(Vector3 a, Vector3 b, float rest_length, bool is_spring) {
+	float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+	float len = sqrtf(dx * dx + dy * dy + dz * dz);
+	float stretch = (rest_length > 0.0f) ? (len / rest_length) : 1.0f;
+	// Slack rope: gray. Spring at rest: gray. Stretched: blend to red.
+	float tension = stretch <= 1.0f ? 0.0f : fminf((stretch - 1.0f) * 1.5f, 1.0f);
+	Color c = {
+		(unsigned char)(180 + 75 * tension),
+		(unsigned char)(180 * (1.0f - tension)),
+		(unsigned char)(180 * (1.0f - tension)),
+		220,
+	};
+	if (!is_spring) {
+		DrawLine3D(a, b, c);
+		return;
+	}
+	// Zigzag for springs: 12 segments offset perpendicular to the spring axis.
+	const int segs = 14;
+	// Build an arbitrary unit vector perpendicular to (dx,dy,dz).
+	Vector3 axis = { dx / fmaxf(len, 1e-4f), dy / fmaxf(len, 1e-4f), dz / fmaxf(len, 1e-4f) };
+	Vector3 up = fabsf(axis.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
+	Vector3 perp = {
+		axis.y * up.z - axis.z * up.y,
+		axis.z * up.x - axis.x * up.z,
+		axis.x * up.y - axis.y * up.x,
+	};
+	float pl = sqrtf(perp.x * perp.x + perp.y * perp.y + perp.z * perp.z);
+	if (pl > 1e-4f) {
+		perp.x /= pl; perp.y /= pl; perp.z /= pl;
+	}
+	float amp = 0.08f;
+	Vector3 prev = a;
+	for (int i = 1; i <= segs; ++i) {
+		float t = (float)i / segs;
+		float side = ((i & 1) == 0) ? -amp : amp;
+		// Pinch amplitude near endpoints so the spring meets each anchor cleanly.
+		float pinch = (i == segs) ? 0.0f : 4.0f * t * (1.0f - t);
+		Vector3 pt = {
+			a.x + dx * t + perp.x * side * pinch,
+			a.y + dy * t + perp.y * side * pinch,
+			a.z + dz * t + perp.z * side * pinch,
+		};
+		DrawLine3D(prev, pt, c);
+		prev = pt;
+	}
+}
+
+// Every constraint in a simulator, between its anchors: on the start solid, and on the
+// end solid or at the end point. Springs zigzag; ropes and rigid joints are straight.
+// Call it before draw_solids, whose see-through fixed solids would hide the lines.
+template <typename T, typename Q> void draw_constraints(const hop::simulator<T, Q> & sim) {
+	for (const auto & c : sim.get_constraints()) {
+		const auto * start = c->get_start_solid();
+		if (!start)
+			continue;
+		const Vector3 a = world_point(*start, c->get_local_anchor_a());
+		const auto * end = c->get_end_solid();
+		const Vector3 b = end ? world_point(*end, c->get_local_anchor_b()) : to_rl(c->get_end_point());
+		draw_constraint_line(a, b, fl(c->get_rest_length()), c->get_type() == hop::constraint<T, Q>::type::spring);
+	}
 }
 
 // The bottom of a demo's screen: PAUSED in the middle when paused, the keys along the

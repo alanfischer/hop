@@ -279,6 +279,9 @@ public:
 		constraints_.erase(std::remove(constraints_.begin(), constraints_.end(), c), constraints_.end());
 	}
 
+	// In the order they were added (see add_constraint).
+	const std::vector<typename constraint<T, Q>::ptr> & get_constraints() const { return constraints_; }
+
 	// Main update
 	void update(T dt, int scope = 0, solid<T, Q> * target = nullptr) {
 		num_collisions_ = 0;

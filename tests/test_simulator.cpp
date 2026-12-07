@@ -1287,6 +1287,27 @@ template <typename T> static void test_constraint_anchor_torque(const char * lab
 	printf("OK\n");
 }
 
+// get_constraints lists what add_constraint added, once each and in order, and drops
+// what remove_constraint removed.
+template <typename T> static void test_constraint_list(const char * label) {
+	printf("  constraint_list[%s]: ", label);
+	simulator<T> sim;
+	auto a = std::make_shared<solid<T>>(), b = std::make_shared<solid<T>>();
+	sim.add_solid(a);
+	sim.add_solid(b);
+	auto ab = std::make_shared<constraint<T>>(a, b);
+	auto a_point = std::make_shared<constraint<T>>(a, vec3<T>());
+	assert(sim.get_constraints().empty());
+	sim.add_constraint(ab);
+	sim.add_constraint(a_point);
+	sim.add_constraint(ab); // already there: no second entry
+	assert(sim.get_constraints().size() == 2);
+	assert(sim.get_constraints()[0] == ab && sim.get_constraints()[1] == a_point);
+	sim.remove_constraint(ab);
+	assert(sim.get_constraints().size() == 1 && sim.get_constraints()[0] == a_point);
+	printf("OK\n");
+}
+
 // Angular hardening: a fast/thin spinner must not tunnel through a thin wall between
 // orientation snapshots. A blade (±2 long) spinning at 40 rad/s sweeps a tip 1.28
 // units/step against a 0.2-thick slab — classic angular-tunnel setup. The broad-phase
@@ -3026,6 +3047,7 @@ int main() {
 	test_contact_arm_not_face_centre<float>("float");
 	test_friction_tangent_mass<float>("float");
 	test_constraint_anchor_torque<float>("float");
+	test_constraint_list<float>("float");
 	test_rigid_joint_chain<float>("float");
 	test_rigid_joint_sleeps<float>("float");
 	test_joint_projection_bounds_carry<float>("float");
@@ -3124,6 +3146,7 @@ int main() {
 	test_angular_damping<fixed16>("fixed16");
 	test_friction_rolling<fixed16>("fixed16");
 	test_constraint_anchor_torque<fixed16>("fixed16");
+	test_constraint_list<fixed16>("fixed16");
 	// The decomposition is more trig than hop does anywhere else, and asin/acos/atan2 are
 	// polynomials in fixed point. The game's space is float, so this is a
 	// correctness-of-the-port question, not a shipping one — instantiated, not tuned on.

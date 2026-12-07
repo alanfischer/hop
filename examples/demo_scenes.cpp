@@ -137,6 +137,7 @@ template <typename T, typename Q> int run(int scene) {
 				if (!s->active()) ++asleep;
 				energy += scenes::energy(*s, g);
 			}
+		view::draw_constraints(w->sim); // before draw_solids, or the see-through walls hide them
 		view::draw_solids(bodies, [](const hop::solid<T, Q> & s) {
 			return s.active() ? view::heat_color(view::fl(hop::length(s.get_velocity())), 6.0f) : GRAY;
 		});
