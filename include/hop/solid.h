@@ -445,6 +445,7 @@ public:
 	}
 	void deactivate() {
 		active_ = false;
+		woke_seen_ = false;
 		deactivate_count_ = 0;
 		// A sleeping body is at rest by definition. The deactivation test gates on
 		// positional stillness, but the swept-collision snap can leave a small
@@ -563,6 +564,9 @@ private:
 	int collide_with_scope_ = -1;
 	int trigger_scope_ = 0;
 	int deactivate_count_ = 0;
+	unsigned wake_stamp_ = 0;     // simulator::wake_with_load: the walk that last reached this body
+	int woke_tick_ = 0;           // the simulator's tick when it first ran this body since it last woke
+	bool woke_seen_ = false;      // woke_tick_ is this waking's; cleared when the body falls asleep
 	simulator<T, Q> * simulator_ = nullptr;
 	// Stable, monotonic id assigned by the simulator at add time. The contact
 	// solver canonicalizes each pair as a<b by this id rather than by raw

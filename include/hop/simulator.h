@@ -223,6 +223,7 @@ public:
 		// contact cache so the solver doesn't dereference a dead partner.
 		auto * dead = s.get();
 		anchors_tick_ = -1; // nor clamp_to_static a dead anchor, if removed mid-tick
+		std::vector<solid<T, Q> *> touched;
 		for (auto & other : solids_) {
 			if (other.get() == dead)
 				continue;
@@ -234,13 +235,17 @@ public:
 					++w;
 				}
 			}
-			// A body that was touching it may have been resting on it, and a sleeper
-			// would go on resting on nothing.
 			if (w != other->touch_count_)
-				other->activate();
+				touched.push_back(other.get());
 			other->touch_count_ = w;
 		}
 		s->touch_count_ = 0;
+		// A body that was touching it may have been resting on it, and a sleeper would go
+		// on resting on nothing; and what rests on that body wakes with it, or holds it
+		// where it was (wake_with_load). Woken only now that no slot names the dead body,
+		// so that the walk cannot reach it.
+		for (auto * other : touched)
+			wake_with_load(other);
 
 		if (reporting_collisions_) {
 			for (int i = 0; i < num_collisions_; ++i) {
@@ -341,6 +346,10 @@ public:
 			if (!s) continue;
 			s->ext_dv_.reset();
 			s->ext_dv_unearned_ = tr::one(); // until the sweep proves travel; see update_solid
+			if (!s->woke_seen_) {
+				s->woke_seen_ = true;
+				s->woke_tick_ = current_tick_;
+			}
 		}
 		for (size_t ii = 0; ii < num; ++ii) {
 			solid<T, Q> * s = select(ii);
@@ -1061,6 +1070,8 @@ private:
 	};
 	std::vector<solver_body> solver_bodies_;
 	std::vector<solid<T, Q> *> sleep_group_; // sleep_with_partners' scratch
+	std::vector<solid<T, Q> *> wake_queue_;  // wake_with_load's scratch
+	unsigned wake_stamp_ = 0;                // wake_with_load: last walk's stamp (solid::wake_stamp_)
 
 	// solver_order::coloured's working set, rebuilt each tick, reused across ticks.
 	// Colour colour_overflow holds the contacts no colour had room for; they are
@@ -1175,6 +1186,10 @@ private:
 	void propagate_shock();
 	void write_back_contacts();
 	void wake_pushed_sleepers(T dt);
+	bool centre_over_support(const vec3<T> & c, const vec3<T> * pts, int n) const;
+	bool partner_at(const typename solid<T, Q>::touch & slot, const vec3<T> & at) const;
+	bool partner_left(const typename solid<T, Q>::touch & slot) const;
+	void wake_with_load(solid<T, Q> * s);
 	void finalize_solver_velocities(T dt, int nsolids);
 	// The per-row impulse steps the phases share.
 	void contact_point_vrel(const contact_pair & p, vec3<T> & vrel) const;
@@ -3479,8 +3494,12 @@ void simulator<T, Q>::solve_contacts(T dt, bool has_speculative) {
 	// appliers were inlined flipped with unrelated edits.
 	build_contact_pairs(nsolids);
 
-	if (contact_pairs_.empty() && joint_rows_.empty())
+	if (contact_pairs_.empty() && joint_rows_.empty()) {
+		// Nothing to solve, but a support may still have just left a sleeper.
+		pushed_sleepers_.clear();
+		wake_pushed_sleepers(dt);
 		return;
+	}
 
 	prepare_contact_pairs(dt);   // 2. vn0 snapshot, restitution target, friction rows
 	warm_start_contacts();       // 3.
@@ -5079,7 +5098,32 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 	// reading either would wake a sleeper for nothing and the pile would never rest. What
 	// the contacts cannot hold is carried in sleep_push_, so a steady shove adds up to a
 	// wake just as a knock does, and a sleeper whose support has left falls.
+	//
+	// The solve only hands this a sleeper some pair reached, and a support that leaves
+	// may build none: it falls or slides away from what rests on it, and Pass A looks for
+	// contacts only along a body's own motion. So a plank stayed asleep over a gap, the
+	// one beneath it pulled out or fallen. A sleeper with an awake partner that is no
+	// longer where it touched it is asked too, with nothing pushed.
+	// (Not one merely beside an awake partner: asked every tick, a sleeper in a pile that
+	// never quite settles is woken by the asking.)
+	for (auto & owned : solids_) {
+		solid<T, Q> * s = owned.get();
+		if (s->active_ || s->inv_mass_ <= zero_val || s->solve_push_tick_ == current_tick_)
+			continue;
+		for (int k = 0; k < s->touch_count_; ++k) {
+			const auto & slot = s->touches_[k];
+			if (!slot.partner || slot.partner == &static_world_ || !slot.partner->active_ ||
+			    slot.partner->inv_mass_ <= zero_val || !partner_left(slot))
+				continue;
+			s->solve_push_tick_ = current_tick_;
+			s->solve_push_.reset();
+			pushed_sleepers_.push_back(s);
+			break;
+		}
+	}
 	for (solid<T, Q> * s : pushed_sleepers_) {
+		if (s->active_)
+			continue; // woken already this tick, with the load of a sleeper before it
 		vec3<T> r;
 		mul(r, gravity_, s->coefficient_of_gravity_ * s->mass_ * dt);
 		add(r, s->solve_push_);
@@ -5094,6 +5138,12 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 		const T touching = config_.speculative_slop + config_.epsilon;
 		T held[solid<T, Q>::max_touches * max_manifold_points] = {};
 		T grip = zero_val;
+		// Where the contacts that hold s up touch it, and whether any of them is a face
+		// or an edge rather than a lone point.
+		vec3<T> support[solid<T, Q>::max_touches * max_manifold_points];
+		int supports = 0;
+		bool on_face = false;
+		bool lost = false; // a body that held s up is gone from under it
 		for (int pass = 0; pass < 4; ++pass) {
 			int h = 0;
 			for (int k = 0; k < s->touch_count_; ++k) {
@@ -5109,19 +5159,29 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 				const bool grips = slot.point_count > 1 || !s->rotates_dynamically();
 				for (int q = 0; q < slot.point_count; ++q, ++h) {
 					const auto & pt = slot.points[q];
+					// A body that held s up from below as s last woke, or since, now gone
+					// from under it. Since, not only on its last tick: pulled out from
+					// under a layer the sleepers above held level, it can leave s at rest on
+					// what is left long enough to sleep again. As s woke: its leaving is
+					// often what woke s, a tick or two after it last touched. Not long
+					// before: s has slept, at rest, without one that went then, and it is
+					// no news.
+					if (pass == 0 && !lost && slot.partner && slot.partner != &static_world_ &&
+					    slot.partner->inv_mass_ > zero_val && dot(pt.normal, gravity_) < zero_val &&
+					    std::max(slot.last_tick, slot.pair_built_tick) + config_.deactivate_count >= s->woke_tick_ &&
+					    !partner_at(slot, pt.impact))
+						lost = true;
 					// Touching, to within the rounding a body resting at exactly the slop
 					// gap reads back with. An awake partner under an anchor carries no
 					// impulse, so the gap is the only evidence there is.
 					if (!holds || !(pt.separation <= touching || pt.accum_n > zero_val))
 						continue;
 					// Still there: s slept through whatever its partners did since.
-					if (slot.partner != &static_world_) {
-						const aa_box<T> & pb = slot.partner->world_bound_;
-						const T m = config_.speculative_margin;
-						if (pt.impact.x < pb.mins.x - m || pt.impact.x > pb.maxs.x + m ||
-						    pt.impact.y < pb.mins.y - m || pt.impact.y > pb.maxs.y + m ||
-						    pt.impact.z < pb.mins.z - m || pt.impact.z > pb.maxs.z + m)
-							continue;
+					if (slot.partner != &static_world_ && !partner_at(slot, pt.impact))
+						continue;
+					if (pass == 0 && dot(pt.normal, gravity_) < zero_val) {
+						support[supports++] = pt.impact;
+						on_face = on_face || slot.point_count > 1;
 					}
 					T next = held[h] - dot(r, pt.normal);
 					if (next < zero_val)
@@ -5146,6 +5206,147 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 		mul(disp, r, s->inv_mass_ * dt);
 		if (!at_rest(s, disp, vec3<Q>(), dt))
 			s->activate();
+		// The test above weighs forces, not where they act, so a plank left on one of
+		// the three it lay across is held: that one can bear all its weight. It would
+		// tip. A body resting on a face or an edge stays only while its centre of mass
+		// is over what holds it up. Asked only once something that held it has gone:
+		// where it fell asleep it was at rest, and the friction of a squeeze from the
+		// side can hold a body this test would call overhanging. (On lone points, as a
+		// ball in a pile rests, the normals run through the centre and the forces are
+		// the whole story.)
+		else if (lost && on_face && !centre_over_support(s->position_, support, supports))
+			wake_with_load(s);
+	}
+}
+
+// Whether a sleeper's contact point is still within its partner's bound, to within
+// speculative_margin.
+template <typename T, typename Q>
+bool simulator<T, Q>::partner_at(const typename solid<T, Q>::touch & slot, const vec3<T> & at) const {
+	const aa_box<T> & pb = slot.partner->world_bound_;
+	const T m = config_.speculative_margin;
+	return !(at.x < pb.mins.x - m || at.x > pb.maxs.x + m || at.y < pb.mins.y - m || at.y > pb.maxs.y + m ||
+	         at.z < pb.mins.z - m || at.z > pb.maxs.z + m);
+}
+
+// Whether a sleeper's awake partner has gone from one of the points it touched it at:
+// slid out from under it, or fallen more than speculative_margin away. (Not whether it
+// is moving away: a sweep_slide body's velocity carries the residual its snap leaves,
+// and read as leaving, it woke its sleeping neighbours over and over.)
+template <typename T, typename Q>
+bool simulator<T, Q>::partner_left(const typename solid<T, Q>::touch & slot) const {
+	for (int q = 0; q < slot.point_count; ++q)
+		if (!partner_at(slot, slot.points[q].impact))
+			return true;
+	return false;
+}
+
+// Whether c, looked at along gravity, lies over the convex hull of the points pts, or
+// within speculative_margin of it: the static test for whether a body resting on those
+// points tips. In the plane across gravity, with c at the origin.
+template <typename T, typename Q>
+bool simulator<T, Q>::centre_over_support(const vec3<T> & c, const vec3<T> * pts, int n) const {
+	const T zero_val {};
+	if (n == 0)
+		return false;
+	vec3<T> down;
+	normalize(down, gravity_);
+	// Two directions across gravity, from the world axis least along it.
+	vec3<T> axis;
+	const T ax = tr::abs(down.x), ay = tr::abs(down.y), az = tr::abs(down.z);
+	if (ax <= ay && ax <= az)
+		axis.x = tr::one();
+	else if (ay <= az)
+		axis.y = tr::one();
+	else
+		axis.z = tr::one();
+	vec3<T> u, v;
+	cross(u, down, axis);
+	normalize(u);
+	cross(v, down, u);
+	struct p2 {
+		T x, y;
+	};
+	p2 p[solid<T, Q>::max_touches * max_manifold_points];
+	for (int i = 0; i < n; ++i) {
+		vec3<T> d;
+		sub(d, pts[i], c);
+		p[i] = { dot(d, u), dot(d, v) };
+	}
+	// Andrew's monotone chain: sort by x then y, then the lower and upper hulls,
+	// counterclockwise, dropping collinear points.
+	for (int i = 1; i < n; ++i)
+		for (int j = i; j > 0 && (p[j].x < p[j - 1].x || (p[j].x == p[j - 1].x && p[j].y < p[j - 1].y)); --j)
+			std::swap(p[j], p[j - 1]);
+	auto turn = [](const p2 & o, const p2 & a, const p2 & b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
+	p2 hull[2 * solid<T, Q>::max_touches * max_manifold_points];
+	int h = 0;
+	for (int i = 0; i < n; ++i) {
+		while (h >= 2 && turn(hull[h - 2], hull[h - 1], p[i]) <= zero_val)
+			--h;
+		hull[h++] = p[i];
+	}
+	for (int i = n - 2, lower = h + 1; i >= 0; --i) {
+		while (h >= lower && turn(hull[h - 2], hull[h - 1], p[i]) <= zero_val)
+			--h;
+		hull[h++] = p[i];
+	}
+	if (h > 1)
+		--h; // the last point repeats the first
+	const p2 origin { zero_val, zero_val };
+	if (h >= 3) {
+		bool inside = true;
+		for (int i = 0; i < h && inside; ++i)
+			inside = turn(hull[i], hull[(i + 1) % h], origin) >= zero_val;
+		if (inside)
+			return true;
+	}
+	// Outside, or the hull is a point or a segment: near enough to its edge.
+	const T tol = config_.speculative_margin;
+	const T tol2 = tol * tol;
+	for (int i = 0; i < h; ++i) {
+		const p2 & a = hull[i];
+		const p2 & b = hull[(i + 1) % h];
+		const p2 ab { b.x - a.x, b.y - a.y };
+		const T len2 = ab.x * ab.x + ab.y * ab.y;
+		T t = zero_val;
+		if (len2 > zero_val) {
+			t = -(a.x * ab.x + a.y * ab.y) / len2;
+			if (t < zero_val)
+				t = zero_val;
+			else if (t > tr::one())
+				t = tr::one();
+		}
+		const T x = a.x + ab.x * t, y = a.y + ab.y * t;
+		if (x * x + y * y <= tol2)
+			return true;
+	}
+	return false;
+}
+
+// Wakes s and every body resting on it, directly or through others. A sleeper is an
+// immovable anchor to the solve, so one resting on s, or on anything awake that rests on
+// s, would pin s where it is: a tower over a layer left on one plank would stand, the
+// woken layer held level by the sleeping layer above, and that by the next, each still
+// over the layer beneath it. So the walk goes on through what is already awake.
+template <typename T, typename Q> void simulator<T, Q>::wake_with_load(solid<T, Q> * s) {
+	auto & q = wake_queue_;
+	q.clear();
+	const unsigned stamp = ++wake_stamp_;
+	s->wake_stamp_ = stamp;
+	q.push_back(s);
+	for (size_t i = 0; i < q.size(); ++i) {
+		solid<T, Q> * b = q[i];
+		b->activate();
+		for (int k = 0; k < b->touch_count_; ++k) {
+			const auto & slot = b->touches_[k];
+			solid<T, Q> * p = slot.partner;
+			// The slot's normal points from p toward b: along gravity when p rests on b.
+			if (!p || p->wake_stamp_ == stamp || p->inv_mass_ <= T {} || !(dot(slot.normal, gravity_) > T {}))
+				continue;
+			p->wake_stamp_ = stamp;
+			q.push_back(p);
+		}
 	}
 }
 
