@@ -2579,6 +2579,76 @@ template <typename T> static void test_pile_comes_to_rest(const char * label) {
 	assert(deepest < 0.008f);
 }
 
+// A Jenga tower stands on what is left of a layer only while its centre of mass is over
+// it. Asleep, it once stood on anything: take the middle and one side plank out of its
+// second layer, whether removed or slid out, and the tower stayed up on the one plank
+// left. The layer above that plank, asleep, was held only by force (the plank can bear its
+// weight, so it counted as held), and when it did wake, the sleeping layer above held it
+// level.
+template <typename T> static void test_tower_tips_off_one_plank(const char * label, bool slide) {
+	using tr = scalar_traits<T>;
+	printf("  tower_tips_off_one_plank[%s, %s]: ", label, slide ? "slid out" : "removed");
+	auto num = [](double v) { return tr::from_milli(static_cast<int>(std::lround(v * 1000))); };
+	sleeper_scene<T> scene(contact_mode::speculative);
+	material<T> m;
+	m.restitution = num(0.1);
+	m.static_friction = num(0.6);
+	m.dynamic_friction = num(0.5);
+	const int layers = 6;
+	const double len = 1.5, wide = 0.5, thick = 0.3, gap = 0.001;
+	std::vector<std::shared_ptr<solid<T>>> planks;
+	for (int L = 0; L < layers; ++L) {
+		const bool along_x = L % 2 == 0;
+		const double hx = (along_x ? len : wide) / 2, hy = (along_x ? wide : len) / 2, hz = thick / 2;
+		for (int i = -1; i <= 1; ++i) {
+			auto s = std::make_shared<solid<T>>();
+			s->set_mass(tr::one());
+			s->set_material(m);
+			s->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-num(hx), -num(hy), -num(hz)), vec3<T>(num(hx), num(hy), num(hz)))));
+			s->set_inertia(vec3<T>(num((4 * hy * hy + 4 * hz * hz) / 12), num((4 * hx * hx + 4 * hz * hz) / 12),
+			                       num((4 * hx * hx + 4 * hy * hy) / 12)));
+			const double across = i * (wide + gap);
+			s->set_position(vec3<T>(num(along_x ? 0 : across), num(along_x ? across : 0), num(hz + gap + L * (thick + gap))));
+			scene.sim.add_solid(s);
+			planks.push_back(s);
+		}
+	}
+	auto tick = [&] { scene.sim.update(tr::from_milli(16)); };
+	for (int i = 0; i < 640; ++i)
+		tick();
+	int awake = 0;
+	for (auto & p : planks)
+		awake += p->active() ? 1 : 0;
+	const float top = tr::to_float(planks.back()->get_position().z);
+	// The second layer runs along y: out goes its middle plank and the one at -x, leaving
+	// the one at +x, a quarter of a plank's length off the tower's centre.
+	auto & middle = planks[4];
+	auto & side = planks[3];
+	if (slide) {
+		for (auto * p : { &middle, &side })
+			for (int i = 0; i < 64; ++i) {
+				(*p)->set_velocity(vec3<T>(T {}, num(3), T {}));
+				(*p)->set_angular_velocity(vec3<T>());
+				tick();
+			}
+	} else {
+		scene.sim.remove_solid(middle);
+		scene.sim.remove_solid(side);
+	}
+	for (int i = 0; i < 256; ++i)
+		tick();
+	// The third layer's middle plank, which lay on all three: tipped off the one left, it
+	// comes to rest leaning down onto the bottom layer, some 20 degrees, as it does with
+	// sleeping off. Held up, it stays level.
+	const auto q = planks[7]->get_orientation_quat();
+	const float qx = scalar_cast<float>(q.x), qy = scalar_cast<float>(q.y);
+	const float tilt = std::acos(std::fmin(1.0f, 1 - 2 * (qx * qx + qy * qy))) * 57.29578f;
+	const float later = tr::to_float(planks.back()->get_position().z);
+	printf("%d awake when settled; then tilted %.1f deg, top plank %.3f -> %.3f\n", awake, tilt, top, later);
+	assert(awake == 0);
+	assert(tilt > 10);
+}
+
 // A sweep_slide sphere or capsule touching a neighbour must be free to slide along it
 // (blocked only by motion INTO the contact, as trace_aa_box already does), and an
 // overlapping capsule pair must report its depth so the push-out can separate it.
@@ -3106,6 +3176,8 @@ int main() {
 	test_landed_body_rests_on_surface<float>("float");
 	test_awake_body_collides_with_sleeper_above<float>("float");
 	test_pile_comes_to_rest<float>("float");
+	test_tower_tips_off_one_plank<float>("float", false);
+	test_tower_tips_off_one_plank<float>("float", true);
 	test_touching_rounded_slides<float>("float");
 	for (int kind = 0; kind < 3; ++kind)
 		test_crowd_stays_out_of_walls<float>("float", kind, 0.0005f);
@@ -3199,6 +3271,8 @@ int main() {
 	test_landed_body_rests_on_surface<fixed16>("fixed16");
 	test_awake_body_collides_with_sleeper_above<fixed16>("fixed16");
 	test_pile_comes_to_rest<fixed16>("fixed16");
+	test_tower_tips_off_one_plank<fixed16>("fixed16", false);
+	test_tower_tips_off_one_plank<fixed16>("fixed16", true);
 	test_touching_rounded_slides<fixed16>("fixed16");
 	// fixed16's default epsilon is 1/4096 (~0.24 mm) and its sphere crowd still settles
 	// up to ~1.8 mm into the walls. The limit is ~12 epsilons, against 27.8 mm on main.
