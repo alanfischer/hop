@@ -359,7 +359,44 @@ template <typename Sim> scene<Sim> build_mixed_pile(Sim & sim) {
 	return sc;
 }
 
-// Measures shared by headless_scalars and the web lab, read back in double.
+// A Jenga-style tower: `layers` layers of three planks (1.5 x 0.5 x 0.3 m, mass 1),
+// each layer turned a quarter turn from the one below, on a floor 12 m from its centre
+// to each side, with friction. Pull a plank out, or knock it down. The planks start a
+// millimetre apart, so nothing begins in contact. The caller sets the config.
+template <typename Sim> scene<Sim> build_tower(Sim & sim, int layers = 13) {
+	using T = typename Sim::scalar_type;
+	using solid_t = typename Sim::solid_class;
+	using shape_t = typename Sim::shape_class;
+	scene<Sim> sc;
+	sim.set_gravity(v3<T>(0, 0, -9.81));
+	add_static_box(sim, sc, v3<T>(12, 12, 0.5), v3<T>(0, 0, -0.5), num<T>(0.1));
+	sc.first_dynamic = static_cast<int>(sc.bodies.size());
+	const double len = 1.5, wide = 0.5, thick = 0.3, gap = 0.001;
+	hop::material<T> m;
+	m.restitution = num<T>(0.1);
+	m.static_friction = num<T>(0.6);
+	m.dynamic_friction = num<T>(0.5);
+	for (int L = 0; L < layers; ++L) {
+		const bool along_x = L % 2 == 0;
+		for (int i = -1; i <= 1; ++i) {
+			auto s = std::make_shared<solid_t>();
+			s->set_mass(hop::scalar_traits<T>::one());
+			s->set_material(m);
+			const double hx = (along_x ? len : wide) / 2, hy = (along_x ? wide : len) / 2, hz = thick / 2;
+			s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-hx, -hy, -hz), v3<T>(hx, hy, hz))));
+			// A solid box's principal inertia, m = 1: (b² + c²)/12 on full lengths.
+			s->set_inertia(v3<T>((4 * hy * hy + 4 * hz * hz) / 12, (4 * hx * hx + 4 * hz * hz) / 12,
+			                     (4 * hx * hx + 4 * hy * hy) / 12));
+			const double across = i * (wide + gap);
+			s->set_position(v3<T>(along_x ? 0 : across, along_x ? across : 0, hz + gap + L * (thick + gap)));
+			sim.add_solid(s);
+			sc.bodies.push_back(s);
+		}
+	}
+	return sc;
+}
+
+// Measures shared by headless_scalars, the demos and the web playground, read back in double.
 
 inline constexpr double pi = 3.14159265358979323846; // MSVC has no M_PI
 

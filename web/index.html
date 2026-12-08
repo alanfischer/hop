@@ -3,27 +3,78 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hop physics</title>
+<title>hop physics playground</title>
 <style>
-	body { margin: 0; overflow: hidden; background: #1e1e28; }
-	canvas { display: block; }
-	#hud {
-		position: absolute; top: 10px; left: 10px;
-		color: #ccc; font: 14px monospace;
-		white-space: pre; pointer-events: none;
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #16161e; color: #d8d8e0; font: 14px system-ui, sans-serif; }
+	canvas { display: block; touch-action: none; }
+	#panel {
+		position: absolute; top: 12px; left: 12px; max-width: 340px;
+		padding: 12px 14px; border-radius: 10px;
+		background: rgba(22, 22, 30, 0.82); backdrop-filter: blur(6px);
+	}
+	h1 { margin: 0 0 2px; font-size: 20px; letter-spacing: 0.5px; }
+	h1 a { color: inherit; text-decoration: none; }
+	.sub { margin: 0 0 10px; color: #9a9aac; font-size: 13px; line-height: 1.35; }
+	.sub a { color: #9ec3ff; }
+	.row { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; align-items: center; }
+	button, select {
+		font: inherit; font-size: 13px; color: #e8e8f0; background: #2c2c3a;
+		border: 1px solid #44445a; border-radius: 6px; padding: 4px 9px; cursor: pointer;
+	}
+	button:hover, select:hover { background: #3a3a4c; }
+	button.on { background: #4a6fd0; border-color: #6d8fe8; }
+	label { color: #9a9aac; font-size: 13px; }
+	#stats { font: 12px ui-monospace, monospace; color: #9a9aac; margin-top: 8px; white-space: pre; }
+	#help { margin-top: 8px; font-size: 12.5px; color: #b8b8c8; line-height: 1.45; }
+	#note { margin-top: 6px; font-size: 12px; color: #8a8a9c; line-height: 1.4; }
+	#loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #9a9aac; }
+	@media (max-width: 600px) {
+		#panel { top: 8px; left: 8px; right: 8px; max-width: none; padding: 8px 10px; }
+		h1 { font-size: 17px; }
+		.sub, #note, #help .wide { display: none; }
+		.row { margin: 4px 0; gap: 4px; }
+		button, select { font-size: 12px; padding: 3px 7px; }
+		#help { margin-top: 4px; font-size: 11.5px; }
+		#stats { font-size: 11px; margin-top: 4px; }
 	}
 </style>
 </head>
 <body>
-<div id="hud"></div>
-<script src="hop.js"></script>
+<div id="loading">loading hop…</div>
+<div id="panel">
+	<h1><a href="https://github.com/alanfischer/hop">hop</a></h1>
+	<p class="sub">A header-only C++ physics engine, running here as WebAssembly.
+		<a href="https://github.com/alanfischer/hop">Source on GitHub</a>.</p>
+	<div class="row" id="scenes"></div>
+	<div class="row">
+		<label for="pos">numbers</label>
+		<select id="pos" title="The position scalar: positions, velocities, masses"></select>
+		<label for="rot">rotations</label>
+		<select id="rot" title="The rotation scalar: orientations and spin"></select>
+	</div>
+	<div class="row">
+		<button id="pause" title="Space">pause</button>
+		<button id="reset" title="R">reset</button>
+		<button id="slow" title="S">slow motion</button>
+	</div>
+	<div id="help">
+		<b>Drag a body</b> to pull it on a spring.<br>
+		<b>Click</b> to throw a ball.<br>
+		<span class="wide">Drag the background to orbit; scroll or pinch to zoom.</span>
+	</div>
+	<div id="note"></div>
+	<div id="stats"></div>
+</div>
+<script src="hop_playground.js"></script>
+<script>window.hopModule = createPlayground(); // fetch the wasm alongside three.js</script>
 <script type="importmap">
 {
 	"imports": {
-		"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+		"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+		"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
 	}
 }
 </script>
-<script type="module" src="demo_bounce.js"></script>
+<script type="module" src="playground.js"></script>
 </body>
 </html>

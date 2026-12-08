@@ -1,0 +1,78 @@
+name: pages
+
+# The web playground (web/): hop built to WebAssembly, served from GitHub Pages.
+# A pull request that touches it builds it, to check; a push to main deploys it.
+# Only changes that can reach the page trigger it; workflow_dispatch deploys on demand.
+on:
+  push:
+    branches: [main]
+    paths: &site
+      - "web/**"
+      - "include/**"
+      - "examples/scenes.h"
+      - "examples/example_common.h"
+      - "CMakeLists.txt"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths: *site
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMSDK_VERSION: "7.0.3"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache emsdk
+        id: emsdk
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}
+
+      - name: Install emsdk ${{ env.EMSDK_VERSION }}
+        if: steps.emsdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          ~/emsdk/emsdk install "$EMSDK_VERSION"
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          ~/emsdk/emsdk activate "$EMSDK_VERSION"
+          source ~/emsdk/emsdk_env.sh
+          emcmake cmake -B build-web -DHOP_BUILD_WEB=ON -DHOP_BUILD_TESTS=OFF -DHOP_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web
+          mkdir -p _site
+          cp web/index.html web/playground.js web/hop_playground.js web/hop_playground.wasm _site/
+          ls -l _site
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

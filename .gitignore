@@ -4,3 +4,5 @@ build-release/
 build-repro/
 build-examples/
 build-bench-compare/
+web/hop_playground.js
+web/hop_playground.wasm
