@@ -1,12 +1,14 @@
 # hop
 
+**[▶ Try it in your browser at alan.fish/hop](https://alan.fish/hop/)**: pull planks out of a tower, throw balls into a pile, and run any scene in float or fixed point.
+
+[![The hop playground: a tower of planks knocked apart by thrown balls, in the browser](docs/playground.png)](https://alan.fish/hop/)
+
 A standalone, header-only C++17 physics library for swept-collision simulation. Extracted from the [toadlet](https://github.com/alanfischer/toadlet) game engine.
 
 Supports `float`, `double`, `fixed12`, `fixed16`, and `fixed32` scalar types via template parameterization, allowing deterministic fixed-point physics alongside standard floating-point in the same binary.
 
 For 8-bit machines there is also `hop::lite`, a small translation-only simulator built on the same swept-collision idea, and `fixed8`, a Q8.8 scalar for it. Their proof is a C64: [`examples/c64`](examples/c64/README.md) runs the bounce demo's room in `fixed8` on a 6502, bit-identical to the same scene on a PC, and [`docs/c64_log.md`](docs/c64_log.md) is the log of getting it there.
-
-**Play with it in your browser: [alan.fish/hop](https://alan.fish/hop/)** — a tower to pull apart, a pile to throw balls into, and more, in float or fixed point.
 
 ![demo_bounce — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce.gif)
 ![demo_bounce_fixed — box, sphere, and capsules bouncing inside a room with collision sparks and a spring-constraint pendulum](docs/demo_bounce_fixed16.gif)
