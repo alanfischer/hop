@@ -94,19 +94,18 @@ inline void for_each_convex_solid_vertex(const convex_solid<T> & cs, T epsilon, 
 	}
 }
 
-// Tolerance for the vertex enumeration's "inside every other plane" test. In fixed
-// point it is 1 mm, floored at one raw step: in fixed8 1 mm is a quarter of a step
-// and would round to zero, and a zero tolerance rejects every true vertex that
-// lands one step outside its fourth plane through rounding (a 1/sqrt(3) octahedron
-// loses all six), which leaves the convex with no vertices at all.
+// Tolerance for the vertex enumeration's "inside every other plane" test. What it
+// has to absorb is the rounding in the plane-intersection solve, which is measured
+// in raw steps, so fixed point uses the type's own default_epsilon (a few raw steps,
+// never zero). A fixed 1 mm used to round to zero in fixed8, where it is a quarter of
+// a step, and the octahedron's 1/sqrt(3) normals put every true corner a step outside
+// its fourth plane: all six were rejected, leaving a convex with no vertices. Float
+// keeps a tighter 0.1 mm than its 1 mm contact epsilon.
 template <typename T> inline T vertex_epsilon() {
-	if constexpr (is_fixed_scalar_v<T>) {
-		const T milli = scalar_traits<T>::from_milli(1);
-		const T smallest = T::from_raw(1);
-		return milli > smallest ? milli : smallest;
-	} else {
+	if constexpr (is_fixed_scalar_v<T>)
+		return scalar_traits<T>::default_epsilon();
+	else
 		return T(0.0001);
-	}
 }
 
 // Populate cs.vertices by enumerating the plane intersections. Normally called

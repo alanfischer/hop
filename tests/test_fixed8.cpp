@@ -110,11 +110,11 @@ static void test_epsilon_half_is_nonzero() {
 	printf("  epsilon half nonzero: OK\n");
 }
 
-// A convex_solid's vertex enumeration must keep its corners. 1 mm is a quarter of a
-// raw step here, so a 1 mm tolerance rounds to zero; the octahedron's 1/sqrt(3)
-// normals put every true corner one step outside its fourth plane, and a zero
-// tolerance used to reject all six, leaving a convex with no vertices (no bound, a
-// point for support, and no hit at all once it rotates).
+// A convex_solid's vertex enumeration must keep its corners. The octahedron's
+// 1/sqrt(3) normals put every true corner one step outside its fourth plane, and a
+// tolerance that rounded to zero (1 mm is a quarter of a step here) used to reject
+// all six, leaving a convex with no vertices (no bound, a point for support, and no
+// hit at all once it rotates).
 static void test_octahedron_keeps_its_vertices() {
 	assert(vertex_epsilon<fixed8>().raw >= 1);
 	convex_solid<fixed8> cs;
