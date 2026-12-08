@@ -94,15 +94,26 @@ inline void for_each_convex_solid_vertex(const convex_solid<T> & cs, T epsilon, 
 	}
 }
 
+// Tolerance for the vertex enumeration's "inside every other plane" test. In fixed
+// point it is 1 mm, floored at one raw step: in fixed8 1 mm is a quarter of a step
+// and would round to zero, and a zero tolerance rejects every true vertex that
+// lands one step outside its fourth plane through rounding (a 1/sqrt(3) octahedron
+// loses all six), which leaves the convex with no vertices at all.
+template <typename T> inline T vertex_epsilon() {
+	if constexpr (is_fixed_scalar_v<T>) {
+		const T milli = scalar_traits<T>::from_milli(1);
+		const T smallest = T::from_raw(1);
+		return milli > smallest ? milli : smallest;
+	} else {
+		return T(0.0001);
+	}
+}
+
 // Populate cs.vertices by enumerating the plane intersections. Normally called
 // implicitly by ensure_vertices() on first support()/get_bound(); exposed for
 // users who want to pay the O(n^4) enumeration up front (e.g. at load time).
 template <typename T> inline void rebuild_vertices(convex_solid<T> & cs) {
-	T epsilon;
-	if constexpr (is_fixed_scalar_v<T>)
-		epsilon = scalar_traits<T>::from_milli(1);
-	else
-		epsilon = T(0.0001);
+	const T epsilon = vertex_epsilon<T>();
 
 	cs.vertices.clear();
 	for_each_convex_solid_vertex(cs, epsilon, [&](const vec3<T> & v) { cs.vertices.push_back(v); });
@@ -114,11 +125,7 @@ template <typename T> inline void rebuild_vertices(convex_solid<T> & cs) {
 template <typename T> inline void ensure_vertices(const convex_solid<T> & cs) {
 	if (!cs.vertices.empty() || cs.planes.empty())
 		return;
-	T epsilon;
-	if constexpr (is_fixed_scalar_v<T>)
-		epsilon = scalar_traits<T>::from_milli(1);
-	else
-		epsilon = T(0.0001);
+	const T epsilon = vertex_epsilon<T>();
 	for_each_convex_solid_vertex(cs, epsilon, [&](const vec3<T> & v) { cs.vertices.push_back(v); });
 }
 

@@ -110,6 +110,27 @@ static void test_epsilon_half_is_nonzero() {
 	printf("  epsilon half nonzero: OK\n");
 }
 
+// A convex_solid's vertex enumeration must keep its corners. 1 mm is a quarter of a
+// raw step here, so a 1 mm tolerance rounds to zero; the octahedron's 1/sqrt(3)
+// normals put every true corner one step outside its fourth plane, and a zero
+// tolerance used to reject all six, leaving a convex with no vertices (no bound, a
+// point for support, and no hit at all once it rotates).
+static void test_octahedron_keeps_its_vertices() {
+	assert(vertex_epsilon<fixed8>().raw >= 1);
+	convex_solid<fixed8> cs;
+	const fixed8 n = tr::one() / tr::sqrt(fixed8::from_int(3));
+	const fixed8 d = fixed8::from_milli(500) * n;
+	for (int sx = 1; sx >= -1; sx -= 2)
+		for (int sy = 1; sy >= -1; sy -= 2)
+			for (int sz = 1; sz >= -1; sz -= 2)
+				cs.planes.push_back({ { n * sx, n * sy, n * sz }, d });
+	vec3<fixed8> down;
+	support(down, cs, vec3<fixed8>(fixed8 {}, fixed8 {}, -tr::one()));
+	assert(!cs.vertices.empty());
+	assert(down.z < fixed8::from_milli(-450)); // the bottom tip, near -0.5
+	printf("  octahedron keeps its vertices: OK\n");
+}
+
 int main() {
 	printf("test_fixed8:\n");
 	test_basic_arithmetic();
@@ -121,6 +142,7 @@ int main() {
 	test_sqrt_exact();
 	test_trig();
 	test_epsilon_half_is_nonzero();
+	test_octahedron_keeps_its_vertices();
 	printf("All fixed8 tests passed.\n");
 	return 0;
 }
