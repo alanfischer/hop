@@ -66,10 +66,11 @@
 	<div id="stats"></div>
 </div>
 <script src="hop_playground.js"></script>
+<script>window.hopModule = createPlayground(); // fetch the wasm alongside three.js</script>
 <script type="importmap">
 {
 	"imports": {
-		"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+		"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
 		"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
 	}
 }

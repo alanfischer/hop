@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <hop/bvh_manager.h>
 #include <hop/hop.h>
 #include <memory>
@@ -20,31 +21,35 @@ namespace playground {
 
 constexpr double dt = 1.0 / 64;
 
-// The scenes in menu order.
-enum scene_id { tower, pile, tumble, bounce, turntable, spinners, scene_count };
+// The scenes in menu order (sceneNames() hands the names to the page).
+enum scene_id { tower, pile, tumble, bounce, turntable, spinners };
 inline const char * const scene_names[] = { "tower", "pile", "tumble", "bounce", "turntable", "spinners" };
+
+// How far from the scene's centre, along any axis, a body may go before it is parked:
+// past every scene's walls, and well inside fixed8's ±128 m.
+constexpr double reach = 30;
 
 template <typename T, typename Q> struct world {
 	using Sim = hop::simulator<T, Q>;
-	using solid_ptr = std::shared_ptr<hop::solid<T, Q>>;
+	using solid_t = hop::solid<T, Q>;
+	using solid_ptr = std::shared_ptr<solid_t>;
 	using constraint_t = hop::constraint<T, Q>;
 
 	hop::bvh_manager<T, Q> bvh; // declared before sim, so it outlives it
 	Sim sim;
-	std::vector<solid_ptr> bodies; // the scene's, statics first, then every ball thrown
-	int first_dynamic = 0;
+	scenes::scene<Sim> sc; // its bodies, statics first, then every ball thrown
 	double time = 0;
 
 	static constexpr int max_balls = 24; // past this the oldest ball is thrown again
-	std::vector<int> balls;              // indices into bodies, oldest first
+	std::vector<int> balls;              // indices into sc.bodies, oldest first
 	std::shared_ptr<constraint_t> grip;  // the spring a dragged body hangs on
 
+	// The pile keeps the simulator's default gravity, -9.81 as headless_fingerprint has it.
 	explicit world(int scene) {
 		sim.set_manager(&bvh);
 		auto c = sim.get_config();
 		c.default_contact_mode = hop::contact_mode::speculative;
 		sim.set_config(c);
-		scenes::scene<Sim> sc;
 		switch (scene) {
 		case pile: sc = scenes::build_mixed_pile(sim); break;
 		case tumble: sc = scenes::build_tumble(sim); break;
@@ -53,10 +58,6 @@ template <typename T, typename Q> struct world {
 		case spinners: sc = scenes::build_spinners(sim); break;
 		default: sc = scenes::build_tower(sim); break;
 		}
-		if (scene == pile) // build_mixed_pile leaves gravity to the caller
-			sim.set_gravity(scenes::v3<T>(0, 0, -9.81));
-		bodies = sc.bodies;
-		first_dynamic = sc.first_dynamic;
 	}
 
 	void step(int n) {
@@ -64,19 +65,23 @@ template <typename T, typename Q> struct world {
 			turn_kinematic();
 			sim.update(scenes::num<T>(dt));
 			time += dt;
-			park_fallen();
+			park_strays();
 		}
 	}
 
-	// Puts to sleep whatever has fallen off the scene, before it falls far enough to
-	// wrap round a fixed-point range (fixed8 holds ±128 m). Nothing down there wakes it.
-	void park_fallen() {
-		const T floor = scenes::num<T>(-20);
-		for (int i = first_dynamic; i < static_cast<int>(bodies.size()); ++i) {
-			auto & b = bodies[i];
-			if (b->active() && b->get_position().z < floor) {
-				if (grip && grip->get_start_solid() == b.get())
-					release();
+	static bool beyond_reach(const solid_t & b) {
+		const auto p = hop::vec3_cast<double>(b.get_position());
+		return std::fabs(p.x) > reach || std::fabs(p.y) > reach || std::fabs(p.z) > reach;
+	}
+
+	// Puts to sleep whatever has left the scene (fallen off, or drifting in zero
+	// gravity) before it goes far enough to wrap round a fixed-point range. Nothing out
+	// there wakes it; the page hides it.
+	void park_strays() {
+		for (int i = sc.first_dynamic; i < static_cast<int>(sc.bodies.size()); ++i) {
+			auto & b = sc.bodies[i];
+			if (b->active() && beyond_reach(*b)) {
+				let_go_of(*b);
 				b->deactivate();
 			}
 		}
@@ -84,50 +89,46 @@ template <typename T, typename Q> struct world {
 
 	// Turns each fixed body with an angular velocity by that velocity over one tick.
 	void turn_kinematic() {
-		for (int i = 0; i < first_dynamic; ++i) {
-			auto & s = *bodies[i];
-			const hop::vec3<double> w = hop::vec3_cast<double>(s.get_angular_velocity());
-			const double rate = hop::length(w);
-			if (rate == 0)
-				continue;
-			hop::quat<double> turn, q;
-			hop::set_quat_from_axis_angle(turn, hop::vec3<double>(w.x / rate, w.y / rate, w.z / rate), rate * dt);
-			hop::mul(q, turn, scenes::orientation(s));
-			s.set_orientation_from_quat(hop::quat_cast<Q>(q));
+		for (int i = 0; i < sc.first_dynamic; ++i) {
+			auto & s = *sc.bodies[i];
+			const auto w = hop::vec3_cast<double>(s.get_angular_velocity());
+			if (hop::length(w) == 0)
+				continue; // a plain static: leave its orientation untouched
+			scenes::spin_reference turn { scenes::orientation(s) };
+			turn.step(w, dt);
+			s.set_orientation_from_quat(hop::quat_cast<Q>(turn.q));
 		}
 	}
 
 	// A ball from `from` along `dir` (any length) at `speed` m/s: a new one, or once
-	// there are max_balls, the oldest again. Returns its index in bodies.
+	// there are max_balls, the oldest again. Returns its index in sc.bodies.
 	int throw_ball(const hop::vec3<double> & from, const hop::vec3<double> & dir, double speed) {
 		solid_ptr b;
 		int index;
 		if (static_cast<int>(balls.size()) < max_balls) {
-			b = std::make_shared<hop::solid<T, Q>>();
-			const double r = 0.25, mass = 2;
+			b = std::make_shared<solid_t>();
+			const double r = 0.25, mass = 2, inertia = 0.4 * mass * r * r;
 			b->set_mass(scenes::num<T>(mass));
-			b->set_inertia(scenes::v3<T>(0.4 * mass * r * r, 0.4 * mass * r * r, 0.4 * mass * r * r));
+			b->set_inertia(scenes::v3<T>(inertia, inertia, inertia));
 			hop::material<T> m;
 			m.restitution = scenes::num<T>(0.3);
 			m.static_friction = scenes::num<T>(0.5);
 			m.dynamic_friction = scenes::num<T>(0.4);
 			b->set_material(m);
 			b->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(scenes::num<T>(r))));
-			index = static_cast<int>(bodies.size());
-			bodies.push_back(b);
+			index = static_cast<int>(sc.bodies.size());
+			sc.bodies.push_back(b);
 			sim.add_solid(b);
 		} else {
 			index = balls.front();
 			balls.erase(balls.begin());
-			b = bodies[index];
-			if (grip && grip->get_start_solid() == b.get())
-				release();
+			b = sc.bodies[index];
+			let_go_of(*b);
 			b->set_angular_velocity(hop::vec3<Q>());
 		}
 		balls.push_back(index);
-		const double len = hop::length(dir);
 		b->set_position(hop::vec3_cast<T>(from));
-		b->set_velocity(hop::vec3_cast<T>(hop::vec3<double>(dir.x / len * speed, dir.y / len * speed, dir.z / len * speed)));
+		b->set_velocity(hop::vec3_cast<T>(dir * (speed / hop::length(dir))));
 		b->activate();
 		return index;
 	}
@@ -136,9 +137,9 @@ template <typename T, typename Q> struct world {
 	// drag(). Fixed bodies can't be grabbed. Returns whether it took hold.
 	bool grab(int index, const hop::vec3<double> & at) {
 		release();
-		if (index < 0 || index >= static_cast<int>(bodies.size()) || bodies[index]->has_infinite_mass())
+		if (index < 0 || index >= static_cast<int>(sc.bodies.size()) || sc.bodies[index]->has_infinite_mass())
 			return false;
-		auto & b = bodies[index];
+		auto & b = sc.bodies[index];
 		// The anchor in the body's frame: Rᵀ (at − position).
 		hop::vec3<double> rel;
 		hop::sub(rel, at, hop::vec3_cast<double>(b->get_position()));
@@ -167,6 +168,12 @@ template <typename T, typename Q> struct world {
 		if (grip)
 			sim.remove_constraint(grip);
 		grip.reset();
+	}
+
+	// Releases the grip if it holds `b`.
+	void let_go_of(const solid_t & b) {
+		if (grip && grip->get_start_solid() == &b)
+			release();
 	}
 };
 

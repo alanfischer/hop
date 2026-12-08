@@ -2,17 +2,19 @@ name: pages
 
 # The web playground (web/): hop built to WebAssembly, served from GitHub Pages.
 # A pull request that touches it builds it, to check; a push to main deploys it.
+# Only changes that can reach the page trigger it; workflow_dispatch deploys on demand.
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
+    paths: &site
       - "web/**"
       - "include/**"
       - "examples/scenes.h"
       - "examples/example_common.h"
       - "CMakeLists.txt"
       - ".github/workflows/pages.yml"
+  pull_request:
+    paths: *site
   workflow_dispatch:
 
 permissions:

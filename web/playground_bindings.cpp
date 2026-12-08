@@ -3,14 +3,13 @@
 //
 //   const p = new Module.Playground(scene, position, rotation);
 //   p.step(n);                // n ticks of 1/64 s
-//   p.count();                // bodies so far; thrown balls add to it
 //   p.shapes(from);           // [{body, fixed, kind, a: [..], b: [..], r, points: [..]}]
 //                             // for bodies from `from` on
-//   p.state();                // Float32Array, 9 per body: x y z, qx qy qz qw, speed, awake
+//   p.state();                // Float32Array, 9 per body: x y z, qx qy qz qw, parked, awake
 //   p.lines();                // Float32Array, 7 per constraint: ax ay az, bx by bz, spring
 //   p.throwBall(ox, oy, oz, dx, dy, dz, speed); // its body index
 //   p.grab(body, x, y, z);    // hang body by that world point; false if it can't be held
-//   p.drag(x, y, z); p.release();
+//   p.drag(x, y, z); p.release(); p.time();
 //   Module.sceneNames(); Module.built(kind);
 //
 // Scenes are playground::scene_id. Scalars are ex::scalar_kind (examples/
@@ -30,78 +29,66 @@ using emscripten::val;
 
 namespace {
 
-template <typename X> double D(X v) { return hop::scalar_cast<double>(v); }
-hop::vec3<double> V(double x, double y, double z) { return { x, y, z }; }
-
-val arr(std::initializer_list<double> v) {
+template <typename X> val vec(const hop::vec3<X> & v) {
 	val a = val::array();
-	for (double x : v)
-		a.call<void>("push", x);
+	a.call<void>("push", ex::dbl(v.x), ex::dbl(v.y), ex::dbl(v.z));
 	return a;
 }
 
-struct base {
-	virtual ~base() = default;
+// The page's view of a world, whatever its scalars.
+struct playground_base {
+	virtual ~playground_base() = default;
 	virtual void step(int n) = 0;
-	virtual int count() const = 0;
 	virtual val shapes(int from) const = 0;
 	virtual val state() const = 0;
 	virtual val lines() const = 0;
-	virtual int throw_ball(hop::vec3<double> from, hop::vec3<double> dir, double speed) = 0;
-	virtual bool grab(int body, hop::vec3<double> at) = 0;
-	virtual void drag(hop::vec3<double> to) = 0;
+	virtual int throwBall(double ox, double oy, double oz, double dx, double dy, double dz, double speed) = 0;
+	virtual bool grab(int body, double x, double y, double z) = 0;
+	virtual void drag(double x, double y, double z) = 0;
 	virtual void release() = 0;
 	virtual double time() const = 0;
 };
 
-template <typename T, typename Q> struct typed : base {
+template <typename T, typename Q> struct typed : playground_base {
 	playground::world<T, Q> w;
 	mutable std::vector<float> state_buf, line_buf; // viewed in place by JavaScript
 
 	explicit typed(int scene) : w(scene) {}
 
 	void step(int n) override { w.step(n); }
-	int count() const override { return static_cast<int>(w.bodies.size()); }
 
 	val shapes(int from) const override {
 		val out = val::array();
-		for (int i = from; i < count(); ++i) {
-			const auto & b = *w.bodies[i];
+		for (int i = from; i < static_cast<int>(w.sc.bodies.size()); ++i) {
+			const auto & b = *w.sc.bodies[i];
 			for (const auto & sh : b.get_shapes()) {
 				val o = val::object();
 				o.set("body", i);
 				o.set("fixed", b.has_infinite_mass());
 				switch (sh->get_type()) {
-				case hop::shape_type::box: {
-					const auto & bx = sh->get_box();
+				case hop::shape_type::box:
 					o.set("kind", std::string("box"));
-					o.set("a", arr({ D(bx.mins.x), D(bx.mins.y), D(bx.mins.z) }));
-					o.set("b", arr({ D(bx.maxs.x), D(bx.maxs.y), D(bx.maxs.z) }));
+					o.set("a", vec(sh->get_box().mins));
+					o.set("b", vec(sh->get_box().maxs));
 					break;
-				}
-				case hop::shape_type::sphere: {
-					const auto & s = sh->get_sphere();
+				case hop::shape_type::sphere:
 					o.set("kind", std::string("sphere"));
-					o.set("a", arr({ D(s.origin.x), D(s.origin.y), D(s.origin.z) }));
-					o.set("r", D(s.radius));
+					o.set("a", vec(sh->get_sphere().origin));
+					o.set("r", ex::dbl(sh->get_sphere().radius));
 					break;
-				}
-				case hop::shape_type::capsule: {
-					const auto & c = sh->get_capsule();
+				case hop::shape_type::capsule:
 					o.set("kind", std::string("capsule"));
-					o.set("a", arr({ D(c.origin.x), D(c.origin.y), D(c.origin.z) }));
-					o.set("b", arr({ D(c.direction.x), D(c.direction.y), D(c.direction.z) }));
-					o.set("r", D(c.radius));
+					o.set("a", vec(sh->get_capsule().origin));
+					o.set("b", vec(sh->get_capsule().direction));
+					o.set("r", ex::dbl(sh->get_capsule().radius));
 					break;
-				}
 				case hop::shape_type::convex_solid: {
 					// The corners, for the page to hull: hop caches them, once per plane triple.
 					const auto & cs = sh->get_convex_solid();
 					hop::ensure_vertices(cs);
 					val pts = val::array();
 					for (const auto & v : cs.vertices)
-						for (double x : { D(v.x), D(v.y), D(v.z) })
-							pts.call<void>("push", x);
+						pts.call<void>("push", ex::dbl(v.x), ex::dbl(v.y), ex::dbl(v.z));
 					o.set("kind", std::string("convex"));
 					o.set("points", pts);
 					break;
@@ -115,15 +102,15 @@ template <typename T, typename Q> struct typed : base {
 	}
 
 	val state() const override {
-		state_buf.resize(w.bodies.size() * 9);
-		for (size_t i = 0; i < w.bodies.size(); ++i) {
-			const auto & s = *w.bodies[i];
+		state_buf.resize(w.sc.bodies.size() * 9);
+		for (size_t i = 0; i < w.sc.bodies.size(); ++i) {
+			const auto & s = *w.sc.bodies[i];
 			const auto & p = s.get_position();
 			const auto & q = s.get_orientation_quat();
 			float * o = &state_buf[i * 9];
-			o[0] = (float)D(p.x); o[1] = (float)D(p.y); o[2] = (float)D(p.z);
-			o[3] = (float)D(q.x); o[4] = (float)D(q.y); o[5] = (float)D(q.z); o[6] = (float)D(q.w);
-			o[7] = (float)hop::length(hop::vec3_cast<double>(s.get_velocity()));
+			o[0] = (float)ex::dbl(p.x); o[1] = (float)ex::dbl(p.y); o[2] = (float)ex::dbl(p.z);
+			o[3] = (float)ex::dbl(q.x); o[4] = (float)ex::dbl(q.y); o[5] = (float)ex::dbl(q.z); o[6] = (float)ex::dbl(q.w);
+			o[7] = !s.active() && w.beyond_reach(s) ? 1.f : 0.f; // parked by park_strays
 			o[8] = s.active() ? 1.f : 0.f;
 		}
 		return val(emscripten::typed_memory_view(state_buf.size(), state_buf.data()));
@@ -154,40 +141,21 @@ template <typename T, typename Q> struct typed : base {
 		return val(emscripten::typed_memory_view(line_buf.size(), line_buf.data()));
 	}
 
-	int throw_ball(hop::vec3<double> from, hop::vec3<double> dir, double speed) override {
-		return w.throw_ball(from, dir, speed);
+	int throwBall(double ox, double oy, double oz, double dx, double dy, double dz, double speed) override {
+		return w.throw_ball({ ox, oy, oz }, { dx, dy, dz }, speed);
 	}
-	bool grab(int body, hop::vec3<double> at) override { return w.grab(body, at); }
-	void drag(hop::vec3<double> to) override { w.drag(to); }
+	bool grab(int body, double x, double y, double z) override { return w.grab(body, { x, y, z }); }
+	void drag(double x, double y, double z) override { w.drag({ x, y, z }); }
 	void release() override { w.release(); }
 	double time() const override { return w.time; }
 };
 
-} // namespace
-
-class Playground {
-	std::unique_ptr<base> p_;
-
-public:
-	// A pairing from JavaScript's scalar indices; one that isn't built runs float.
-	Playground(int scene, int position, int rotation) {
-		p_ = ex::with_scalars({ ex::scalar_kind(position), ex::scalar_kind(rotation) }, [&](auto t, auto q) -> std::unique_ptr<base> {
-			return std::make_unique<typed<typename decltype(t)::type, typename decltype(q)::type>>(scene);
-		});
-	}
-	void step(int n) { p_->step(n); }
-	int count() const { return p_->count(); }
-	val shapes(int from) const { return p_->shapes(from); }
-	val state() const { return p_->state(); }
-	val lines() const { return p_->lines(); }
-	int throwBall(double ox, double oy, double oz, double dx, double dy, double dz, double speed) {
-		return p_->throw_ball(V(ox, oy, oz), V(dx, dy, dz), speed);
-	}
-	bool grab(int body, double x, double y, double z) { return p_->grab(body, V(x, y, z)); }
-	void drag(double x, double y, double z) { p_->drag(V(x, y, z)); }
-	void release() { p_->release(); }
-	double time() const { return p_->time(); }
-};
+// A pairing from JavaScript's scalar indices; one that isn't built runs float.
+playground_base * make(int scene, int position, int rotation) {
+	return ex::with_scalars({ ex::scalar_kind(position), ex::scalar_kind(rotation) }, [&](auto t, auto q) -> playground_base * {
+		return new typed<typename decltype(t)::type, typename decltype(q)::type>(scene);
+	});
+}
 
 val scene_names() {
 	val a = val::array();
@@ -198,19 +166,21 @@ val scene_names() {
 
 bool built(int kind) { return ex::scalar_built(ex::scalar_kind(kind)); }
 
+} // namespace
+
 EMSCRIPTEN_BINDINGS(hop_playground) {
-	emscripten::class_<Playground>("Playground")
-	    .constructor<int, int, int>()
-	    .function("step", &Playground::step)
-	    .function("count", &Playground::count)
-	    .function("shapes", &Playground::shapes)
-	    .function("state", &Playground::state)
-	    .function("lines", &Playground::lines)
-	    .function("throwBall", &Playground::throwBall)
-	    .function("grab", &Playground::grab)
-	    .function("drag", &Playground::drag)
-	    .function("release", &Playground::release)
-	    .function("time", &Playground::time);
+	using emscripten::allow_raw_pointers;
+	emscripten::class_<playground_base>("Playground")
+	    .constructor(&make, allow_raw_pointers())
+	    .function("step", &playground_base::step)
+	    .function("shapes", &playground_base::shapes)
+	    .function("state", &playground_base::state)
+	    .function("lines", &playground_base::lines)
+	    .function("throwBall", &playground_base::throwBall)
+	    .function("grab", &playground_base::grab)
+	    .function("drag", &playground_base::drag)
+	    .function("release", &playground_base::release)
+	    .function("time", &playground_base::time);
 	emscripten::function("sceneNames", &scene_names);
 	emscripten::function("built", &built);
 }
