@@ -30,13 +30,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Configure (UBSan)
-        run: cmake -B build-ubsan -DHOP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug -DHOP_UBSAN=ON
+      # AddressSanitizer too, for memory errors: a dropped constraint once left its
+      # solids a dangling pointer that only the WebAssembly build crashed on.
+      - name: Configure (UBSan + ASan)
+        run: cmake -B build-ubsan -DHOP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug -DHOP_UBSAN=ON -DHOP_ASAN=ON
 
       - name: Build
         run: cmake --build build-ubsan
 
       # -fno-sanitize-recover makes any undefined behavior a hard failure, so a
       # negative `<< bits` / signed overflow in the fixed-point types fails CI.
-      - name: Run tests (UBSan)
+      - name: Run tests (UBSan + ASan)
         run: ctest --test-dir build-ubsan --output-on-failure

@@ -328,7 +328,23 @@ function refresh() {
 	sun.shadow.needsUpdate = true;
 }
 
+// If hop ever stops (a WebAssembly trap), say so rather than freeze on the last frame:
+// the module can't go on after one, so the way back is a reload.
 function frame(now) {
+	try {
+		tick(now);
+	} catch (e) {
+		console.error(e);
+		const el = document.createElement('div');
+		el.id = 'crash';
+		el.innerHTML = `hop stopped: ${e.message ?? e}.<br><a href="">Reload</a> to start again.`;
+		document.body.append(el);
+		return;
+	}
+	requestAnimationFrame(frame);
+}
+
+function tick(now) {
 	const wall = Math.min((now - last) / 1000, 0.1);
 	last = now;
 	if (!paused) {
@@ -354,7 +370,6 @@ function frame(now) {
 		stats.textContent = `${shown} bodies, ${awake} awake   ${world.time().toFixed(1)} s\n` +
 			`hop: ${tickMs.toFixed(2)} ms a tick (${(DT * 1000).toFixed(1)} ms of time)`;
 	}
-	requestAnimationFrame(frame);
 }
 
 setScene(sceneName);
