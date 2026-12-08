@@ -1308,6 +1308,35 @@ template <typename T> static void test_constraint_list(const char * label) {
 	printf("OK\n");
 }
 
+// A constraint removed and then dropped by its last owner takes itself off its solids'
+// lists, so stepping them reads no freed memory: the web playground's grab spring,
+// made and dropped on every tap, once left the bodies it held a dangling pointer.
+// Only a sanitizer (-DHOP_ASAN=ON) sees the read; the steps check the bodies still move.
+template <typename T> static void test_dropped_constraint_detaches(const char * label) {
+	printf("  dropped_constraint_detaches[%s]: ", label);
+	using tr = scalar_traits<T>;
+	simulator<T> sim;
+	auto a = std::make_shared<solid<T>>(), b = std::make_shared<solid<T>>();
+	b->set_position({ tr::from_int(2), T {}, T {} });
+	sim.add_solid(a);
+	sim.add_solid(b);
+	for (int i = 0; i < 3; ++i) {
+		auto held = std::make_shared<constraint<T>>(a, b);
+		held->set_type(constraint<T>::type::spring);
+		sim.add_constraint(held);
+		sim.update(tr::from_milli(16));
+		sim.remove_constraint(held);
+	} // each one freed here
+	auto pin = std::make_shared<constraint<T>>(b, vec3<T>());
+	sim.remove_constraint(pin);
+	pin.reset();
+	const T z0 = a->get_position().z;
+	for (int i = 0; i < 4; ++i)
+		sim.update(tr::from_milli(16));
+	assert(a->get_position().z < z0); // falls freely: nothing holds it now
+	printf("OK\n");
+}
+
 // Angular hardening: a fast/thin spinner must not tunnel through a thin wall between
 // orientation snapshots. A blade (±2 long) spinning at 40 rad/s sweeps a tip 1.28
 // units/step against a 0.2-thick slab — classic angular-tunnel setup. The broad-phase
@@ -3048,6 +3077,7 @@ int main() {
 	test_friction_tangent_mass<float>("float");
 	test_constraint_anchor_torque<float>("float");
 	test_constraint_list<float>("float");
+	test_dropped_constraint_detaches<float>("float");
 	test_rigid_joint_chain<float>("float");
 	test_rigid_joint_sleeps<float>("float");
 	test_joint_projection_bounds_carry<float>("float");
@@ -3147,6 +3177,7 @@ int main() {
 	test_friction_rolling<fixed16>("fixed16");
 	test_constraint_anchor_torque<fixed16>("fixed16");
 	test_constraint_list<fixed16>("fixed16");
+	test_dropped_constraint_detaches<fixed16>("fixed16");
 	// The decomposition is more trig than hop does anywhere else, and asin/acos/atan2 are
 	// polynomials in fixed point. The game's space is float, so this is a
 	// correctness-of-the-port question, not a shipping one — instantiated, not tuned on.

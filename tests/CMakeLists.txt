@@ -11,6 +11,15 @@ if(HOP_UBSAN)
     add_link_options(-fsanitize=undefined)
 endif()
 
+# Opt-in AddressSanitizer, for the memory errors assert() can't see: a constraint that
+# outlived its last owner left its solids a dangling pointer, and only crashed the
+# WebAssembly build. CI runs it in the same job as UBSan.
+option(HOP_ASAN "Build tests with AddressSanitizer" OFF)
+if(HOP_ASAN)
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address)
+endif()
+
 add_executable(test_fixed16 test_fixed16.cpp)
 target_link_libraries(test_fixed16 PRIVATE hop)
 add_test(NAME test_fixed16 COMMAND test_fixed16)

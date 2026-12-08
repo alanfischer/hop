@@ -117,6 +117,13 @@ public:
 		set_end_point(end_point);
 	}
 
+	// Its solids list it by address, so it detaches from them when it goes (a removed
+	// constraint dropped by its last owner would otherwise leave them a dangling
+	// pointer), and it can't be copied: a copy would be listed by neither.
+	~constraint() { destroy(); }
+	constraint(const constraint &) = delete;
+	constraint & operator=(const constraint &) = delete;
+
 	void destroy() {
 		if (start_solid_) {
 			start_solid_->activate();
