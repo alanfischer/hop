@@ -1417,9 +1417,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	const vec3<T> & I = solid_ptr->inertia_;
 	const vec3<T> & inv_I = solid_ptr->inv_inertia_;
 	vec3<Q> wb;
-	vec3<T> tb;
 	mul_transposed(wb, R, solid_ptr->angular_velocity_);
-	mul_transposed(tb, R, solid_ptr->torque_);
 
 	// The two halves are stepped apart because they answer to different invariants.
 	//
@@ -1445,11 +1443,16 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 		mul(wb, qtr::sqrt(e0 / e1));
 
 	// Applied torque is the half that genuinely changes energy, so it is added after
-	// the projection rather than through it.
-	vec3<Q> dwt;
-	mul_as(dwt, inv_I, tb); // I⁻¹·τ
-	mul(dwt, qdt);
-	add(wb, dwt);
+	// the projection rather than through it. (None, the usual case without off-center
+	// anchors, would only add a zero.)
+	if (solid_ptr->torque_ != vec3<T>()) {
+		vec3<T> tb;
+		mul_transposed(tb, R, solid_ptr->torque_);
+		vec3<Q> dwt;
+		mul_as(dwt, inv_I, tb); // I⁻¹·τ
+		mul(dwt, qdt);
+		add(wb, dwt);
+	}
 
 	// Angular damping, the caller's own "shed this tumble" rate (see
 	// set_coefficient_of_angular_damping). It scales ω, so the body frame is as good as
