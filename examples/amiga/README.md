@@ -20,6 +20,10 @@ is easy to run and check on a PC, and the same C++ an AmigaOS build would compil
 | … and edge CSOs | 153 ms | 10.5% | 1.03M cycles | 0.76 s |
 | … and cheaper builds, one-instruction divide | 146 ms | 11.0% | 0.96M cycles | 0.60 s |
 | … at `-O3 -fno-omit-frame-pointer` | 139 ms | 11.5% | 0.90M cycles | 0.58 s |
+| … and face planes first | 131 ms | 12.3% | 0.89M cycles | 0.58 s |
+| … and no multiplying by an identity or a diagonal's zeros | 125 ms | 12.8% | 0.85M cycles | 0.55 s |
+| … and a box's axes read off its rotation | 124 ms | 12.9% | 0.84M cycles | 0.55 s |
+| … and each convex rotated once an orientation | 119 ms | 13.4% | 0.82M cycles | 0.51 s |
 | rotation off, GCC's multiply | 67 ms | 24% | | 0.24 s |
 | rotation off, one-instruction multiply | 52 ms | 31% | | 0.15 s |
 | … and one-instruction divide | 46 ms | 34.5% | 0.26M cycles | 0.11 s |
@@ -38,7 +42,7 @@ Every tick's positions and orientations are bit-identical to the same build on a
 bits as hop's own code, so they keep it. Whether a change keeps the results the
 same as *before* it is another matter: the one-face and edge CSOs did here, the
 push-out fix, the cheaper builds and the new rounding of `fixed16`'s divide (see 4)
-didn't, and nothing needs them to. `float` isn't bit-identical across the 68k and
+didn't, and nothing needs them to. Everything in 5 did, with rotation on and off. `float` isn't bit-identical across the 68k and
 the PC, and isn't meant to be.
 
 ### Where the time went, and what was done
@@ -123,9 +127,48 @@ the PC, and isn't meant to be.
    that take the same path, with and without the hook, the mean tick drops 4.8% with
    rotation and 5.2% without; `__divdi3` is gone from the profile.
 
-   **What's left, with rotation on:** `world_polytope::support_pair` 12%, mostly in
-   the box/octahedron builds; `hop::support` (the GJK sweeps' convex support) 7%;
-   `build_world_polytope` 6%; the rotation-by-matrix `mul` 5%.
+   **What was left then, with rotation on:** `world_polytope::support_pair` 12%,
+   mostly in the box/octahedron builds; `hop::support` (the GJK sweeps' convex
+   support) 7%; `build_world_polytope` 6%; the rotation-by-matrix `mul` 5%.
+
+5. **Fewer multiplies.** At `-O3` the multiplies were 39% of the cycles with rotation
+   on: about 9,200 a tick, every one the single `muls.l` of item 1, at 45 cycles.
+   emu's `MULSTACK` records the call stack at each one (read off the frame-pointer
+   chain) and `profile.py multiplies` charges it to the first caller that isn't a
+   math helper: 38% were in the polytope sweeps, 23% in the GJK sweeps, 17% in
+   rotation dynamics, 13% in contacts and constraints. Four changes took them to
+   about 7,000 a tick, with the same results bit for bit. Rotation off
+   doesn't take these paths and is unchanged.
+
+   - *Face planes first.* The full CSO builds were fewer than thought, about 0.3 a
+     tick, and 98% of them ended in a miss; one of the 14 face planes alone kept the
+     bodies apart all the way along the motion in 93% of those misses (counted on the
+     PC). A sweep's distance is the largest over the CSO's planes, so such a plane
+     proves the miss the full set would find, and the 36 edge × edge planes, each a
+     cross product, a normalisation and two support heights, are skipped. Building
+     each pair's CSO once a tick, the first lever below as it was, would have saved
+     far less: 61% of the full builds repeat a pair within its tick, but there are
+     few of them.
+   - *No multiplying by an identity, or by a diagonal's zeros.* A shape's world
+     rotation is its solid's orientation times its local rotation, which no shape
+     here has: that product is now a copy (`world_rotation`), the exact result. The
+     world inverse inertia's R·D scales R's columns rather than take a full product.
+   - *A box's axes read off its rotation.* R times a unit axis is R's column.
+   - *Each convex rotated once an orientation.* The polytope builds rotated each
+     body's vertices, face normals and edge directions 2.7 times a tick. The shape
+     now keeps them with the rotation they were made for (`shape::rotated_convex`),
+     cleared when the shape changes.
+
+   Cheaper multiplies don't pay on a 68020. Only 35% of them have both operands in
+   16 bits, where `muls.w` (27 cycles) gives the same bits; checking that costs about
+   25 cycles on every multiply, and the code would crowd the 256-byte instruction
+   cache. A 16-bit rotation type doesn't help much either (see the levers below).
+
+   **What's left, with rotation on:** multiplies are 36% of the cycles. By where
+   they come from: the GJK sweeps 26% (`gjk_core_distance` 18%, 11 points of it the
+   support over a convex's vertices; `conservative_advance` 5%;
+   `trace_pair_gjk` 3%), `integrate_angular` 12%, the rest of the polytope sweeps
+   11%, the one-face test 11%, `constraint_force_on` 9%, the rotated bounds 5%.
 
 The polytope sweep's scratch is `thread_local`. On Linux/m68k each access to it is a
 `get_thread_area` system call (about 25 a tick here, which emu counts as free); an
@@ -150,56 +193,51 @@ display DMA, and the data cache a 68030 has and a 68020 doesn't, aren't modelled
 
 ## Towards real time with rotation
 
-Open work, measured on emu at the state above, at `-O3 -fno-omit-frame-pointer`
-(10 simulated seconds each, chip RAM model unless noted). A tick costs about the
-same whatever its length, once it's 20 ms or more:
+Open work, measured on emu at the state above (10 simulated seconds each, chip RAM
+model unless noted). A tick costs about the same whatever its length, once it's
+20 ms or more:
 
 | physics tick | rotation on, per tick | % of real time | rotation off | % of real time |
 |---|---|---|---|---|
-| 16 ms (60 Hz) | 139 ms | 11.5% | 43 ms | 37% |
-| 20 ms (50 Hz) | 174 ms | 11.5% | 55 ms | 36% |
-| 33 ms (30 Hz) | 177 ms | 19% | 53 ms | 63% |
-| 50 ms (20 Hz) | 186 ms | 27% | 55 ms | 91% |
-| 50 ms, fast RAM | 120 ms | 42% | 32 ms | 158% |
+| 16 ms (60 Hz) | 119 ms | 13.4% | 43 ms | 37% |
+| 20 ms (50 Hz) | 133 ms | 15% | 55 ms | 36% |
+| 33 ms (30 Hz) | 151 ms | 22% | 52 ms | 63% |
+| 50 ms (20 Hz) | 156 ms | 32% | 55 ms | 91% |
+| 50 ms, fast RAM | 98 ms | 51% | 32 ms | 158% |
 
 So physics at 20–25 Hz, with the display interpolated between ticks, is the first
 step: rotation off is then about real time on a stock A1200. Rotation on is still
-about 4× short, and 6–8× once rendering needs half the frame.
+about 3× short, and 6× once rendering needs half the frame.
 
-At 50 ms ticks, with rotation: multiplies are 36% of the cycles (about 12,000
-`muls.l` a tick, 45 cycles each); the octahedron/box obstacle work about 35%
-(`support_pair`, `build_world_polytope`, `add_cso_plane_pair`, matrix rotations);
-the rest is spread over angular integration, inertia updates, rotated bounds and
-the GJK sweeps.
+Levers:
 
-Levers, with guesses (none measured yet):
-
-1. **Build each pair's CSO once a tick.** Orientations don't change within a tick,
-   so a pair's CSO only shifts with the bodies' positions, and B against A is A
-   against B negated; today it's rebuilt every sweep (box/octahedron four times,
-   octahedron/box three more, in a jammed tick). Also rotate each body's vertices
-   once a tick, not per sweep. Perhaps 15–20%.
+1. **Build each pair's CSO once a tick.** Measured, and not worth it: see 5 above.
+   Face planes first, and each convex rotated once an orientation, did that job.
 2. **Build at `-O3 -fno-omit-frame-pointer`**, which works around the GCC bug
-   (below). Done: 5% with rotation, 7% without (`-O2`: 2%), in the tables above.
-3. **Hot loops in assembly** (dot products and the support loops: one 64-bit sum,
-   one shift), as the C64 port did. Perhaps 10–20%.
-4. **A 16-bit rotation scalar**, so rotation products take `muls.w` (about 28
-   cycles to 43). hop's separate rotation type allows it, but `fixed8` is too
-   coarse and there is no Q1.15 type yet. Perhaps 10%.
+   (below). Done: 5% with rotation, 7% without (`-O2`: 2%).
+3. **The GJK sweeps**, now the largest source of multiplies (26% of them): the
+   support over a convex's vertices at every GJK step, and the rotations into and
+   out of a shape's frame around it. Not looked at yet.
+4. **Hot loops in assembly** (dot products and the support loops: one 64-bit sum,
+   one shift), as the C64 port did. A guess: 10–20%.
+5. **A 16-bit rotation scalar**, so rotation products take `muls.w` (about 28
+   cycles to 43). Weaker than it looked: most rotation products are a rotation
+   times a 32-bit position or vector, and the 68020 has no 16×32 multiply, so those
+   would still take `muls.l`. Only rotation × rotation and rotation × unit vector
+   would gain, and `fixed8` is too coarse for it, with no Q1.15 type yet.
 
-Together perhaps 1.4–1.8×, so a stock A1200 would also need a scene built for it:
-fewer rotating polytopes, the rest spheres and capsules (the cheaper GJK path).
-Measuring a slimmed-down scene would show how many rotating polytopes it carries.
+A stock A1200 would also need a scene built for it: fewer rotating polytopes, the
+rest spheres and capsules (the cheaper GJK path). Measuring a slimmed-down scene
+would show how many rotating polytopes it carries.
 
 With an accelerator it looks within reach: a 68030 at 50 MHz with fast RAM (a
-Blizzard 1230, say) would, scaling these cycle counts by its clock, take 30–40 ms a
-50 ms tick, about real time at 20 Hz with little left to render; with the levers
-above, room to render. A 68040 or 68060 card would run it comfortably. That is an
-estimate, not a measurement: a 68030 timing mode in emu (its data cache included)
-would replace it.
+Blizzard 1230, say) would, scaling these cycle counts by its clock, take about 30 ms
+a 50 ms tick, real time at 20 Hz with some room to render. A 68040 or 68060 card
+would run it comfortably. That is an estimate, not a measurement: a 68030 timing
+mode in emu (its data cache included) would replace it.
 
-Suggested order: target a 68030/50 with 20–25 Hz physics; do lever 1 (helps every
-machine) and lever 2 (done); then measure a slim scene for a stock A1200.
+Suggested order: target a 68030/50 with 20–25 Hz physics; look at the GJK sweeps;
+then measure a slim scene for a stock A1200.
 
 ## GCC 13 miscompiles this
 
@@ -313,9 +351,9 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
   and the dozen system calls glibc's startup and `printf` make. Writes a profile
   (cycles, instruction-cache misses and data accesses at every instruction address,
   for every tick or, with `PROFILE_TICKS=lo-hi`, a range of them) and the same per
-  tick.
+  tick; with `MULSTACK`, the call stack at every multiply.
 - `fast_fixed16_68020.h` — `fixed16`'s multiply as one `muls.l` and its divide as
   one `divs.l`, through its `HOP_FIXED16_MUL_RAW` and `HOP_FIXED16_DIV_RAW` hooks.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
-  instruction, calls per tick.
+  instruction, calls per tick, multiplies by where they come from.
 - `build.sh` — builds and runs all of it.

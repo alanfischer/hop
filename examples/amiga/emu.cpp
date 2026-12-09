@@ -8,6 +8,10 @@
 //                       "addr cycles i-misses data-accesses executions" (profile.py reads it)
 //   env PROFILE_TICKS=<lo>-<hi>  limit PROFILE to updates lo..hi (counted from 0)
 //   env TICKS=<file>    per tick: "cycles i-misses data-accesses"
+//   env MULSTACK=<file> every 32-bit multiply (muls.l, mulu.l) in the ticks, with the
+//                       return addresses of the six frames above it, read off the %a6
+//                       chain (so build with -fno-omit-frame-pointer): "pc ret1..ret6
+//                       count" (profile.py multiplies reads it)
 //
 // Cycle model: Musashi's 68020 instruction timings assume instructions come from the
 // cache and operands over a zero-wait bus. On top of that we count, per instruction:
@@ -20,7 +24,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <array>
 #include <elf.h>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -98,6 +104,8 @@ static std::vector<tick_t> ticks;
 static tick_t tick_start;
 static int marks = 0;
 static uint32_t prev_pc = 0;
+static bool mulstack_on = false;
+static std::map<std::array<uint32_t, 7>, uint64_t> mulstack;
 
 static inline uint64_t now_cycles() { return cyc_base + m68k_cycles_run(); }
 
@@ -132,6 +140,16 @@ extern "C" void instr_hook(unsigned int pc) {
 	if (pc == stop_mark_addr) profiling = false;
 	if (profiling && (rd16(pc) & 0xF000) == 0xF000) ++tick_fpu;
 	if (profiling) ++tick_instr;
+	if (mulstack_on && profiling && (rd16(pc) & 0xFFC0) == 0x4C00) { // muls.l / mulu.l
+		std::array<uint32_t, 7> k {};
+		k[0] = pc;
+		uint32_t fp = m68k_get_reg(nullptr, M68K_REG_A6);
+		for (int i = 1; i < 7 && fp >= 0x1000 && fp < 0xF0000000u; ++i) {
+			k[i] = rd32(fp + 4);
+			fp = rd32(fp);
+		}
+		++mulstack[k];
+	}
 	if (rd16(pc) == 0x4E40) { // trap #0
 		if (profiling) ++tick_syscalls;
 		do_syscall();
@@ -187,6 +205,7 @@ static void do_syscall() {
 
 int main(int argc, char ** argv) {
 	if (argc < 2) { fprintf(stderr, "usage: emu <elf> [args]\n"); return 1; }
+	mulstack_on = getenv("MULSTACK") != nullptr;
 	if (const char * r = getenv("PROFILE_TICKS")) {
 		if (sscanf(r, "%d-%d", &prof_lo, &prof_hi) == 1) prof_hi = prof_lo;
 	}
@@ -279,6 +298,14 @@ int main(int argc, char ** argv) {
 			for (auto & t : ticks) fprintf(o, "%llu %llu %llu\n", (unsigned long long)t.cyc, (unsigned long long)t.miss, (unsigned long long)t.data);
 			fclose(o);
 		}
+	}
+	if (const char * mf = getenv("MULSTACK")) {
+		FILE * o = fopen(mf, "w");
+		for (auto & kv : mulstack) {
+			for (auto a : kv.first) fprintf(o, "%08x ", (unsigned)a);
+			fprintf(o, "%llu\n", (unsigned long long)kv.second);
+		}
+		fclose(o);
 	}
 	if (const char * pf = getenv("PROFILE")) {
 		FILE * o = fopen(pf, "w");

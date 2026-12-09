@@ -7,6 +7,9 @@
   profile.py calls <elf> <profile.txt> <ticks> <name>...
                                                calls per tick of functions whose name contains a
                                                given text (an inlined function isn't counted)
+  profile.py multiplies <elf> <mulstack.txt> <ticks> [n]
+                                               multiplies per tick by where they come from: the
+                                               first frame up the stack that isn't a math helper
 
 Memory models, on top of emu's cycles (Musashi's 68020 timings: instructions from the
 cache, operands over a zero-wait bus):
@@ -105,6 +108,52 @@ def calls(elf, prof, nticks, names):
             print(f"{n[a] / nticks:10.1f} a tick  {name}")
 
 
+# Functions a multiply is charged past, to whoever called them.
+HELPERS = re.compile(r'^(mul|mul_as|dot|dot3_as|cross|length|length_squared|normalize|normalize_carefully|'
+                     r'support|support_pair|add_cso_plane_pair|rotate_aabb|detail::fixed16_length|'
+                     r'scalar_traits<fixed16>::sqrt|build_world_polytope)$')
+
+
+def short_name(n):
+    n = n.replace('hop::', '')
+    n = re.sub(r'^(void|bool|int) ', '', n)
+    n = re.sub(r'^world_polytope<\w+>::', '', n)
+    n = re.sub(r'^(simulator|solid)<[^>]*>::', lambda m: m.group(1) + '::', n)
+    n = re.sub(r'<[^()]*>(?=\()', '', n)  # template arguments before the parameters
+    return re.sub(r'\(.*', '', n)
+
+
+def multiplies(elf, path, nticks, top=20):
+    syms = []
+    out = subprocess.run([NM, '-C', '--defined-only', '-n', '-S', elf], capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        parts = line.split(' ', 3)
+        if len(parts) == 4 and parts[2] in 'tTwW':
+            syms.append((int(parts[0], 16), short_name(parts[3])))
+    starts = [s[0] for s in syms]
+
+    def name(a):
+        i = bisect.bisect_right(starts, a) - 1
+        return syms[i][1] if i >= 0 else '?'
+    src, chains, total = {}, {}, 0
+    for line in open(path):
+        f = line.split()
+        n = int(f[-1])
+        names = [name(int(a, 16)) for a in f[:-1] if int(a, 16)]
+        k = next((i for i, x in enumerate(names) if not HELPERS.match(x)), len(names) - 1)
+        src[names[k]] = src.get(names[k], 0) + n
+        chain = ' < '.join(names[:k + 1])
+        chains[chain] = chains.get(chain, 0) + n
+        total += n
+    print(f"{total / nticks:.0f} multiplies a tick")
+    print("by source (the first frame that isn't a math helper):")
+    for k, v in sorted(src.items(), key=lambda kv: -kv[1])[:top]:
+        print(f"{v / nticks:8.0f} a tick {100 * v / total:5.1f}%  {k}")
+    print("by chain:")
+    for k, v in sorted(chains.items(), key=lambda kv: -kv[1])[:top]:
+        print(f"{v / nticks:8.0f} a tick {100 * v / total:5.1f}%  {k}")
+
+
 if __name__ == '__main__':
     cmd, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else (None, [])
     if cmd == 'ticks':
@@ -113,6 +162,8 @@ if __name__ == '__main__':
         functions(args[0], args[1], int(args[2]) if len(args) > 2 else 30)
     elif cmd == 'mnemonics':
         mnemonics(args[0], args[1], int(args[2]) if len(args) > 2 else 16)
+    elif cmd == 'multiplies':
+        multiplies(args[0], args[1], int(args[2]), int(args[3]) if len(args) > 3 else 20)
     elif cmd == 'calls':
         calls(args[0], args[1], int(args[2]), args[3:])
     else:
