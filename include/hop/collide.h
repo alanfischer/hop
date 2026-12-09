@@ -1067,33 +1067,41 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 			});
 		} else {
 			const convex_solid<T> & cs = psh->get_convex_solid();
-			// Early out for a clearly separated pair. Each face plane's distance to the
-			// core segment (its lower endpoint's, the distance being linear along it)
-			// bounds the core's distance to the convex from below. The sweep only
-			// translates, by at most |motion| (taken as the sum of its components,
-			// which a small motion cannot round to zero), so if one face's bound clears
-			// the radii, the motion and twice the contact tolerance, no step of
-			// conservative_advance can come within its tolerance: return its clean miss
+			// Early out for a clearly separated pair, as the oriented polytope path does
+			// against its CSO: a face plane's distance bounds the core's distance to the
+			// convex from below, and is linear along the core segment and along the
+			// sweep (which only translates). So one face that keeps both ends of the
+			// core clear of the radii, by more than twice the contact tolerance, at both
+			// ends of the motion proves conservative_advance's clean miss: return it
 			// without running it (or the GJK it falls back to off a face).
 			{
-				vec3<T> q0, q1, l0, l1;
-				add(q0, rnd_base0, re0);
-				add(q1, rnd_base0, re1);
-				box_to_local(l0, q0, poly_base0, RpT, poly_id);
-				box_to_local(l1, q1, poly_base0, RpT, poly_id);
-				bool far = false;
-				const vec3<T> & d = seg.direction;
-				const T clear = combined_radius + tr::abs(d.x) + tr::abs(d.y) + tr::abs(d.z) + ca_tolerance(epsilon) * tr::two();
-				for (const auto & pl : cs.planes) {
-					const T a0 = dot(pl.normal, l0) - pl.distance, a1 = dot(pl.normal, l1) - pl.distance;
-					if ((a0 < a1 ? a0 : a1) > clear) {
-						far = true;
-						break;
-					}
+				vec3<T> q, l0, l1, rel, dl; // core ends and its motion, in the convex's frame
+				add(q, rnd_base0, re0);
+				box_to_local(l0, q, poly_base0, RpT, poly_id);
+				if (is_capsule) {
+					add(q, rnd_base0, re1);
+					box_to_local(l1, q, poly_base0, RpT, poly_id);
 				}
-				if (far) {
-					col.time = tr::one();
-					return true;
+				if (poly_is_target)
+					rel.set(seg.direction);
+				else
+					neg(rel, seg.direction);
+				if (poly_id)
+					dl.set(rel);
+				else
+					mul(dl, RpT, rel);
+				const T tol = ca_tolerance(epsilon);
+				const T clear = combined_radius + tol + tol;
+				for (const auto & pl : cs.planes) {
+					T m = dot(pl.normal, l0) - pl.distance;
+					if (m <= clear)
+						continue;
+					if (is_capsule)
+						m = tr::min_val(m, dot(pl.normal, l1) - pl.distance);
+					if (m + tr::min_val(T {}, dot(pl.normal, dl)) > clear) {
+						col.time = tr::one();
+						return true;
+					}
 				}
 			}
 			// GJK, for a contact no face settles.

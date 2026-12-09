@@ -468,11 +468,11 @@ iteration. A probe of `m68k_bench` showed two to three such sweeps a tick that
 could never hit, holding 96% of the GJK calls the convex sweeps made.
 
 Now `trace_pair_gjk` first measures the core (the sphere's centre or the capsule's
-segment) against each face plane: a face plane's distance is a lower bound on the
-distance to the convex, and the sweep only translates, so if one face's distance
-clears the radii, the motion (the sum of its components, which a small motion can't
-round to zero as `fixed8` rounds a length) and twice the contact tolerance, it returns
-the sweep's clean miss without running it. It is the same answer the sweep gives, so
+segment) against each face plane, as the oriented polytope path already does against
+its CSO: a face plane's distance is a lower bound on the distance to the convex, and
+linear along the core and along the sweep, which only translates. So if one face keeps
+both ends of the core clear of the radii, by twice the contact tolerance, at both ends
+of the motion, it returns the sweep's clean miss without running it. It is the same answer the sweep gives, so
 every hash is unchanged (`fixed8`, `fixed16` and `float`, with and without rotation,
 at 16, 20 and 60 ms ticks). On emu's chip-RAM model it took a 20 ms tick from 1.17M
 cycles to 0.91M (−22%), and on the stock machine in FS-UAE the physics from 68.3 ms a
