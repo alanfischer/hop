@@ -1194,6 +1194,19 @@ template <typename T> struct world_polytope {
 	}
 };
 
+// R's images of the x, y and z unit axes. Those are R's columns, exactly, so with
+// one scalar type for both there is nothing to multiply.
+template <typename T, typename Q> inline void rotated_axes(vec3<T> (&ax)[3], const mat3<Q> & R) {
+	if constexpr (std::is_same_v<T, Q>) {
+		for (int k = 0; k < 3; ++k)
+			ax[k].set(R.data[k * 3], R.data[k * 3 + 1], R.data[k * 3 + 2]);
+	} else {
+		mul(ax[0], R, constants<T>::x_unit_vec3());
+		mul(ax[1], R, constants<T>::y_unit_vec3());
+		mul(ax[2], R, constants<T>::z_unit_vec3());
+	}
+}
+
 // Fill `wp` for a box or convex shape rotated by R and placed at `base` (already
 // mover-relative). For a box: its centre and half extents, the 6 ±axis face
 // normals, and the 3 axes as edge directions. For a convex: rotated vertices, plane
@@ -1217,9 +1230,7 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 		mul(wp.center, R, center);
 		add(wp.center, base);
 		vec3<T> ax[3];
-		mul(ax[0], R, constants<T>::x_unit_vec3());
-		mul(ax[1], R, constants<T>::y_unit_vec3());
-		mul(ax[2], R, constants<T>::z_unit_vec3());
+		rotated_axes(ax, R);
 		for (int i = 0; i < 3; ++i) {
 			wp.normals.push_back(ax[i]);
 			wp.normals.push_back(-ax[i]);
@@ -1679,9 +1690,7 @@ inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, c
 		sub(half, b.maxs, b.mins);
 		mul(half, tr::half());
 		vec3<T> ax[3];
-		mul(ax[0], R, constants<T>::x_unit_vec3());
-		mul(ax[1], R, constants<T>::y_unit_vec3());
-		mul(ax[2], R, constants<T>::z_unit_vec3());
+		rotated_axes(ax, R);
 		// Most-aligned face. Strictly-greater keeps the lower index on a tie, so a
 		// contact exactly on a corner picks the same face run to run.
 		int best_axis = 0;
