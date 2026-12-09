@@ -6,6 +6,7 @@
 //   Prints per-tick means to stderr when the program calls tick_mark (m68k_bench.cpp).
 //   env PROFILE=<file>  per instruction address, from the first tick_mark to stop_mark:
 //                       "addr cycles i-misses data-accesses executions" (profile.py reads it)
+//   env PROFILE_TICKS=<lo>-<hi>  limit PROFILE to updates lo..hi (counted from 0)
 //   env TICKS=<file>    per tick: "cycles i-misses data-accesses"
 //
 // Cycle model: Musashi's 68020 instruction timings assume instructions come from the
@@ -86,6 +87,7 @@ static uint64_t tick_syscalls = 0, tick_fpu = 0, tick_instr = 0;
 struct prof_t { uint64_t cyc, miss, data, n; };
 static std::vector<prof_t> prof;
 static bool profiling = false;
+static int prof_lo = 0, prof_hi = 1 << 30; // PROFILE_TICKS
 static uint64_t cyc_base = 0; // cycles from earlier m68k_execute calls
 static uint64_t last_cyc = 0, last_miss = 0, last_data = 0;
 static uint32_t last_pc = 0;
@@ -103,7 +105,9 @@ static void do_syscall();
 
 extern "C" void instr_hook(unsigned int pc) {
 	uint64_t c = now_cycles();
-	if (profiling && have_last && last_pc >= text_lo && last_pc < text_hi) {
+	// marks - 1 is the update running: the bench marks once before the first
+	if (profiling && have_last && last_pc >= text_lo && last_pc < text_hi && marks - 1 >= prof_lo &&
+	    marks - 1 <= prof_hi) {
 		prof_t & p = prof[(last_pc - text_lo) >> 1];
 		p.cyc += c - last_cyc;
 		p.miss += imiss - last_miss;
@@ -183,6 +187,9 @@ static void do_syscall() {
 
 int main(int argc, char ** argv) {
 	if (argc < 2) { fprintf(stderr, "usage: emu <elf> [args]\n"); return 1; }
+	if (const char * r = getenv("PROFILE_TICKS")) {
+		if (sscanf(r, "%d-%d", &prof_lo, &prof_hi) == 1) prof_hi = prof_lo;
+	}
 	FILE * f = fopen(argv[1], "rb");
 	if (!f) { perror(argv[1]); return 1; }
 	std::vector<uint8_t> img;

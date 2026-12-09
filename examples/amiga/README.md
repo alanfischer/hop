@@ -16,6 +16,8 @@ is easy to run and check on a PC, and the same C++ an AmigaOS build would compil
 | rotation on, GCC's multiply, full polytope builds | 656 ms | 2.4% | 2.36M cycles | 6.7 s |
 | rotation on, one-instruction multiply | 319 ms | 5.0% | 2.36M cycles | 2.9 s |
 | rotation on, one-instruction multiply and one-face CSOs | 206 ms | 7.8% | 1.06M cycles | 2.5 s |
+| … and the push-out loop fixed | 155 ms | 10.3% | 1.03M cycles | 0.83 s |
+| … and edge CSOs | 153 ms | 10.5% | 1.03M cycles | 0.76 s |
 | rotation off, GCC's multiply | 67 ms | 24% | | 0.24 s |
 | rotation off, one-instruction multiply | 52 ms | 31% | | 0.15 s |
 
@@ -24,10 +26,11 @@ spins. A fast-RAM card takes 25–40% off these times. `./build.sh profile` give
 last line of each (`FAST_MUL=0` for GCC's multiply).
 
 Every tick's positions and orientations are bit-identical to the same build on a PC
-(x86-64), with rotation on and off. Both changes below leave this scene's results
-bit-identical to before: the multiply always gives the same bits, and the one-face
-CSO gives the same answers as the full build here (elsewhere it can round
-differently: `headless_scalars`' turntable moved in its `fixed8` pairings). `float`
+(x86-64), with rotation on and off. The multiply and the CSO changes below leave this
+scene's results bit-identical to before: the multiply always gives the same bits,
+and the one-face and edge CSOs give the same answers as the full build here
+(elsewhere the one-face CSO can round differently: `headless_scalars`' turntable
+moved in its `fixed8` pairings). The push-out fix changes results (see 3). `float`
 isn't bit-identical across the 68k and the PC, and isn't meant to be.
 
 ### Where the time went, and what was done
@@ -53,20 +56,55 @@ isn't bit-identical across the 68k and the PC, and isn't meant to be.
    the box is a half-space for it, and the CSO is that face's one plane, exact and
    without the edge directions. That covers about two thirds of the sweeps here, the
    octahedron over the floor or against a wall away from the floor, and took the mean
-   tick from 2.88M to 1.73M cycles. The rest still build in full: the octahedron in
-   a corner, and the box against the octahedron (each is as big as the other's faces).
+   tick from 2.88M to 1.73M cycles.
 
-3. **The worst ticks are a stack.** In ticks 217–227 the box rests on the octahedron,
-   which rests on the floor. While they touch, the box/octahedron and
-   octahedron/floor sweeps run 20–37 times a tick instead of 2–6. Those ticks cost
-   14–24 million cycles each, 2% of the ticks and 21% of all the cycles, mostly full
-   box/octahedron builds. (Counted on the PC with a probe in a copy of
-   `trace_pair_oriented_polytope`.) Why a resting stack sweeps the same pair that
-   often is the next question; making each sweep cheaper only goes so far.
+   The same goes for an edge: when the other stays inside the box's extent along one
+   axis and beyond its centre on the other two, it can meet the box only through the
+   two faces at that edge, or the edge itself. The box is then a wedge, and the CSO
+   is the two face planes and ± (the edge × each of the other's edge directions): 14
+   planes for the octahedron. That is the octahedron in the corner of the floor and
+   a wall, pressed a little into each, so it pokes past the floor's edge and below
+   the wall's foot. Tick 126, the worst once the stack below was fixed, went from 8.0M
+   cycles to 3.9M. The box against the octahedron still builds in full: each is as big
+   as the other's faces.
 
-4. **What's left, with rotation on:** `world_polytope::support_pair` 26%, mostly in
-   those full builds; `build_polytope_cso` 10%; 64-bit divides (`__divdi3`, a library
-   call, about 800 a tick) 8%.
+3. **The worst ticks were a stack.** In ticks 217–227 the box, the octahedron and the
+   pendulum are jammed together, overlapping by several centimetres at the start of
+   each tick, and the box/octahedron sweeps ran 20–37 times a tick instead of 2–6. Those
+   ticks cost 14–24 million cycles each, 2% of the ticks and 21% of all the cycles.
+   A log of each pass of `update_solid`'s loop (on the PC, from a probed copy of
+   the headers) showed two things:
+
+   - *The push-out only ever halved an overlap.* A start-of-tick overlap between two
+     movable bodies is pushed apart half each, each half traced so it can't shove a
+     body into a third. But a body already overlapping a third can't be pushed at all
+     (its trace starts inside that one and stops at once), so its half was dropped,
+     and the next pass found the overlap again, half as deep: 28.8 mm, 14.4, 7.2…,
+     five or six passes, each a full sweep. Now the share one body can't take goes to
+     the other (`traced_push` returns how far it got). This changes results, by design:
+     overlaps are pushed fully apart in one go where they could be.
+   - *Passes repeated with nothing moved.* A body wedged in one neighbour finds it
+     again on every pass (a trace starting inside reports a hit at once, whichever
+     way it heads), until the five-entry slide-plane list fills. When a pass moves
+     neither body, and leaves the move as it was, the next is the same pass again, so
+     the loop now stops there. Results are bit-identical to running them out (this
+     scene for 2000 ticks, in all four variants, and `headless_scalars`).
+
+   Those ticks are now 4.0–7.2M cycles, 9% of all of them. What's left there is real
+   work: one or two passes a body, each with full box/octahedron builds. The
+   overlaps themselves come back every tick, by centimetres. Where from is a physics
+   question rather than a speed one; turning is a candidate, since the sweeps move a
+   body at a fixed orientation.
+
+4. **What's left, with rotation on:** `world_polytope::support_pair` 16%, mostly in
+   the full builds; 64-bit divides (`__divdi3`, a library call) 10%;
+   `build_world_polytope` 6%. Two easy cuts, neither made here because neither
+   would be bit-identical in `fixed16`: a convex's `support_pair` passes over its
+   vertices twice, for d and −d, where one pass could keep the largest and the
+   smallest (−d·v and −(d·v) round differently); and every build that needs the
+   octahedron's edge directions works them out again from its face normals (2% of
+   the cycles, and some of the divides), where they could be found once in the
+   shape's own frame and rotated.
 
 The polytope sweep's scratch is `thread_local`. On Linux/m68k each access to it is a
 `get_thread_area` system call (about 25 a tick here, which emu counts as free); an
@@ -164,8 +202,9 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
   little-endian so the big-endian 68k and the PC agree.
 - `emu.cpp` — runs a static Linux/m68k program on Musashi as a 68020: an ELF loader
   and the dozen system calls glibc's startup and `printf` make. Writes a profile
-  (cycles, instruction-cache misses and data accesses at every instruction address)
-  and the same per tick.
+  (cycles, instruction-cache misses and data accesses at every instruction address,
+  for every tick or, with `PROFILE_TICKS=lo-hi`, a range of them) and the same per
+  tick.
 - `fast_fixed16_68020.h` — `fixed16`'s multiply as one `muls.l`, through its
   `HOP_FIXED16_MUL_RAW` hook.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
