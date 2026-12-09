@@ -9,66 +9,67 @@ is easy to run and check on a PC, and the same C++ an AmigaOS build would compil
 
 ## Results
 
-640 ticks of 16 ms (10 simulated seconds), soft float, `-O1`:
+640 ticks of 16 ms (10 simulated seconds), `-O1`:
 
-| on a stock A1200 (estimate) | mean per 16 ms tick | % of real time | worst tick |
-|---|---|---|---|
-| rotation on, as built | 656 ms | 2.4% | 6.7 s |
-| rotation on, one-instruction multiply (below) | 319 ms | 5.0% | 2.9 s |
-| rotation off, as built | 67 ms | 24% | 0.24 s |
-| rotation off, one-instruction multiply | 52 ms | 31% | 0.15 s |
+| on a stock A1200 (estimate) | mean per tick | % of real time | median tick | worst tick |
+|---|---|---|---|---|
+| rotation on, GCC's multiply, full polytope builds | 656 ms | 2.4% | 2.36M cycles | 6.7 s |
+| rotation on, one-instruction multiply | 319 ms | 5.0% | 2.36M cycles | 2.9 s |
+| rotation on, one-instruction multiply and one-face CSOs | 206 ms | 7.8% | 1.06M cycles | 2.5 s |
+| rotation off, GCC's multiply | 67 ms | 24% | | 0.24 s |
+| rotation off, one-instruction multiply | 52 ms | 31% | | 0.15 s |
 
 "Rotation off" is the same scene with every body's inertia cleared, so nothing
-spins. A fast-RAM card takes 25–40% off these times.
+spins. A fast-RAM card takes 25–40% off these times. `./build.sh profile` gives the
+last line of each (`FAST_MUL=0` for GCC's multiply).
 
 Every tick's positions and orientations are bit-identical to the same build on a PC
-(x86-64), with rotation on and off. `float` isn't (soft float on the 68k against SSE
-on the PC), and isn't meant to be.
+(x86-64), with rotation on and off. Both changes below leave this scene's results
+bit-identical to before: the multiply always gives the same bits, and the one-face
+CSO gives the same answers as the full build here (elsewhere it can round
+differently: `headless_scalars`' turntable moved in its `fixed8` pairings). `float`
+isn't bit-identical across the 68k and the PC, and isn't meant to be.
 
-### Where the time goes
+### Where the time went, and what was done
 
 1. **The `fixed16` multiply: 59% of all cycles with rotation on.** `fixed16`
    multiplies through a 64-bit product, `(int64_t)a * b >> 16`. GCC builds that from
    three 43-cycle multiplies (two `muls.l` for the cross terms, one `mulu.l`) and the
-   code to sign-extend their operands, where the 68020 has a single
-   32×32→64 `muls.l`. Done in one instruction it gives the same bits, and the mean
-   tick drops from 6.27M to 2.88M cycles with rotation on, and from 476k to 341k with
-   it off:
+   code to sign-extend their operands, where the 68020 has a single 32×32→64
+   `muls.l`. `fast_fixed16_68020.h` does it in that one instruction, through
+   `fixed16`'s `HOP_FIXED16_MUL_RAW` hook, with the same bits: the mean tick drops
+   from 6.27M to 2.88M cycles with rotation on, and from 476k to 341k with it off.
+   The 64-bit products written out elsewhere (`math/mixed.h`'s dot products,
+   `scalar_traits`' sine and cosine) still take GCC's three.
 
-   ```cpp
-   // muls.l: 32x32 -> 64 signed; the result is the product's middle 32 bits.
-   static inline int32_t mul_raw_68020(int32_t a, int32_t b) {
-   	int32_t hi, lo = a;
-   	__asm__("muls.l %2,%0:%1" : "=d"(hi), "+d"(lo) : "dmi"(b) : "cc");
-   	return (int32_t)(((uint32_t)hi << 16) | ((uint32_t)lo >> 16));
-   }
-   ```
-
-   That was measured in a patched copy of `fixed16.h`. `fixed16` has no hook for a
-   platform's own multiply yet, as `fixed12` has (`HOP_FIXED12_MUL_RAW`).
-
-2. **Polytope × polytope sweeps: about 64% of what's left with rotation on.** These
-   are the octahedron against the box and the floor (`trace_pair_oriented_polytope`).
-   Each sweep rebuilds their configuration-space obstacle from scratch, about 50
+2. **Polytope × polytope sweeps: about 64% of what was left with rotation on.** These
+   are the octahedron against the box and the room (`trace_pair_oriented_polytope`).
+   Each sweep built their configuration-space obstacle (CSO) from scratch: about 50
    candidate planes, each checked against the planes before it and each needing both
-   shapes' support heights:
-   - `world_polytope::support_pair`: 35%
-   - `build_polytope_cso`: 18%
-   - `build_world_polytope`: 11%, mostly the octahedron's edge directions (28 cross
-     products of its face normals, normalised and deduplicated) worked out again on
-     every sweep, though they never change in its own frame.
+   shapes' support heights, after working out the octahedron's edge directions (28
+   cross products of its face normals, normalised and deduplicated). Now a sweep
+   first tries `build_face_cso`: when one shape stays, all sweep long, inside one face
+   of a box (within its extent on the box's other two axes, and beyond its centre),
+   the box is a half-space for it, and the CSO is that face's one plane, exact and
+   without the edge directions. That covers about two thirds of the sweeps here, the
+   octahedron over the floor or against a wall away from the floor, and took the mean
+   tick from 2.88M to 1.73M cycles. The rest still build in full: the octahedron in
+   a corner, and the box against the octahedron (each is as big as the other's faces).
 
 3. **The worst ticks are a stack.** In ticks 217–227 the box rests on the octahedron,
    which rests on the floor. While they touch, the box/octahedron and
-   octahedron/floor sweeps run 20–37 times a tick instead of 2–6, and those ticks
-   cost 12–29 million cycles each: 2% of the ticks, 20% of all the cycles. (Counted on
-   the PC with a probe in a copy of `trace_pair_oriented_polytope`.)
+   octahedron/floor sweeps run 20–37 times a tick instead of 2–6. Those ticks cost
+   14–24 million cycles each, 2% of the ticks and 21% of all the cycles, mostly full
+   box/octahedron builds. (Counted on the PC with a probe in a copy of
+   `trace_pair_oriented_polytope`.) Why a resting stack sweeps the same pair that
+   often is the next question; making each sweep cheaper only goes so far.
 
-4. **64-bit divides: 8–10%.** `fixed16`'s divide is a `__divdi3` library call, about
-   800 a tick with rotation on.
+4. **What's left, with rotation on:** `world_polytope::support_pair` 26%, mostly in
+   those full builds; `build_polytope_cso` 10%; 64-bit divides (`__divdi3`, a library
+   call, about 800 a tick) 8%.
 
 The polytope sweep's scratch is `thread_local`. On Linux/m68k each access to it is a
-`get_thread_area` system call (about 23 a tick here, which emu counts as free); an
+`get_thread_area` system call (about 25 a tick here, which emu counts as free); an
 AmigaOS build would pay whatever its compiler does for `thread_local` instead.
 
 ### The cycle model
@@ -88,27 +89,45 @@ The chip RAM model assumes the CPU reaches chip RAM at about 7 MB/s: 8 cycles a
 longword where a zero-wait bus takes 3. That is an assumption, not a measurement;
 display DMA, and the data cache a 68030 has and a 68020 doesn't, aren't modelled.
 
-## GCC 13 miscompiles this at -O2
+## GCC 13 miscompiles this
 
-With Ubuntu's `g++-m68k-linux-gnu` (GCC 13.2), `-m68020`:
+With Ubuntu's `g++-m68k-linux-gnu` (GCC 13.2), `-m68020`, hardware floating point:
 
-- `-O0` and `-O1`: bit-identical to the PC for all 640 ticks, rotation on and off,
-  with hardware or software floating point.
+- `-O0`: bit-identical to the PC for all 640 ticks, in every build tried.
+- `-O1`: bit-identical in `m68k_bench.cpp`, rotation on and off. But a version of the
+  benchmark that also instantiated `simulator<fixed8>` and `simulator<fixed8,
+  fixed16>`, which changes what GCC inlines, went wrong with `fixed16` and rotation
+  from tick 21, while `-O0` of the same file was right. So `-O1` isn't a safe
+  workaround, only one that happens to hold for this file.
 - `-O2` and `-Os`: wrong from the first tick, with bodies at nonsense positions and
   velocities of ±104 m/s. The same under qemu-m68k as a 68020 and a 68040, so it
   isn't qemu.
-- `-O2 -fno-gcse`: the first tick is right, but it parts from the PC by tick 4
-  (rotation on) or 5 (off). So GCSE is one trigger, and something else in `-O2` is
-  another.
+- `-O2 -fno-gcse`: with GCC's multiply (`FAST_MUL=0`) the first tick is right, but
+  it parts from the PC by tick 4 (rotation on) or 5 (off); with the `muls.l`
+  multiply it's wrong from the first tick. So GCSE is one trigger, and something
+  else is another.
 - `-O2 -fno-strict-aliasing`, `-O2 -fwrapv`: still wrong.
-- The PC build is clean under UBSan and under valgrind (no uninitialised reads).
+- The PC build is clean under UBSan and under valgrind (no uninitialised reads), and
+  gives the same answer at -O0, -O1 and -O2, with `fixed16`'s default constructor
+  zeroing or not.
 
 So it looks like a GCC m68k bug, but that isn't proven: it could still be undefined
 behaviour in hop that x86 doesn't expose. `./build.sh o2` shows it. To pin it down:
-dump the state after each step of the first tick and diff `-O1` against `-O2` to find
-the first value that differs; or move hop's functions to `-O1` one at a time with
-`__attribute__((optimize("O1")))` until `-O2` is right; then reduce the function
+dump the state after each step of the first tick and diff `-O0` against `-O2` to find
+the first value that differs; or move hop's functions to `-O0` one at a time with
+`__attribute__((optimize("O0")))` until `-O2` is right; then reduce the function
 with cvise.
+
+**Not `-msoft-float` with this toolchain.** Ubuntu ships one libgcc for m68k, built
+for the FPU, and its soft-float helpers use FPU instructions: `__fixsfsi`, for one,
+loads its argument into an FPU register. Code built with `-msoft-float` and linked to
+it got some `float` conversions wrong: at `-O0` the scene's negative constants lost
+their sign, putting the floor at z = +0.5. Which conversions go through the helpers,
+rather than being folded at compile time, depends on the optimization level and on
+inlining. The physics doesn't use floating point (no FPU instruction runs inside a
+tick, and no float helper is called), so `build.sh` builds with the FPU and the
+cycle counts are what a stock A1200 would spend on the ticks. An AmigaOS toolchain
+with a real soft-float library wouldn't have this problem.
 
 ## Building
 
@@ -147,6 +166,8 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
   and the dozen system calls glibc's startup and `printf` make. Writes a profile
   (cycles, instruction-cache misses and data accesses at every instruction address)
   and the same per tick.
+- `fast_fixed16_68020.h` — `fixed16`'s multiply as one `muls.l`, through its
+  `HOP_FIXED16_MUL_RAW` hook.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
   instruction, calls per tick.
 - `build.sh` — builds and runs all of it.

@@ -10,7 +10,9 @@
 #                       (fixed16, rotation on and off, 640 ticks of 16 ms)
 #   ./build.sh profile  the same build on Musashi: cycles per tick under three memory
 #                       models, and the functions and instructions they go on
-#   ./build.sh o2       the -O2 miscompile (see README.md): -O1 and -O2 against the host
+#   ./build.sh o2       the miscompile (see README.md): -O1 and -O2 against the host
+#
+# FAST_MUL=0 builds with GCC's own fixed16 multiply instead of fast_fixed16_68020.h.
 set -e
 cd "$(dirname "$0")"
 M68K_CXX=${M68K_CXX:-m68k-linux-gnu-g++}
@@ -21,9 +23,14 @@ command -v "$M68K_CXX" >/dev/null || { echo "$M68K_CXX not found (Ubuntu/Debian:
 mkdir -p "$OUT"
 
 INC="-I../../include -I.."
-# -O1: GCC 13 miscompiles this at -O2 and -Os (README.md). -msoft-float: a stock A1200
-# has no FPU. Static, so emu needs no dynamic loader.
-M68K_FLAGS="-std=c++17 -m68020 -msoft-float -static -g"
+# -O1: GCC 13 miscompiles this at -O2 and -Os (README.md). Hardware floating point,
+# though a stock A1200 has none: the toolchain's one libgcc is built for the FPU, and
+# soft-float code linked to it gets some float conversions wrong (README.md). Only the
+# scene's setup uses floating point; no FPU instruction runs inside a tick. Static, so
+# emu needs no dynamic loader.
+M68K_FLAGS="-std=c++17 -m68020 -static -g"
+# fixed16's multiply as one muls.l (fast_fixed16_68020.h); FAST_MUL=0 for GCC's own.
+[ "${FAST_MUL:-1}" = 1 ] && M68K_FLAGS="$M68K_FLAGS -include fast_fixed16_68020.h -DHOP_FIXED16_MUL_RAW=fast_mul16"
 $CXX -std=c++17 -O2 $INC m68k_bench.cpp -o "$OUT/host_bench"
 
 # Compares a 68k build with the host's, both scene variants.

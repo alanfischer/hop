@@ -8,7 +8,7 @@
 //
 // Prints a hash of every body's position and orientation, as 32-bit words taken
 // little-endian, so a big-endian 68k run and a PC run of the same build agree.
-// DUMP=1 also prints each body's raw position, velocity and orientation.
+// DUMP=1 also prints each body's raw position, velocity and orientation matrix.
 
 #include <cstdio>
 #include <cstdlib>
@@ -60,11 +60,12 @@ template <typename T> void run(int ticks, int ms, bool rot) {
 			auto p = b->get_position();
 			auto v = b->get_velocity();
 			auto q = b->get_orientation();
-			int32_t w[10];
+			int32_t w[15];
+			static_assert(sizeof p == 12 && sizeof v == 12 && sizeof q == 36, "4-byte scalars");
 			memcpy(w, &p, 12);
 			memcpy(w + 3, &v, 12);
-			memcpy(w + 6, &q, 16);
-			for (int k = 0; k < 10; ++k) printf("%d ", (int)w[k]);
+			memcpy(w + 6, &q, 36);
+			for (int k = 0; k < 15; ++k) printf("%d ", (int)w[k]);
 			printf("\n");
 		}
 }
