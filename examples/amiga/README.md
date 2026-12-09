@@ -177,15 +177,15 @@ Levers, with guesses (none measured yet):
    against B negated; today it's rebuilt every sweep (box/octahedron four times,
    octahedron/box three more, in a jammed tick). Also rotate each body's vertices
    once a tick, not per sweep. Perhaps 15–20%.
-2. **Build at `-O2`**, once the GCC miscompile (below) is found or worked around.
-   Perhaps 10–20%.
+2. **Build at `-O3 -fno-omit-frame-pointer`**, which works around the GCC bug
+   (below). Measured: 5% with rotation, 7% without (`-O2`: 2%).
 3. **Hot loops in assembly** (dot products and the support loops: one 64-bit sum,
    one shift), as the C64 port did. Perhaps 10–20%.
 4. **A 16-bit rotation scalar**, so rotation products take `muls.w` (about 28
    cycles to 43). hop's separate rotation type allows it, but `fixed8` is too
    coarse and there is no Q1.15 type yet. Perhaps 10%.
 
-Together perhaps 1.5–2×, so a stock A1200 would also need a scene built for it:
+Together perhaps 1.4–1.8×, so a stock A1200 would also need a scene built for it:
 fewer rotating polytopes, the rest spheres and capsules (the cheaper GJK path).
 Measuring a slimmed-down scene would show how many rotating polytopes it carries.
 
@@ -197,37 +197,71 @@ estimate, not a measurement: a 68030 timing mode in emu (its data cache included
 would replace it.
 
 Suggested order: target a 68030/50 with 20–25 Hz physics; do lever 1 (helps every
-machine) and lever 2 (the GCC investigation); then measure a slim scene for a stock
+machine) and lever 2 (now just flags); then measure a slim scene for a stock
 A1200.
 
 ## GCC 13 miscompiles this
 
-With Ubuntu's `g++-m68k-linux-gnu` (GCC 13.2), `-m68020`, hardware floating point:
+With Ubuntu's `g++-m68k-linux-gnu` (GCC 13.3), `-O2` and `-Os` builds go wrong from
+the first tick, with bodies at nonsense positions. It is a GCC bug, not undefined
+behaviour in hop. It hits a function that doesn't keep a frame pointer and pushes a
+64-bit argument worked out from one of its own stack arguments. In one line:
 
-- `-O0`: bit-identical to the PC for all 640 ticks, in every build tried.
-- `-O1`: bit-identical in `m68k_bench.cpp`, rotation on and off. But a version of the
-  benchmark that also instantiated `simulator<fixed8>` and `simulator<fixed8,
-  fixed16>`, which changes what GCC inlines, went wrong with `fixed16` and rotation
-  from tick 21, while `-O0` of the same file was right. So `-O1` isn't a safe
-  workaround, only one that happens to hold for this file.
-- `-O2` and `-Os`: wrong from the first tick, with bodies at nonsense positions and
-  velocities of ±104 m/s. The same under qemu-m68k as a 68020 and a 68040, so it
-  isn't qemu.
-- `-O2 -fno-gcse`: with GCC's multiply (`FAST_MUL=0`) the first tick is right, but
-  it parts from the PC by tick 4 (rotation on) or 5 (off); with the `muls.l`
-  multiply it's wrong from the first tick. So GCSE is one trigger, and something
-  else is another.
-- `-O2 -fno-strict-aliasing`, `-O2 -fwrapv`: still wrong.
-- The PC build is clean under UBSan and under valgrind (no uninitialised reads), and
-  gives the same answer at -O0, -O1 and -O2, with `fixed16`'s default constructor
-  zeroing or not.
+```c
+long long f(int ticks, int ms) { return ((long long)ms << 32) / 1000; }
+```
+```
+f:  pea 1000.w              | the divisor, 8 bytes
+    clr.l -(%sp)
+    subq.l #8,%sp           | room for the dividend
+    move.l %sp,%a0
+    move.l 16(%sp),(%a0)    | ms is at 24(%sp): 16(%sp) is the return address
+    clr.l 4(%a0)
+    jsr __divdi3
+```
 
-So it looks like a GCC m68k bug, but that isn't proven: it could still be undefined
-behaviour in hop that x86 doesn't expose. `./build.sh o2` shows it. To pin it down:
-dump the state after each step of the first tick and diff `-O0` against `-O2` to find
-the first value that differs; or move hop's functions to `-O0` one at a time with
-`__attribute__((optimize("O0")))` until `-O2` is right; then reduce the function
-with cvise.
+That is `-O2 -m68020`; `-O1`, `-Os` and `-m68000` to `-m68060` give the same. Under
+qemu, `f(640, 16)` is wrong at `-O1`, `-O2` and `-Os`, and right at `-O0` and with
+`-fno-omit-frame-pointer`.
+
+Before register allocation the dividend's push is one instruction,
+`(set (mem:DI (pre_dec sp)) (ashift:DI (sign_extend:DI (mem argptr+12)) 32))`
+(m68k.md's `ashldi_extsi`), which reads `ms` before it moves the stack pointer. That
+pattern's destination must be offsettable (`=ro`) and `-(%sp)` isn't, so reload (GCC
+13 still uses the old reload for m68k, not LRA) splits it: `sp -= 8`, `a0 = sp`,
+store through `a0`. It has already turned `argptr+12` into an offset from `%sp`,
+right for the push, and doesn't add the 8 bytes it now takes off `%sp` first. With
+a frame pointer the argument is read as `12(%fp)` and nothing goes wrong.
+
+In hop it is `fixed16::from_milli` (`m·2³² / 1000`), inlined into `run<fixed16>` in
+`m68k_bench.cpp`: `dt` is worked out from the return address. That is the only
+instance in the `-O2` build, and there is none in the `-O1` one. Whether `run` keeps
+its frame pointer depends on how many registers it needs, so `-O1` being right is
+luck, not a fix: the one-liner is wrong at `-O1`, and a version of the benchmark
+that also instantiated `simulator<fixed8>` went wrong at `-O1` too. `-O2 -fno-gcse`
+seemed to help for the same reason. GCC's debug counters (`-fdbg-cnt=pre_insn:N`,
+bisected) found the trigger in GCSE's partial-redundancy elimination: it moves a
+stack address into a register, which frees `%a6` from being the frame pointer.
+
+**The workaround is `-fno-omit-frame-pointer`.** With it, `-O2` and `-O3` are
+bit-identical to the PC for all 640 ticks, with rotation on and off and with either
+multiply. Every build takes the same path, so the cycle counts compare exactly
+(chip RAM model, mean per tick):
+
+| build | rotation on | rotation off |
+|---|---|---|
+| `-O1` | 146 ms | 46 ms |
+| `-O1 -fno-omit-frame-pointer` | 147 ms | 46 ms |
+| `-O2 -fno-omit-frame-pointer` | 144 ms | 45 ms |
+| `-O3 -fno-omit-frame-pointer` | 139 ms | 43 ms |
+
+The frame pointer costs next to nothing. `build.sh` still builds at `-O1`, and
+`./build.sh o2` still shows the bug.
+
+Not yet reported to GCC, as far as found: a web search turned up no matching report
+(PR123853, also m68k wrong code, is a different bug about moves through `(An)+` and
+`-(An)`), but GCC's Bugzilla itself wasn't searched. Only GCC 13.3 was tested;
+whether GCC 14 or 15 still have it isn't known.
 
 **Not `-msoft-float` with this toolchain.** Ubuntu ships one libgcc for m68k, built
 for the FPU, and its soft-float helpers use FPU instructions: `__fixsfsi`, for one,
