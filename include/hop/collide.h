@@ -1288,12 +1288,30 @@ inline void add_cso_plane_pair(convex_solid<T> & out, const world_polytope<T> & 
 		out.planes.push_back(plane<T>(-n, d_neg));
 }
 
+// The edge × edge planes of the CSO, ±(edge_A × edge_B), added to `out` after its
+// face planes (build_polytope_cso).
+template <typename T>
+inline void add_cso_edge_planes(convex_solid<T> & out, const world_polytope<T> & A,
+                                const world_polytope<T> & B, T epsilon) {
+	for (const auto & ea : A.edges) {
+		for (const auto & eb : B.edges) {
+			vec3<T> n;
+			cross(n, ea, eb);
+			if (!normalize_carefully(n, epsilon))
+				continue; // parallel edges — degenerate, skip (only loosens the bound)
+			add_cso_plane_pair(out, A, B, n, false, out.planes.size());
+		}
+	}
+}
+
 // Build the CSO N = S_B ⊖ S_A as a convex_solid. Each plane is the tangent of N
 // in some candidate normal direction n, at distance h_N(n) = sup_B(n)+sup_A(−n):
-// B's face normals, A's face normals negated, and ±(edge_A × edge_B).
+// B's face normals, A's face normals negated, and ±(edge_A × edge_B). With
+// `faces_only`, just the face planes: add_cso_edge_planes adds the rest, the same
+// planes in the same order.
 template <typename T>
 inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & A,
-                               const world_polytope<T> & B, T epsilon) {
+                               const world_polytope<T> & B, T epsilon, bool faces_only = false) {
 	using tr = scalar_traits<T>;
 	out.planes.clear();
 	out.vertices.clear();
@@ -1330,15 +1348,8 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 		for (const auto & na : A.normals)
 			add_one(-na);
 	}
-	for (const auto & ea : A.edges) {
-		for (const auto & eb : B.edges) {
-			vec3<T> n;
-			cross(n, ea, eb);
-			if (!normalize_carefully(n, epsilon))
-				continue; // parallel edges — degenerate, skip (only loosens the bound)
-			add_both(n, false, out.planes.size());
-		}
-	}
+	if (!faces_only)
+		add_cso_edge_planes(out, A, B, epsilon);
 }
 
 // One face of a box can be the whole CSO. When the other polytope stays, all sweep
@@ -1546,8 +1557,24 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
 	if (A.empty() || B.empty())
 		return; // malformed convex — leave col untouched (no hit)
 
-	if (!build_face_cso(cso, A, B, seg.direction, margin + ca_tolerance(epsilon) + ca_tolerance(epsilon), epsilon))
-		build_polytope_cso(cso, A, B, epsilon);
+	if (!build_face_cso(cso, A, B, seg.direction, margin + ca_tolerance(epsilon) + ca_tolerance(epsilon), epsilon)) {
+		// Face planes first, as a separating-axis test tries face axes before edge
+		// pairs. The sweep's distance is the largest over N's planes, so one plane
+		// that keeps the config point clear, by more than conservative advancement's
+		// tolerance, at both ends of the motion (and so all along it: it is linear)
+		// proves a miss, the miss the full set would find. Most full builds are such
+		// misses, and the edge × edge planes are most of a build's work.
+		build_polytope_cso(cso, A, B, epsilon, true);
+		const T clear = ca_tolerance(epsilon) + ca_tolerance(epsilon);
+		for (const auto & p : cso.planes) {
+			const T d = p.distance + margin;
+			if (-d > clear && dot(p.normal, seg.direction) - d > clear) {
+				col.time = tr::one();
+				return;
+			}
+		}
+		add_cso_edge_planes(cso, A, B, epsilon);
+	}
 
 	// Sweep the config point (origin, moving by seg.direction) through N using
 	// conservative advancement, with the CSO's exact deepest-face signed distance as
