@@ -146,6 +146,60 @@ The chip RAM model assumes the CPU reaches chip RAM at about 7 MB/s: 8 cycles a
 longword where a zero-wait bus takes 3. That is an assumption, not a measurement;
 display DMA, and the data cache a 68030 has and a 68020 doesn't, aren't modelled.
 
+## Towards real time with rotation
+
+Open work, measured on emu at the state above (10 simulated seconds each, chip RAM
+model unless noted). A tick costs about the same whatever its length, once it's
+20 ms or more:
+
+| physics tick | rotation on, per tick | % of real time | rotation off | % of real time |
+|---|---|---|---|---|
+| 16 ms (60 Hz) | 146 ms | 11% | 47 ms | 34% |
+| 20 ms (50 Hz) | 182 ms | 11% | 60 ms | 34% |
+| 33 ms (30 Hz) | 186 ms | 18% | 57 ms | 58% |
+| 50 ms (20 Hz) | 196 ms | 26% | 60 ms | 84% |
+| 50 ms, fast RAM | 127 ms | 39% | 34 ms | 145% |
+
+So physics at 20–25 Hz, with the display interpolated between ticks, is the first
+step: rotation off is then about real time on a stock A1200. Rotation on is still
+about 4× short, and 6–8× once rendering needs half the frame.
+
+At 50 ms ticks, with rotation: multiplies are 36% of the cycles (about 12,000
+`muls.l` a tick, 45 cycles each); the octahedron/box obstacle work about 35%
+(`support_pair`, `build_world_polytope`, `add_cso_plane_pair`, matrix rotations);
+the rest is spread over angular integration, inertia updates, rotated bounds and
+the GJK sweeps.
+
+Levers, with guesses (none measured yet):
+
+1. **Build each pair's CSO once a tick.** Orientations don't change within a tick,
+   so a pair's CSO only shifts with the bodies' positions, and B against A is A
+   against B negated; today it's rebuilt every sweep (box/octahedron four times,
+   octahedron/box three more, in a jammed tick). Also rotate each body's vertices
+   once a tick, not per sweep. Perhaps 15–20%.
+2. **Build at `-O2`**, once the GCC miscompile (below) is found or worked around.
+   Perhaps 10–20%.
+3. **Hot loops in assembly** (dot products and the support loops: one 64-bit sum,
+   one shift), as the C64 port did. Perhaps 10–20%.
+4. **A 16-bit rotation scalar**, so rotation products take `muls.w` (about 28
+   cycles to 43). hop's separate rotation type allows it, but `fixed8` is too
+   coarse and there is no Q1.15 type yet. Perhaps 10%.
+
+Together perhaps 1.5–2×, so a stock A1200 would also need a scene built for it:
+fewer rotating polytopes, the rest spheres and capsules (the cheaper GJK path).
+Measuring a slimmed-down scene would show how many rotating polytopes it carries.
+
+With an accelerator it looks within reach: a 68030 at 50 MHz with fast RAM (a
+Blizzard 1230, say) would, scaling these cycle counts by its clock, take 30–40 ms a
+50 ms tick, about real time at 20 Hz with little left to render; with the levers
+above, room to render. A 68040 or 68060 card would run it comfortably. That is an
+estimate, not a measurement: a 68030 timing mode in emu (its data cache included)
+would replace it.
+
+Suggested order: target a 68030/50 with 20–25 Hz physics; do lever 1 (helps every
+machine) and lever 2 (the GCC investigation); then measure a slim scene for a stock
+A1200.
+
 ## GCC 13 miscompiles this
 
 With Ubuntu's `g++-m68k-linux-gnu` (GCC 13.2), `-m68020`, hardware floating point:
