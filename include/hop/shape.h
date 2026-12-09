@@ -127,6 +127,7 @@ public:
 		case shape_type::convex_solid: {
 			const convex_solid<T> & cs = get_convex_solid();
 			ensure_vertices(cs);
+			ensure_edges(cs); // here too, so a sweep never fills a cache (see ensure_edges)
 			box.reset();
 			if (cs.vertices.empty())
 				break;

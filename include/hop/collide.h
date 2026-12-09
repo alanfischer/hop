@@ -1179,37 +1179,28 @@ template <typename T> struct world_polytope {
 			against = r - c;
 			return;
 		}
-		along = vertex_support(d);
-		against = vertex_support(-d);
-	}
-
-private:
-	// max over verts of d·v.
-	T vertex_support(const vec3<T> & d) const {
-		T best = dot(d, verts[0]);
+		// One pass: the height along −d is minus the lowest along d.
+		T hi = dot(d, verts[0]);
+		T lo = hi;
 		for (size_t i = 1; i < verts.size(); ++i) {
-			T dp = dot(d, verts[i]);
-			if (dp > best)
-				best = dp;
+			const T dp = dot(d, verts[i]);
+			if (dp > hi)
+				hi = dp;
+			else if (dp < lo)
+				lo = dp;
 		}
-		return best;
+		along = hi;
+		against = -lo;
 	}
 };
 
 // Fill `wp` for a box or convex shape rotated by R and placed at `base` (already
 // mover-relative). For a box: its centre and half extents, the 6 ±axis face
-// normals, and the 3 axes as edge directions. For a convex: rotated
-// vertices/plane-normals, and edge directions as the deduplicated pairwise cross
-// products of its face normals (a safe superset of its true edge directions — see
-// header note). Those take a convex most of its build; with_edges = false leaves them
-// for add_world_polytope_edges, for a caller that may not need them (a box's three
-// axes come either way).
-template <typename T>
-inline void add_world_polytope_edges(world_polytope<T> & wp, T epsilon);
-
+// normals, and the 3 axes as edge directions. For a convex: rotated vertices, plane
+// normals and edge directions (ensure_edges).
 template <typename T, typename Q>
 inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
-                                 const mat3<Q> & R, const vec3<T> & base, T epsilon, bool with_edges = true) {
+                                 const mat3<Q> & R, const vec3<T> & base) {
 	using tr = scalar_traits<T>;
 	wp.verts.clear();
 	wp.normals.clear();
@@ -1251,37 +1242,11 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 		mul(n, R, p.normal);
 		wp.normals.push_back(n);
 	}
-	if (with_edges)
-		add_world_polytope_edges(wp, epsilon);
-}
-
-// A convex's edge directions, from its world face normals (see build_world_polytope).
-// A box already carries its axes, and a polytope that has its edges keeps them.
-template <typename T>
-inline void add_world_polytope_edges(world_polytope<T> & wp, T epsilon) {
-	using tr = scalar_traits<T>;
-	if (wp.is_box || !wp.edges.empty())
-		return;
-	const T eps2 = tr::epsilon_squared(epsilon);
-	const size_t edge_cap = 64;
-	for (size_t i = 0; i < wp.normals.size() && wp.edges.size() < edge_cap; ++i) {
-		for (size_t j = i + 1; j < wp.normals.size() && wp.edges.size() < edge_cap; ++j) {
-			vec3<T> e;
-			cross(e, wp.normals[i], wp.normals[j]);
-			if (!normalize_carefully(e, epsilon))
-				continue; // parallel normals — no edge direction
-			bool dup = false;
-			for (const auto & ex : wp.edges) {
-				vec3<T> c;
-				cross(c, ex, e);
-				if (length_squared(c) <= eps2) { // collinear with an existing edge dir
-					dup = true;
-					break;
-				}
-			}
-			if (!dup)
-				wp.edges.push_back(e);
-		}
+	ensure_edges(cs);
+	for (const auto & e : cs.edges) {
+		vec3<T> w;
+		mul(w, R, e);
+		wp.edges.push_back(w);
 	}
 }
 
@@ -1394,17 +1359,16 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 // are all the planes needed: for an octahedron, 14 where the full build makes about
 // 50. A body in the corner of a floor and a wall takes this path against both: it
 // pokes past the floor's edge into the wall and below the wall's foot into the floor.
-// Only this case asks for the other's edge directions (`epsilon` builds them).
 //
 // Returns false, leaving `out` alone, when neither shape is a box with such a face or
 // edge.
 template <typename T>
-inline bool build_face_cso(convex_solid<T> & out, world_polytope<T> & A, world_polytope<T> & B,
+inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, const world_polytope<T> & B,
                            const vec3<T> & motion, T slack, T epsilon) {
 	using tr = scalar_traits<T>;
 	// `box_is_target`: the box is B, fixed, and the other moves by `motion`; otherwise
 	// the box is the mover A, and the other moves, as the box sees it, by −motion.
-	auto try_box = [&](const world_polytope<T> & box, world_polytope<T> & other, bool box_is_target) {
+	auto try_box = [&](const world_polytope<T> & box, const world_polytope<T> & other, bool box_is_target) {
 		if (!box.is_box)
 			return false;
 		const T half[3] = {box.half.x, box.half.y, box.half.z};
@@ -1466,7 +1430,6 @@ inline bool build_face_cso(convex_solid<T> & out, world_polytope<T> & A, world_p
 			else
 				return false;
 		}
-		add_world_polytope_edges(other, epsilon);
 		out.planes.clear();
 		out.vertices.clear();
 		for (int i = 0; i < 2; ++i) {
@@ -1578,18 +1541,13 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
 	// Per-thread scratch: clear() keeps capacity, so a warm tick allocates nothing.
 	thread_local world_polytope<T> A, B;
 	thread_local convex_solid<T> cso;
-	// Edge directions only if the full build needs them: a pair that meets through one
-	// box face (build_face_cso) never does.
-	build_world_polytope(A, sh1, R1, base1, epsilon, false);
-	build_world_polytope(B, sh2, R2, base2, epsilon, false);
+	build_world_polytope(A, sh1, R1, base1);
+	build_world_polytope(B, sh2, R2, base2);
 	if (A.empty() || B.empty())
 		return; // malformed convex — leave col untouched (no hit)
 
-	if (!build_face_cso(cso, A, B, seg.direction, margin + ca_tolerance(epsilon) + ca_tolerance(epsilon), epsilon)) {
-		add_world_polytope_edges(A, epsilon);
-		add_world_polytope_edges(B, epsilon);
+	if (!build_face_cso(cso, A, B, seg.direction, margin + ca_tolerance(epsilon) + ca_tolerance(epsilon), epsilon))
 		build_polytope_cso(cso, A, B, epsilon);
-	}
 
 	// Sweep the config point (origin, moving by seg.direction) through N using
 	// conservative advancement, with the CSO's exact deepest-face signed distance as

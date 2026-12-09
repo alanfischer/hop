@@ -474,7 +474,7 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T, Q> * s, 
 	hop::vec3<T> world_base, base;
 	hop::mul(world_base, s->get_orientation(), sh->get_local_position());
 	hop::mul(base, Rt, world_base);
-	hop::build_world_polytope(out.shape, sh, R, base, contact_eps<T>());
+	hop::build_world_polytope(out.shape, sh, R, base);
 	if (out.shape.empty())
 		return false;
 	if (out.shape.is_box) {

@@ -115,6 +115,7 @@ template <typename T> inline void rebuild_vertices(convex_solid<T> & cs) {
 	const T epsilon = vertex_epsilon<T>();
 
 	cs.vertices.clear();
+	cs.edges.clear();
 	for_each_convex_solid_vertex(cs, epsilon, [&](const vec3<T> & v) { cs.vertices.push_back(v); });
 }
 
@@ -126,6 +127,40 @@ template <typename T> inline void ensure_vertices(const convex_solid<T> & cs) {
 		return;
 	const T epsilon = vertex_epsilon<T>();
 	for_each_convex_solid_vertex(cs, epsilon, [&](const vec3<T> & v) { cs.vertices.push_back(v); });
+}
+
+// A convex's edge directions, in its own frame: the deduplicated pairwise cross
+// products of its face normals (a safe superset of its true edge directions — see
+// header note). Worked out once and cached on the convex_solid, like its vertices
+// (shape::get_bound fills both): the oriented polytope sweep rotates them, where
+// working them out per sweep took a convex most of its build (28 crosses, each
+// normalised, for an octahedron).
+template <typename T> inline void ensure_edges(const convex_solid<T> & cs) {
+	using tr = scalar_traits<T>;
+	if (!cs.edges.empty())
+		return;
+	const T epsilon = vertex_epsilon<T>();
+	const T eps2 = tr::epsilon_squared(epsilon);
+	const size_t edge_cap = 64;
+	for (size_t i = 0; i < cs.planes.size() && cs.edges.size() < edge_cap; ++i) {
+		for (size_t j = i + 1; j < cs.planes.size() && cs.edges.size() < edge_cap; ++j) {
+			vec3<T> e;
+			cross(e, cs.planes[i].normal, cs.planes[j].normal);
+			if (!normalize_carefully(e, epsilon))
+				continue; // parallel normals — no edge direction
+			bool dup = false;
+			for (const auto & ex : cs.edges) {
+				vec3<T> c;
+				cross(c, ex, e);
+				if (length_squared(c) <= eps2) { // collinear with an existing edge dir
+					dup = true;
+					break;
+				}
+			}
+			if (!dup)
+				cs.edges.push_back(e);
+		}
+	}
 }
 
 template <typename T> inline void support(vec3<T> & result, const convex_solid<T> & cs, const vec3<T> & d) {
