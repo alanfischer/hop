@@ -9,7 +9,7 @@ is easy to run and check on a PC, and the same C++ an AmigaOS build would compil
 
 ## Results
 
-640 ticks of 16 ms (10 simulated seconds), `-O1`:
+640 ticks of 16 ms (10 simulated seconds), `-O1` but for the last line of each:
 
 | on a stock A1200 (estimate) | mean per tick | % of real time | median tick | worst tick |
 |---|---|---|---|---|
@@ -19,9 +19,11 @@ is easy to run and check on a PC, and the same C++ an AmigaOS build would compil
 | … and the push-out loop fixed | 155 ms | 10.3% | 1.03M cycles | 0.83 s |
 | … and edge CSOs | 153 ms | 10.5% | 1.03M cycles | 0.76 s |
 | … and cheaper builds, one-instruction divide | 146 ms | 11.0% | 0.96M cycles | 0.60 s |
+| … at `-O3 -fno-omit-frame-pointer` | 139 ms | 11.5% | 0.90M cycles | 0.58 s |
 | rotation off, GCC's multiply | 67 ms | 24% | | 0.24 s |
 | rotation off, one-instruction multiply | 52 ms | 31% | | 0.15 s |
 | … and one-instruction divide | 46 ms | 34.5% | 0.26M cycles | 0.11 s |
+| … at `-O3 -fno-omit-frame-pointer` | 43 ms | 37.2% | 0.24M cycles | 0.10 s |
 
 "Rotation off" is the same scene with every body's inertia cleared, so nothing
 spins. A fast-RAM card takes 25–40% off these times. `./build.sh profile` gives the
@@ -148,17 +150,17 @@ display DMA, and the data cache a 68030 has and a 68020 doesn't, aren't modelled
 
 ## Towards real time with rotation
 
-Open work, measured on emu at the state above (10 simulated seconds each, chip RAM
-model unless noted). A tick costs about the same whatever its length, once it's
-20 ms or more:
+Open work, measured on emu at the state above, at `-O3 -fno-omit-frame-pointer`
+(10 simulated seconds each, chip RAM model unless noted). A tick costs about the
+same whatever its length, once it's 20 ms or more:
 
 | physics tick | rotation on, per tick | % of real time | rotation off | % of real time |
 |---|---|---|---|---|
-| 16 ms (60 Hz) | 146 ms | 11% | 47 ms | 34% |
-| 20 ms (50 Hz) | 182 ms | 11% | 60 ms | 34% |
-| 33 ms (30 Hz) | 186 ms | 18% | 57 ms | 58% |
-| 50 ms (20 Hz) | 196 ms | 26% | 60 ms | 84% |
-| 50 ms, fast RAM | 127 ms | 39% | 34 ms | 145% |
+| 16 ms (60 Hz) | 139 ms | 11.5% | 43 ms | 37% |
+| 20 ms (50 Hz) | 174 ms | 11.5% | 55 ms | 36% |
+| 33 ms (30 Hz) | 177 ms | 19% | 53 ms | 63% |
+| 50 ms (20 Hz) | 186 ms | 27% | 55 ms | 91% |
+| 50 ms, fast RAM | 120 ms | 42% | 32 ms | 158% |
 
 So physics at 20–25 Hz, with the display interpolated between ticks, is the first
 step: rotation off is then about real time on a stock A1200. Rotation on is still
@@ -178,7 +180,7 @@ Levers, with guesses (none measured yet):
    octahedron/box three more, in a jammed tick). Also rotate each body's vertices
    once a tick, not per sweep. Perhaps 15–20%.
 2. **Build at `-O3 -fno-omit-frame-pointer`**, which works around the GCC bug
-   (below). Measured: 5% with rotation, 7% without (`-O2`: 2%).
+   (below). Done: 5% with rotation, 7% without (`-O2`: 2%), in the tables above.
 3. **Hot loops in assembly** (dot products and the support loops: one 64-bit sum,
    one shift), as the C64 port did. Perhaps 10–20%.
 4. **A 16-bit rotation scalar**, so rotation products take `muls.w` (about 28
@@ -197,8 +199,7 @@ estimate, not a measurement: a 68030 timing mode in emu (its data cache included
 would replace it.
 
 Suggested order: target a 68030/50 with 20–25 Hz physics; do lever 1 (helps every
-machine) and lever 2 (now just flags); then measure a slim scene for a stock
-A1200.
+machine) and lever 2 (done); then measure a slim scene for a stock A1200.
 
 ## GCC 13 miscompiles this
 
@@ -255,8 +256,9 @@ multiply. Every build takes the same path, so the cycle counts compare exactly
 | `-O2 -fno-omit-frame-pointer` | 144 ms | 45 ms |
 | `-O3 -fno-omit-frame-pointer` | 139 ms | 43 ms |
 
-The frame pointer costs next to nothing. `build.sh` still builds at `-O1`, and
-`./build.sh o2` still shows the bug.
+The frame pointer costs next to nothing, so `build.sh` builds at `-O3
+-fno-omit-frame-pointer` (`OPT=-O1 ./build.sh` for the old build), and `./build.sh o2`
+still shows the bug.
 
 Not yet reported to GCC, as far as found: a web search turned up no matching report
 (PR123853, also m68k wrong code, is a different bug about moves through `(An)+` and

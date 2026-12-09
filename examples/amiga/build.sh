@@ -12,6 +12,7 @@
 #                       models, and the functions and instructions they go on
 #   ./build.sh o2       the miscompile (see README.md): -O1 and -O2 against the host
 #
+# OPT sets the 68k build's optimization flags (default -O3 -fno-omit-frame-pointer).
 # FAST_MUL=0 builds with GCC's own fixed16 multiply and divide instead of
 # fast_fixed16_68020.h.
 set -e
@@ -24,12 +25,14 @@ command -v "$M68K_CXX" >/dev/null || { echo "$M68K_CXX not found (Ubuntu/Debian:
 mkdir -p "$OUT"
 
 INC="-I../../include -I.."
-# -O1: GCC 13 miscompiles this at -O2 and -Os (README.md). Hardware floating point,
+# -fno-omit-frame-pointer: without it GCC 13 miscompiles this at -O2, -O3 and -Os
+# (README.md); with it, -O3 is right and 5-7% faster than -O1. Hardware floating point,
 # though a stock A1200 has none: the toolchain's one libgcc is built for the FPU, and
 # soft-float code linked to it gets some float conversions wrong (README.md). Only the
 # scene's setup uses floating point; no FPU instruction runs inside a tick. Static, so
 # emu needs no dynamic loader.
 M68K_FLAGS="-std=c++17 -m68020 -static -g"
+OPT=${OPT:--O3 -fno-omit-frame-pointer}
 # fixed16's multiply and divide as one muls.l and one divs.l (fast_fixed16_68020.h);
 # FAST_MUL=0 for GCC's own.
 [ "${FAST_MUL:-1}" = 1 ] && M68K_FLAGS="$M68K_FLAGS -include fast_fixed16_68020.h -DHOP_FIXED16_MUL_RAW=fast_mul16 -DHOP_FIXED16_DIV_RAW=fast_div16"
@@ -57,7 +60,7 @@ if [ "$1" = o2 ]; then
 	exit
 fi
 
-$M68K_CXX $M68K_FLAGS -O1 $INC m68k_bench.cpp -o "$OUT/m68k_bench"
+$M68K_CXX $M68K_FLAGS $OPT $INC m68k_bench.cpp -o "$OUT/m68k_bench"
 
 if [ "$1" != profile ]; then
 	command -v qemu-m68k >/dev/null || { echo "qemu-m68k not found (Ubuntu/Debian: qemu-user)" >&2; exit 1; }
