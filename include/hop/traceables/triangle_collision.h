@@ -326,7 +326,7 @@ template <typename T, typename Q>
 inline bool mover_world_capsule(hop::solid<T, Q> * s, hop::shape<T, Q> * sh, const hop::vec3<T> & mover_pos,
                                 hop::vec3<T> & p1, hop::vec3<T> & p2, T & radius) {
 	hop::mat3<Q> Rm;
-	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(Rm, s, sh);
 	hop::vec3<T> base, off;
 	hop::mul(base, s->get_orientation(), sh->get_local_position());
 	hop::add(base, mover_pos);
@@ -469,7 +469,7 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T, Q> * s, 
 	if (type != hop::shape_type::box && type != hop::shape_type::convex_solid)
 		return false;
 	hop::mat3<Q> Rm, R;
-	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(Rm, s, sh);
 	hop::mul(R, Rt, Rm);
 	hop::vec3<T> world_base, base;
 	hop::mul(world_base, s->get_orientation(), sh->get_local_position());

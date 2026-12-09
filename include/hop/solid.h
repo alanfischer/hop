@@ -315,9 +315,12 @@ public:
 			d.data[8] = inv_inertia_.z;
 			d.data[1] = d.data[2] = d.data[3] = T {};
 			d.data[5] = d.data[6] = d.data[7] = T {};
+			// R·D scales R's columns by the inverse inertias: D's zeros make exact
+			// zero products, so these are the full product's bits.
 			mat3<T> rt, rd;
 			transpose(rt, orientation_);
-			mul(rd, orientation_, d);
+			for (int i = 0; i < 9; ++i)
+				rd.data[i] = orientation_.data[i] * d.data[(i / 3) * 4];
 			mul(inv_inertia_world_, rd, rt);
 		} else {
 			// R·D scales R's columns by the inverse inertias (a rotation in Q times values
@@ -610,6 +613,17 @@ private:
 template <typename T, typename Q> inline void solid<T, Q>::set_position(const vec3<T> & pos) {
 	set_position_direct(pos);
 	activate();
+}
+
+// A shape's world rotation, its solid's orientation times its own local rotation.
+// Most shapes have none, and the product by an identity is exact, so it is then a
+// copy: 27 multiplies saved, the same bits.
+template <typename T, typename Q>
+inline void world_rotation(mat3<Q> & R, const solid<T, Q> * s, const shape<T, Q> * sh) {
+	if (sh->is_rotated())
+		mul(R, s->get_orientation(), sh->get_local_rotation());
+	else
+		R.set(s->get_orientation());
 }
 
 } // namespace hop

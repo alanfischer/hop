@@ -535,8 +535,8 @@ void trace_rounded_convex_forward(collision<T, Q> & col, const segment<T> & seg,
 	const T radius = is_capsule ? sh1->get_capsule().radius : sh1->get_sphere().radius;
 	const vec3<T> & prim_origin = is_capsule ? sh1->get_capsule().origin : sh1->get_sphere().origin;
 	mat3<Q> Rc, R1;
-	mul(Rc, s2->get_orientation(), sh2->get_local_rotation());
-	mul(R1, s1->get_orientation(), sh1->get_local_rotation());
+	world_rotation(Rc, s2, sh2);
+	world_rotation(R1, s1, sh1);
 	vec3<T> D_world;
 	if (is_capsule)
 		mul(D_world, R1, sh1->get_capsule().direction);
@@ -561,8 +561,8 @@ void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg
 	const T radius = is_capsule ? sh2->get_capsule().radius : sh2->get_sphere().radius;
 	const vec3<T> & prim_origin = is_capsule ? sh2->get_capsule().origin : sh2->get_sphere().origin;
 	mat3<Q> Rc, R2;
-	mul(Rc, s1->get_orientation(), sh1->get_local_rotation());
-	mul(R2, s2->get_orientation(), sh2->get_local_rotation());
+	world_rotation(Rc, s1, sh1);
+	world_rotation(R2, s2, sh2);
 	vec3<T> D_world;
 	if (is_capsule)
 		mul(D_world, R2, sh2->get_capsule().direction);
@@ -588,7 +588,7 @@ template <typename T, typename Q>
 inline void rounded_contact_point(const solid<T, Q> * s, const shape<T, Q> * sh, const vec3<T> & lp,
                                   const vec3<T> & n, vec3<T> & out) {
 	mat3<Q> R;
-	mul(R, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(R, s, sh);
 	vec3<T> local_ref;
 	T radius;
 	if (sh->get_type() == shape_type::capsule) {
@@ -954,7 +954,7 @@ inline bool convex_face_core_closest(const convex_solid<T> & cs, const vec3<T> &
 template <typename T, typename Q> inline bool shape_world_rotation(mat3<Q> & R, const solid<T, Q> * s, const shape<T, Q> * sh) {
 	if (!s->is_oriented() && !sh->is_rotated())
 		return false;
-	mul(R, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(R, s, sh);
 	return R != mat3<Q>();
 }
 
@@ -1537,8 +1537,8 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
                                          bool discovery = false) {
 	using tr = scalar_traits<T>;
 	mat3<Q> R1, R2;
-	mul(R1, s1->get_orientation(), sh1->get_local_rotation());
-	mul(R2, s2->get_orientation(), sh2->get_local_rotation());
+	world_rotation(R1, s1, sh1);
+	world_rotation(R2, s2, sh2);
 	// Mover-relative bases (subtract seg.origin from each world base):
 	//   base1 − seg.origin = orientation1 · lp1
 	//   base2 − seg.origin = (s2.position − s1.position) + orientation2 · lp2
@@ -2447,7 +2447,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 		if (sa->get_type() == shape_type::sphere)
 			continue;  // one point however it is asked; nothing to clip
 		mat3<Q> Ra;
-		mul(Ra, a->get_orientation(), sa->get_local_rotation());
+		world_rotation(Ra, a, sa);
 		vec3<T> base_a;
 		mul(base_a, a->get_orientation(), sa->get_local_position());
 		for (int j = 0; j < nb && nscratch < scratch_cap; ++j) {
@@ -2455,7 +2455,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 			if (sb->get_type() == shape_type::sphere)
 				continue;
 			mat3<Q> Rb;
-			mul(Rb, b->get_orientation(), sb->get_local_rotation());
+			world_rotation(Rb, b, sb);
 			vec3<T> base_b;
 			mul(base_b, b->get_orientation(), sb->get_local_position());
 			add(base_b, rel);
@@ -2559,7 +2559,7 @@ void test_segment(collision<T, Q> & result, const segment<T> & seg, solid<T, Q> 
 		mat3<Q> R;
 		vec3<T> base;
 		if (solid_oriented) {
-			mul(R, s->get_orientation(), sh->get_local_rotation());
+			world_rotation(R, s, sh);
 			vec3<T> roff;
 			mul(roff, s->get_orientation(), sh->get_local_position());
 			add(base, s->get_position(), roff);
@@ -2761,7 +2761,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				add(iseg.origin, s2->get_position(), roff);
 				mul(iseg.direction, seg.direction, -tr::one());
 				mat3<Q> R;
-				mul(R, s1->get_orientation(), sh1->get_local_rotation());
+				world_rotation(R, s1, sh1);
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
 				add(tr_origin, seg.origin, roff);
@@ -2773,7 +2773,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				modify_scope = true;
 			} else if (sh2->get_type() == shape_type::traceable) {
 				mat3<Q> R;
-				mul(R, s2->get_orientation(), sh2->get_local_rotation());
+				world_rotation(R, s2, sh2);
 				vec3<T> tr_origin, roff;
 				mul(roff, s2->get_orientation(), lp2);
 				add(tr_origin, s2->get_position(), roff);
