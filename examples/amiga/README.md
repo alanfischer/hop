@@ -241,6 +241,55 @@ mode in emu (its data cache included) would replace it.
 Suggested order: target a 68030/50 with 20–25 Hz physics; look at the GJK sweeps;
 then measure a slim scene for a stock A1200.
 
+### Cheaper maths
+
+Two changes in the library, made for the A1200 but for every fixed-point build:
+
+1. **No world inertia for a sphere-like body.** When a body's inverse inertia is
+   the same on every axis (a sphere, a cube), its world inverse inertia is that
+   scalar whatever the orientation, so the 27 products a tick that rebuild it are
+   skipped and applying it is a scale. A quaternion already of unit length (its
+   squared length exactly one) skips its square root and divide, and `fixed8`'s
+   square root is its own 12-step loop rather than a call into `fixed12`'s. Float
+   and double keep the full products, so their results are unchanged. 1–1.5% a tick
+   on emu's chip-RAM model.
+2. **Fused sums of products** (`hop/math/fused.h`). Dot and cross products, matrix
+   and quaternion products, and `mixed.h`'s same-type dots add their products
+   exactly in a wide accumulator and round once, to nearest, instead of rounding
+   each. For `fixed8` that is a 32-bit sum of 16×16 products and one shift; for
+   `fixed16` on the 68020, `fast_fused16` keeps the 64-bit sum in two registers
+   (`muls.l` into a pair, `add.l`/`addx.l`) through the `HOP_FIXED16_FUSED` hook,
+   where GCC's own 64-bit arithmetic spilled to the stack.
+
+Measured on emu over 2,000 ticks, chip-RAM model, against the code before both:
+
+| bench | change per tick |
+|---|---|
+| `fixed8`, rotation on (`f8r`, the demo's) | −15.5% |
+| `fixed8`, rotation off | −2.4% |
+| `fixed16`, rotation on | +10.5% |
+| `fixed16`, rotation off | +0.7% |
+
+`fixed16`'s primitives are faster (dot −7%, cross −12%, matrix × vector −17%,
+quaternion product −10%; only quaternion to matrix is slower, +64%, about 0.3% of a
+tick), but its scene plays out differently: rounding to nearest keeps the spinning
+bodies' rate where truncation bled it away, so they hit more (30 normal solves a tick
+against 20). The hashes moved; the 68020's still equal the PC's in every mode.
+
+Accuracy improved with it, measured by `headless_scalars` against `double` over 60
+simulated seconds: a free body's spin in `fixed16` holds 102% of its rate where it
+held 80%, `fixed8`'s angle error is 141° where it was 180°, and a `fixed8` body
+settles 1.1 mm into the floor where it sank 3.2 mm. `fixed12`'s rate improves the
+same way (110% to 102%), but its angle error grew (29° to 67°): that is dominated
+by quantizing the angle turned in one tick, whose error swings from −1.6% to +1.1%
+with the spin rate, and the unfused build's rate had drifted to where the error
+happened to be smaller. A finer rotation scalar (`simulator<fixed12, fixed16>`) is
+still the way to spin accurately in `fixed12`.
+
+The C64 (`hop::lite`, `fixed8` and `fixed12`) is unchanged, cycle for cycle: its
+6502 multiply is a table lookup a product, which a wider sum would only slow, so
+`lite.h` keeps its sums written out.
+
 ## GCC 13 miscompiles this
 
 With Ubuntu's `g++-m68k-linux-gnu` (GCC 13.3), `-O2` and `-Os` builds go wrong from
@@ -324,7 +373,7 @@ stops the operating system and jumps to it, and from there it's the custom chips
 the scene. Wireframes, a static room and a HUD: real and simulated time, ticks a
 second, frames a second, the physics' and the drawing's cost, and, from tick 512, a
 hash of every body's position and orientation. It is the hash `m68k_bench` prints in
-`f8r` mode on a PC (`d8548094b7167d8f`), so the Amiga's run is bit-identical to the
+`f8r` mode on a PC (`4d94a74fbb0c0205`), so the Amiga's run is bit-identical to the
 PC's.
 
 Recorded in [FS-UAE](https://fs-uae.net) 3.1.66 in its cycle-exact mode, with the
@@ -332,8 +381,12 @@ AROS Kickstart replacement built into it (no Amiga ROM needed), 75 s each:
 
 | machine | physics, per tick | drawing, per frame | real time | frames a second |
 |---|---|---|---|---|
-| stock A1200: 68EC020 at 14 MHz, chip RAM only | 70–100 ms | 45 ms | 17–18% | 4.4–4.8 |
-| A1200 with a 68030 at 50 MHz and fast RAM | 40–50 ms | 23 ms | 30–32% | 7.8–8.3 |
+| stock A1200: 68EC020 at 14 MHz, chip RAM only | 58–116 ms | 44–45 ms | 19% | 5.0 |
+| A1200 with a 68030 at 50 MHz and fast RAM | 40–54 ms | 23 ms | 33% | 8.5 |
+
+Before the cheaper maths below, the same runs gave 17–18% and 4.4–4.8 frames a
+second on the stock machine, and 30–32% and 7.8–8.3 on the 68030: 14% and 9% more
+ticks in the same 68 s (685 against 601, and 1167 against 1071).
 
 A tick is 5/256 s (19.5 ms, `fixed8`'s nearest to 20 ms), so real time is a tick
 every 19.5 ms; the loop runs at most two ticks a frame and lets the rest go, so the
@@ -428,7 +481,9 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
   for every tick or, with `PROFILE_TICKS=lo-hi`, a range of them) and the same per
   tick; with `MULSTACK`, the call stack at every multiply.
 - `fast_fixed16_68020.h` — `fixed16`'s multiply as one `muls.l` and its divide as
-  one `divs.l`, through its `HOP_FIXED16_MUL_RAW` and `HOP_FIXED16_DIV_RAW` hooks.
+  one `divs.l`, through its `HOP_FIXED16_MUL_RAW` and `HOP_FIXED16_DIV_RAW` hooks,
+  and its fused sums of products (`fast_fused16`) in a register pair, through
+  `HOP_FIXED16_FUSED`.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
   instruction, calls per tick, multiplies by where they come from.
 - `build.sh` — builds and runs all of it.

@@ -880,8 +880,12 @@ private:
 		if (!hit.hit)
 			return false;
 		const bool j_moves_later = flip_ ? j < i : j > i;
+		// Spelt out rather than dot(), which fuses its sum in fixed point
+		// (hop/math/fused.h): its wide products would bypass a platform's fast
+		// multiply (the C64's table) where lite's own arithmetic uses it, and a sign
+		// test gains nothing from them.
 		if (hit.time == T {} &&
-		    (dot(d, hit.normal) >= T {} ||
+		    (d.x * hit.normal.x + d.y * hit.normal.y + d.z * hit.normal.z >= T {} ||
 		     (j_moves_later &&
 		      (vx_[i] - vx_[j]) * hit.normal.x + (vy_[i] - vy_[j]) * hit.normal.y + (vz_[i] - vz_[j]) * hit.normal.z >= T {}))) {
 			if (hit.depth > T {})

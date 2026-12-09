@@ -50,10 +50,16 @@ template <typename T> inline void mul(mat3<T> & r, const mat3<T> & m1, const mat
 	// Assumes &r != &m1 and &r != &m2 — callers must use a temp if needed.
 	for (int row = 0; row < 3; ++row) {
 		for (int col = 0; col < 3; ++col) {
-			r.data[row + col * 3] =
-			    m1.data[row + 0 * 3] * m2.data[0 + col * 3] +
-			    m1.data[row + 1 * 3] * m2.data[1 + col * 3] +
-			    m1.data[row + 2 * 3] * m2.data[2 + col * 3];
+			if constexpr (is_fixed_scalar_v<T>) {
+				using F = detail::fused<T>;
+				r.data[row + col * 3] = F::round(F::mul(m1.data[row + 0 * 3], m2.data[0 + col * 3]) +
+				                                 F::mul(m1.data[row + 1 * 3], m2.data[1 + col * 3]) +
+				                                 F::mul(m1.data[row + 2 * 3], m2.data[2 + col * 3]));
+			} else
+				r.data[row + col * 3] =
+				    m1.data[row + 0 * 3] * m2.data[0 + col * 3] +
+				    m1.data[row + 1 * 3] * m2.data[1 + col * 3] +
+				    m1.data[row + 2 * 3] * m2.data[2 + col * 3];
 		}
 	}
 }
@@ -61,9 +67,16 @@ template <typename T> inline void mul(mat3<T> & r, const mat3<T> & m1, const mat
 // r = m * v. Safe to call with &r == &v.
 template <typename T> inline void mul(vec3<T> & r, const mat3<T> & m, const vec3<T> & v) {
 	T vx = v.x, vy = v.y, vz = v.z;  // snapshot — r and v may alias
-	r.x = m.data[0 + 0 * 3] * vx + m.data[0 + 1 * 3] * vy + m.data[0 + 2 * 3] * vz;
-	r.y = m.data[1 + 0 * 3] * vx + m.data[1 + 1 * 3] * vy + m.data[1 + 2 * 3] * vz;
-	r.z = m.data[2 + 0 * 3] * vx + m.data[2 + 1 * 3] * vy + m.data[2 + 2 * 3] * vz;
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		r.x = F::round(F::mul(m.data[0 + 0 * 3], vx) + F::mul(m.data[0 + 1 * 3], vy) + F::mul(m.data[0 + 2 * 3], vz));
+		r.y = F::round(F::mul(m.data[1 + 0 * 3], vx) + F::mul(m.data[1 + 1 * 3], vy) + F::mul(m.data[1 + 2 * 3], vz));
+		r.z = F::round(F::mul(m.data[2 + 0 * 3], vx) + F::mul(m.data[2 + 1 * 3], vy) + F::mul(m.data[2 + 2 * 3], vz));
+	} else {
+		r.x = m.data[0 + 0 * 3] * vx + m.data[0 + 1 * 3] * vy + m.data[0 + 2 * 3] * vz;
+		r.y = m.data[1 + 0 * 3] * vx + m.data[1 + 1 * 3] * vy + m.data[1 + 2 * 3] * vz;
+		r.z = m.data[2 + 0 * 3] * vx + m.data[2 + 1 * 3] * vy + m.data[2 + 2 * 3] * vz;
+	}
 }
 
 // r = transpose(m). Safe to call with &r == &m.

@@ -35,7 +35,7 @@ M68K_FLAGS="-std=c++17 -m68020 -static -g"
 OPT=${OPT:--O3 -fno-omit-frame-pointer}
 # fixed16's multiply and divide as one muls.l and one divs.l (fast_fixed16_68020.h);
 # FAST_MUL=0 for GCC's own.
-[ "${FAST_MUL:-1}" = 1 ] && M68K_FLAGS="$M68K_FLAGS -include fast_fixed16_68020.h -DHOP_FIXED16_MUL_RAW=fast_mul16 -DHOP_FIXED16_DIV_RAW=fast_div16"
+[ "${FAST_MUL:-1}" = 1 ] && M68K_FLAGS="$M68K_FLAGS -include fast_fixed16_68020.h -DHOP_FIXED16_MUL_RAW=fast_mul16 -DHOP_FIXED16_DIV_RAW=fast_div16 -DHOP_FIXED16_FUSED=fast_fused16"
 $CXX -std=c++17 -O2 $INC m68k_bench.cpp -o "$OUT/host_bench"
 
 # Compares a 68k build with the host's, both scene variants.

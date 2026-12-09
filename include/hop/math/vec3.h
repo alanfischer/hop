@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/math/fused.h>
 #include <hop/scalar_traits.h>
 
 #include <cstdint>
@@ -190,11 +191,23 @@ template <typename T> inline void madd(vec3<T> & r, T c, const vec3<T> & a) {
 	r.z = r.z * c + a.z;
 }
 
-template <typename T> inline T length_squared(const vec3<T> & v) { return v.x * v.x + v.y * v.y + v.z * v.z; }
+// In a fixed-point type this and the other sums of products below are fused: rounded
+// once, not once a product (hop/math/fused.h).
+template <typename T> inline T length_squared(const vec3<T> & v) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		return F::round(F::mul(v.x, v.x) + F::mul(v.y, v.y) + F::mul(v.z, v.z));
+	} else
+		return v.x * v.x + v.y * v.y + v.z * v.z;
+}
 
 template <typename T> inline T length_squared(const vec3<T> & a, const vec3<T> & b) {
 	T dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-	return dx * dx + dy * dy + dz * dz;
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		return F::round(F::mul(dx, dx) + F::mul(dy, dy) + F::mul(dz, dz));
+	} else
+		return dx * dx + dy * dy + dz * dz;
 }
 
 namespace detail {
@@ -280,12 +293,28 @@ template <typename T> inline T guard_length(const vec3<T> & v) { return scalar_t
 // component under ~0.004.
 template <typename T> inline bool is_zero(const vec3<T> & v) { return v.x == T {} && v.y == T {} && v.z == T {}; }
 
-template <typename T> inline T dot(const vec3<T> & a, const vec3<T> & b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+template <typename T> inline T dot(const vec3<T> & a, const vec3<T> & b) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		return F::round(F::mul(a.x, b.x) + F::mul(a.y, b.y) + F::mul(a.z, b.z));
+	} else
+		return a.x * b.x + a.y * b.y + a.z * b.z;
+}
 
 template <typename T> inline void cross(vec3<T> & r, const vec3<T> & a, const vec3<T> & b) {
-	r.x = a.y * b.z - a.z * b.y;
-	r.y = a.z * b.x - a.x * b.z;
-	r.z = a.x * b.y - a.y * b.x;
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		// r may alias a or b, so they are read first; each sum is finished before the
+		// next is started, which keeps a narrow CPU's registers for one at a time.
+		const T ax = a.x, ay = a.y, az = a.z, bx = b.x, by = b.y, bz = b.z;
+		r.x = F::round(F::mul(ay, bz) - F::mul(az, by));
+		r.y = F::round(F::mul(az, bx) - F::mul(ax, bz));
+		r.z = F::round(F::mul(ax, by) - F::mul(ay, bx));
+	} else {
+		r.x = a.y * b.z - a.z * b.y;
+		r.y = a.z * b.x - a.x * b.z;
+		r.z = a.x * b.y - a.y * b.x;
+	}
 }
 
 #if defined(__GNUC__) || defined(__clang__)

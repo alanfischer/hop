@@ -16,7 +16,8 @@
 //
 // When every type involved is the same, each one is exactly the plain expression in
 // that type (a * b, a / b, a0 * b0 + a1 * b1 + a2 * b2), so a simulator<T, T> computes
-// the same bits it always has. Otherwise, between fixed-point types the work is
+// what the rest of hop computes; in a fixed-point type that sum is fused (rounded once,
+// hop/math/fused.h), as dot and cross are. Otherwise, between fixed-point types the work is
 // done on the raw integers at full width and rounded to nearest (ties toward +∞)
 // once at the end, so a mixed product is as good as the result type allows and the
 // same on every platform. With a floating-point type in the mix it goes through
@@ -197,7 +198,10 @@ template <typename To, typename A, typename B> inline To div_as(A a, B b) {
 
 // a0·b0 + a1·b1 + a2·b2, accumulated at full width and rounded once into To.
 template <typename To, typename A, typename B> inline To dot3_as(A a0, B b0, A a1, B b1, A a2, B b2) {
-	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
+	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B> && is_fixed_scalar_v<To>) {
+		using F = detail::fused<To>;
+		return F::round(F::mul(a0, b0) + F::mul(a1, b1) + F::mul(a2, b2));
+	} else if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
 		return a0 * b0 + a1 * b1 + a2 * b2;
 	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>) {
 		constexpr int s = A::bits + B::bits - To::bits;
@@ -215,7 +219,10 @@ template <typename To, typename A, typename B> inline To dot3_as(A a0, B b0, A a
 
 // a0·b0 + a1·b1, likewise.
 template <typename To, typename A, typename B> inline To dot2_as(A a0, B b0, A a1, B b1) {
-	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
+	if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B> && is_fixed_scalar_v<To>) {
+		using F = detail::fused<To>;
+		return F::round(F::mul(a0, b0) + F::mul(a1, b1));
+	} else if constexpr (std::is_same_v<To, A> && std::is_same_v<To, B>)
 		return a0 * b0 + a1 * b1;
 	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<A> && is_fixed_scalar_v<B>) {
 		constexpr int s = A::bits + B::bits - To::bits;
