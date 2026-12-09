@@ -383,12 +383,13 @@ CPU's part of a frame (the blitter draws the lines while the physics runs):
 
 | machine | physics, per tick | drawing, per frame | real time | frames a second |
 |---|---|---|---|---|
-| stock A1200: 68EC020 at 14 MHz, chip RAM only | 68 ms | 30 ms | 23% | 6.0 |
-| A1200 with a 68030 at 50 MHz and fast RAM | 43 ms | 14.5 ms | 38% | 9.9 |
+| stock A1200: 68EC020 at 14 MHz, chip RAM only | 56 ms | 30 ms | 27% | 7.0 |
+| A1200 with a 68030 at 50 MHz and fast RAM | 32 ms | 14.4 ms | 49% | 12.6 |
 
-Before the profile-guided physics and the blitter queue below, the same runs gave 19%
-and 5.0 frames a second on the stock machine (741 ticks in the first 73.9 s, against
-889 now), and 33% and 8.5 on the 68030. Before the cheaper maths below, 17–18% and
+Before the face-plane early out below, the same runs gave 23% and 6.0 frames a second
+on the stock machine (889 ticks in the first 74 s, against 1,043 now), and 38% and 9.9
+on the 68030. Before the profile-guided physics and the blitter queue, 19% and 5.0 on
+the stock machine (741 ticks), and 33% and 8.5 on the 68030. Before the cheaper maths below, 17–18% and
 4.4–4.8 frames a second on the stock machine, and 30–32% and 7.8–8.3 on the 68030.
 
 A tick is 5/256 s (19.5 ms, `fixed8`'s nearest to 20 ms), so real time is a tick
@@ -450,10 +451,32 @@ Taking them apart on the stock machine (FS-UAE, run means):
 | 2 and 3, physics at `-O2` | 81.6 ms | 30.3 ms | 20% | 5.1 |
 | … physics at `-O3` | 76.6 ms | 30.2 ms | 21% | 5.4 |
 | … and PGO | 68.3 ms | 30.1 ms | 23% | 6.0 |
+| … and the face-plane early out | 55.9 ms | 30.2 ms | 27% | 7.0 |
 
 The first line's physics is worked out from its tick count, frame count and drawing
 time, as its HUD showed only one-second averages. Drawing a frame costs a third less,
 and the physics about 6% more, from sharing chip RAM with the blitter.
+
+### A face-plane early out for sphere and capsule against a convex
+
+The scene's small octahedron has a sphere on a spring to it, so the broadphase pairs
+them nearly every tick while they are well apart. hop sweeps a sphere or capsule
+against a convex by conservative advancement, with an exact closest point when one of
+the convex's faces holds it and GJK when an edge or a vertex does; for a sphere off
+to the octahedron's side, that is GJK, about six calls a tick at a square root an
+iteration. A probe of `m68k_bench` showed two to three such sweeps a tick that
+could never hit, holding 96% of the GJK calls the convex sweeps made.
+
+Now `trace_pair_gjk` first measures the core (the sphere's centre or the capsule's
+segment) against each face plane: a face plane's distance is a lower bound on the
+distance to the convex, and the sweep only translates, so if one face's distance
+clears the radii, the motion (the sum of its components, which a small motion can't
+round to zero as `fixed8` rounds a length) and twice the contact tolerance, it returns
+the sweep's clean miss without running it. It is the same answer the sweep gives, so
+every hash is unchanged (`fixed8`, `fixed16` and `float`, with and without rotation,
+at 16, 20 and 60 ms ticks). On emu's chip-RAM model it took a 20 ms tick from 1.17M
+cycles to 0.91M (−22%), and on the stock machine in FS-UAE the physics from 68.3 ms a
+tick to 55.9 ms.
 
 ### How it's built
 
