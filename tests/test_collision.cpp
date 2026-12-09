@@ -1549,6 +1549,53 @@ template <typename T> static void test_traceable_orientation(const char * label)
 	printf("OK\n");
 }
 
+// A shape keeps its convex rotated for the orientation it was last swept at
+// (shape::rotated_convex). Changing the convex must drop that: a rotated cube swept
+// onto a box, grown with set_convex_solid and swept again, hits where a fresh shape
+// of the grown cube does, bit for bit.
+template <typename T> static void test_rotated_convex_cache(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  rotated_convex_cache[%s]: ", label);
+	auto floor = std::make_shared<solid<T>>();
+	floor->set_infinite_mass();
+	floor->add_shape(std::make_shared<shape<T>>(
+	    aa_box<T>(vec3<T>(-tr::from_int(10), -tr::from_int(10), -tr::one()), vec3<T>(tr::from_int(10), tr::from_int(10), T {}))));
+
+	mat3<T> Rz45;
+	set_mat3_from_axis_angle(Rz45, vec3<T>(T {}, T {}, tr::one()), tr::pi() * tr::quarter());
+	auto make_mover = [&](T half) {
+		auto m = std::make_shared<solid<T>>();
+		m->add_shape(std::make_shared<shape<T>>(make_convex_cube<T>(half)));
+		m->set_position(vec3<T>(T {}, T {}, tr::from_int(5)));
+		m->set_orientation(Rz45);
+		return m;
+	};
+	segment<T> seg;
+	seg.origin = { T {}, T {}, tr::from_int(5) };
+	seg.direction = { T {}, T {}, -tr::from_int(6) };
+	auto sweep = [&](solid<T> * m) {
+		collision<T> r;
+		r.time = tr::one();
+		hop::test_solid(r, m, seg, floor.get(), tr::from_milli(1), T {}, true);
+		return r;
+	};
+
+	auto mover = make_mover(tr::one());
+	shape<T> * cube = mover->get_shapes()[0].get();
+	const collision<T> small = sweep(mover.get());
+	assert(cube->get_rotated_convex().valid); // the sweep took the cached path
+	cube->set_convex_solid(make_convex_cube<T>(tr::from_int(2)));
+	const collision<T> grown = sweep(mover.get());
+	auto fresh = make_mover(tr::from_int(2));
+	const collision<T> want = sweep(fresh.get());
+	printf("t=%.3f then %.3f (fresh %.3f) ", tr::to_float(small.time), tr::to_float(grown.time), tr::to_float(want.time));
+	assert(approx(tr::to_float(small.time), 4.0f / 6.0f, 0.01f));
+	assert(grown.time == want.time);
+	assert(grown.normal.x == want.normal.x && grown.normal.y == want.normal.y && grown.normal.z == want.normal.z);
+	assert(approx(tr::to_float(grown.time), 3.0f / 6.0f, 0.01f));
+	printf("OK\n");
+}
+
 template <typename T> static void test_ray_traceable_floor(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  ray_traceable_floor[%s]: ", label);
@@ -1737,6 +1784,7 @@ template <typename T> static void test_far_rounded_trace(const char * label) {
 template <typename T> static void run_all_tests(const char * label) {
 	printf(" [%s]\n", label);
 	test_box_stack<T>(label);
+	test_rotated_convex_cache<T>(label);
 	test_sphere_floor_bounce<T>(label);
 	test_bounce_energy_conservation<T>(label);
 	test_corner_bounce_energy_conservation<T>(label);

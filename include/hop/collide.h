@@ -1239,26 +1239,41 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 		return;
 	}
 
-	// convex_solid
-	const convex_solid<T> & cs = sh->get_convex_solid();
-	ensure_vertices(cs);
-	for (const auto & v : cs.vertices) {
+	// convex_solid: rotated once for each orientation (shape::rotated_convex), then
+	// placed at `base`, the same bits as rotating every time.
+	auto & rc = sh->get_rotated_convex();
+	if (!rc.valid || rc.by != R) {
+		const convex_solid<T> & cs = sh->get_convex_solid();
+		ensure_vertices(cs);
+		ensure_edges(cs);
+		rc.verts.clear();
+		rc.normals.clear();
+		rc.edges.clear();
+		for (const auto & v : cs.vertices) {
+			vec3<T> w;
+			mul(w, R, v);
+			rc.verts.push_back(w);
+		}
+		for (const auto & p : cs.planes) {
+			vec3<T> n;
+			mul(n, R, p.normal);
+			rc.normals.push_back(n);
+		}
+		for (const auto & e : cs.edges) {
+			vec3<T> w;
+			mul(w, R, e);
+			rc.edges.push_back(w);
+		}
+		rc.by = R;
+		rc.valid = true;
+	}
+	for (const auto & v : rc.verts) {
 		vec3<T> w;
-		mul(w, R, v);
-		add(w, base);
+		add(w, v, base);
 		wp.verts.push_back(w);
 	}
-	for (const auto & p : cs.planes) {
-		vec3<T> n;
-		mul(n, R, p.normal);
-		wp.normals.push_back(n);
-	}
-	ensure_edges(cs);
-	for (const auto & e : cs.edges) {
-		vec3<T> w;
-		mul(w, R, e);
-		wp.edges.push_back(w);
-	}
+	wp.normals.assign(rc.normals.begin(), rc.normals.end());
+	wp.edges.assign(rc.edges.begin(), rc.edges.end());
 }
 
 // Coincident planes are common in a CSO build (a box edge direction crossed with the
