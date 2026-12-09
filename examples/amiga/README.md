@@ -377,21 +377,23 @@ hash of every body's position and orientation. It is the hash `m68k_bench` print
 PC's.
 
 Recorded in [FS-UAE](https://fs-uae.net) 3.1.66 in its cycle-exact mode, with the
-AROS Kickstart replacement built into it (no Amiga ROM needed), 75 s each:
+AROS Kickstart replacement built into it (no Amiga ROM needed), about 75 s each. The
+physics and drawing columns are the HUD's means over the whole run; drawing is the
+CPU's part of a frame (the blitter draws the lines while the physics runs):
 
 | machine | physics, per tick | drawing, per frame | real time | frames a second |
 |---|---|---|---|---|
-| stock A1200: 68EC020 at 14 MHz, chip RAM only | 58–116 ms | 44–45 ms | 19% | 5.0 |
-| A1200 with a 68030 at 50 MHz and fast RAM | 40–54 ms | 23 ms | 33% | 8.5 |
+| stock A1200: 68EC020 at 14 MHz, chip RAM only | 68 ms | 30 ms | 23% | 6.0 |
+| A1200 with a 68030 at 50 MHz and fast RAM | 43 ms | 14.5 ms | 38% | 9.9 |
 
-Before the cheaper maths below, the same runs gave 17–18% and 4.4–4.8 frames a
-second on the stock machine, and 30–32% and 7.8–8.3 on the 68030: 14% and 9% more
-ticks in the same 68 s (685 against 601, and 1167 against 1071).
+Before the profile-guided physics and the blitter queue below, the same runs gave 19%
+and 5.0 frames a second on the stock machine (741 ticks in the first 73.9 s, against
+889 now), and 33% and 8.5 on the 68030. Before the cheaper maths below, 17–18% and
+4.4–4.8 frames a second on the stock machine, and 30–32% and 7.8–8.3 on the 68030.
 
 A tick is 5/256 s (19.5 ms, `fixed8`'s nearest to 20 ms), so real time is a tick
 every 19.5 ms; the loop runs at most two ticks a frame and lets the rest go, so the
-scene runs in slow motion rather than falling behind. The physics range is the HUD's
-one-second averages over the run.
+scene runs in slow motion rather than falling behind.
 
 The 68030 is only 1.7–2× the stock machine although its clock is 3.5× faster. Fast
 RAM and the 68030's data cache should help more than that, so this may be FS-UAE's
@@ -399,12 +401,59 @@ RAM and the 68030's data cache should help more than that, so this may be FS-UAE
 difference): the estimate above, of 30 ms a tick on a 68030/50, came from scaling
 emu's cycle counts by the clock. Real hardware would settle it.
 
-Drawing: the blitter clears the back buffer while the CPU projects about 200
-vertices, then draws 276 line segments a frame in its line mode, one blit per
-bitplane a line's colour sets. The CPU's setup of each blit and the blitter's
-pixels cost about the same; skipping the clipping for lines already on the screen
+Drawing: the blitter clears the back buffer while the CPU projects about 140
+vertices, then draws about 200 line segments a frame in its line mode, one blit per
+bitplane a line's colour sets. Skipping the clipping for lines already on the screen
 and setting up each line once for all its planes took 52 ms to 45 ms on the stock
 machine. Physics is the limit either way.
+
+### Profile-guided physics, and the blitter queue
+
+On emu's chip-RAM model the demo's physics (`m68k_bench 1000 20 f8r`) is half
+waiting on memory: 52% of a tick is the 68020's own cycles, 30% instruction-cache
+misses (its cache is 256 bytes, and the code a tick runs is tens of kilobytes) and 18%
+data accesses. The misses are spread thin: by source line, the hottest are the
+multiplies themselves, and the support loop over a convex's vertices is under 1%. So
+a few loops in assembly wouldn't help much; the layout of all of it would.
+
+1. **Profile-guided optimization (PGO).** `physics.cpp` is now its own translation
+   unit, built at `-O3` with GCC's profile of itself: `build.sh` compiles it with
+   `-fprofile-generate` for Linux/m68k, runs it under qemu-m68k for the demo's own
+   1,500 ticks (`pgo_train.cpp`, which prints the tick-512 hash: the same), and
+   compiles it again for the Amiga with `-fprofile-use`. GCC then inlines and lays out
+   the hot paths together and compiles the cold ones for size. It is an ordinary
+   compile from the same source, regenerated on every build; nothing is done to the
+   binary afterwards. On `m68k_bench` it took the chip-RAM model's mean tick from
+   1.34M cycles to 1.15M (−14%), and a profile trained on 60 ms ticks still gave −13%
+   on 20 ms ones, so it isn't tuned to one run. It is tuned to the scene and the
+   number type, though: the same profile made `fixed16`, which the training never
+   ran, 30% slower. Another scene needs its own training run. The drawing stays at
+   `-O2` in its own translation unit (see the `-O3` crash below).
+2. **The blitter queue.** The CPU used to wait for the blitter before each line's
+   blit. Now it works out every blit of a frame into a queue and goes back to the
+   physics; the blitter's interrupt (level 3, installed at the vector base, which
+   `start.s` reads through exec's `Supervisor()`) starts each next blit, and the
+   frame's last entry writes its copper list. The CPU draws the next frame only once
+   that one has been shown since a vertical blank. The overlap gained less than
+   hoped: the blitter's own share was small, and while it runs it takes most of chip
+   RAM's time, which on a stock A1200 holds the CPU's code and data too.
+3. **Less to draw.** The HUD is written into the room's plane, which no frame clears,
+   once a second instead of into every frame. The spheres and capsules are drawn with
+   8-point arcs, not 12-point, and a sphere's outline is an octagon, not a 16-gon:
+   about 140 vertices to project and 200 lines a frame instead of 190 and 276.
+
+Taking them apart on the stock machine (FS-UAE, run means):
+
+| build | physics, per tick | drawing, per frame | real time | frames a second |
+|---|---|---|---|---|
+| before | about 77 ms | 45 ms | 19% | 5.0 |
+| 2 and 3, physics at `-O2` | 81.6 ms | 30.3 ms | 20% | 5.1 |
+| … physics at `-O3` | 76.6 ms | 30.2 ms | 21% | 5.4 |
+| … and PGO | 68.3 ms | 30.1 ms | 23% | 6.0 |
+
+The first line's physics is worked out from its tick count, frame count and drawing
+time, as its HUD showed only one-second averages. Drawing a frame costs a third less,
+and the physics about 6% more, from sharing chip RAM with the blitter.
 
 ### How it's built
 
@@ -427,9 +476,11 @@ and 0x230000, and taking every longword that differs by exactly that: `ld -q`'s
 relocation records left out references to the linker script's own symbols, and the
 first version's bss clearing wiped AROS's memory.
 
-The default is `-O2`. A `-O3` build with timing instrumentation crashed in the line
-drawing (a write to address 0x2a, then an illegal instruction) where `-O1` and `-O2`
-ran; the clean `-O3` build runs, and the cause wasn't found.
+The physics (`physics.cpp`) is built at `-O3` with profile-guided optimization
+(above; `PGO=0` without it, and without it anyway when there is no qemu-m68k), the
+rest at `-O2`. A `-O3` build of the whole program with timing instrumentation crashed
+in the line drawing (a write to address 0x2a, then an illegal instruction) where
+`-O1` and `-O2` ran; the clean `-O3` build runs, and the cause wasn't found.
 
 ```bash
 cd bare
@@ -439,8 +490,12 @@ cd bare
 ```
 
 `amiga_emu.cpp` runs the image on Musashi without the chips (the blitter's clear
-emulated, the rest ignored), for checking the program's own code: exceptions
-reported with their offset in the image, and a PPM of every tenth frame.
+emulated, its lines not drawn, every blit finished at once with its interrupt), in
+user mode as from the boot block, for checking the program's own code: exceptions
+reported with their offset in the image, a PPM of every tenth frame, and with
+`PROFILE=<file>` Musashi's cycles at every address, for `profile.py functions` with
+`build/bounce_0.elf` (zero-wait timings: no chip RAM, no DMA). It is built from the
+Musashi that `../build.sh profile` configures.
 
 ## Building
 
@@ -487,7 +542,9 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
   instruction, calls per tick, multiplies by where they come from.
 - `build.sh` — builds and runs all of it.
-- `bare/` — the scene on an emulated A1200: `bounce_amiga.cpp` (scene, drawing, HUD),
-  `rt.cpp`, `softfloat.h` and `start.s` (the runtime), `boot.s` and `mkadf.py` (the
-  boot block and the disk image), `link.ld`, the two FS-UAE configurations,
+- `bare/` — the scene on an emulated A1200: `physics.cpp` and `physics.h` (the
+  simulator and the scene), `pgo_train.cpp` (its training run for PGO),
+  `bounce_amiga.cpp` (drawing, the blitter queue, HUD), `rt.cpp`, `softfloat.h` and
+  `start.s` (the runtime, the blitter interrupt), `boot.s` and `mkadf.py` (the boot
+  block and the disk image), `link.ld`, the two FS-UAE configurations,
   `amiga_emu.cpp` and `test_softfloat.cpp`.

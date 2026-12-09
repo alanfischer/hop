@@ -1,11 +1,13 @@
 // bounce_amiga.cpp — the bounce scene (scenes::build_bounce) on hop's full simulator in
-// fixed8, positions and rotation both, drawn in wireframe on a bare Amiga: no
-// operating system once boot.s has loaded it, just the custom chips.
+// fixed8, positions and rotation both (physics.cpp), drawn in wireframe on a bare
+// Amiga: no operating system once boot.s has loaded it, just the custom chips.
 //
 // Display: 320×256 PAL low resolution, 4 bitplanes. Three are redrawn every frame,
 // double-buffered with two copper lists; the fourth holds the room, drawn once. The
-// blitter clears the back buffer while the CPU projects the vertices, then draws the
-// lines in its line mode while the CPU sets up the next one.
+// blitter clears the back buffer while the CPU projects the vertices. The CPU then
+// works out every line's blit into a queue, and goes back to the physics: the blitter
+// draws the queue's lines in its line mode, starting each from its interrupt, and
+// shows the frame when it is done.
 //
 // Time: CIA-A's time-of-day counter counts vertical blanks (50 a second on PAL) with no
 // interrupt or CPU help, so it is real time however long a tick takes; CIA-B's counts
@@ -20,24 +22,24 @@
 #include <cstdint>
 #include <cstring>
 
-#include "scenes.h"
+#include "physics.h"
 
 extern "C" void rt_heap(char * begin, char * end);
+extern "C" uint32_t get_vbr(const uint8_t * exec);
+extern "C" void blit_irq();
+extern "C" void blit_next();
 extern char __bss_start[], _end[];
 extern void (*__init_array_start[])();
 extern void (*__init_array_end[])();
 
 namespace {
 
-using T = hop::fixed8;
-using Sim = hop::simulator<T>;
-
 // --- the custom chips ---
 
 inline volatile uint16_t & reg(unsigned off) { return *reinterpret_cast<volatile uint16_t *>(0xdff000u + off); }
 inline volatile uint32_t & reg32(unsigned off) { return *reinterpret_cast<volatile uint32_t *>(0xdff000u + off); }
 enum : unsigned {
-	DMACONR = 0x002, INTREQR = 0x01e, BLTCON0 = 0x040, BLTCON1 = 0x042, BLTAFWM = 0x044, BLTALWM = 0x046,
+	DMACONR = 0x002, INTENAR = 0x01c, INTREQR = 0x01e, BLTCON0 = 0x040, BLTCON1 = 0x042, BLTAFWM = 0x044, BLTALWM = 0x046,
 	BLTCPT = 0x048, BLTAPT = 0x050, BLTDPT = 0x054, BLTSIZE = 0x058, BLTCMOD = 0x060, BLTBMOD = 0x062,
 	BLTAMOD = 0x064, BLTDMOD = 0x066, BLTBDAT = 0x072, BLTADAT = 0x074, COP1LC = 0x080, COPJMP1 = 0x088, DMACON = 0x096,
 	INTENA = 0x09a, INTREQ = 0x09c, COLOR00 = 0x180,
@@ -160,16 +162,49 @@ void line_setup() {
 	reg(BLTDMOD) = ROW;
 }
 
+// --- the blitter queue ---
+//
+// Each line is a blit a plane, worked out by the CPU into this queue. The blitter's
+// interrupt (level 3, on finishing a blit) starts the next, so the CPU runs the physics
+// while the blitter draws; the last entry of a frame shows it. The registers every line
+// shares (line_setup) are set while the queue is empty. The CPU fills the queue before
+// starting it: while the blitter runs it takes most of chip RAM's time, and on a stock
+// A1200 the CPU's code and data are all there.
+
+struct blit {
+	uint16_t con0, con1, amod, bmod; // con0 0: show a frame, the copper list at cpt
+	uint32_t cpt, apt;
+	uint16_t size;
+};
+constexpr int queue_max = 1024; // a frame needs about 400
+blit queue[queue_max];
+volatile int q_head, q_tail; // the next to start, and the next free
+volatile bool blitting;      // one of the queue's blits is running
+
+// A frame's blits are queued while the blitter is idle, and start together (start_queue).
+void push(const blit & b) {
+	if (q_tail == queue_max) return; // can't happen with this scene; a line is dropped
+	queue[q_tail] = b;
+	q_tail = q_tail + 1;
+}
+
+void start_queue() {
+	reg(INTENA) = 0x0040; // hold the blitter's interrupt
+	blit_next();
+	reg(INTENA) = 0xc040;
+}
+
+bool queue_idle() { return !blitting && q_head == q_tail; }
+
 // --- drawing ---
 
 uint8_t * target; // the back buffer's first plane
 
-// A line in colour c (1 to 7), clipped to the screen (Cohen–Sutherland) and drawn by
-// the blitter in line mode (the Hardware Reference Manual's recipe) into each plane whose
-// bit c sets: it steps along the longer axis one pixel a cycle, ORing each into the plane,
-// while the CPU goes on to the next line. The CPU's share is what costs here, a few
-// hundred lines a frame, so the work common to the planes is done once and a line
-// already on the screen skips the clipping.
+// A line in colour c (1 to 7), clipped to the screen (Cohen–Sutherland) and queued for
+// the blitter in line mode (the Hardware Reference Manual's recipe), a blit for each
+// plane whose bit c sets: it steps along the longer axis one pixel a cycle, ORing each
+// into the plane. The work common to the planes is done once, and a line already on
+// the screen skips the clipping.
 int outcode(int x, int y) { return (x < 0) | (x >= W) << 1 | (y < 0) << 2 | (y >= H) << 3; }
 
 void line(int x0, int y0, int x1, int y1, int c) {
@@ -204,21 +239,17 @@ void line(int x0, int y0, int x1, int y1, int c) {
 	const uint16_t shift = uint16_t((x0 & 15) << 12);
 	const uint16_t size = uint16_t((dmax + 1) << 6 | 2);
 	uint8_t * start = target + (y0 << 5) + (y0 << 3) + ((x0 >> 3) & ~1);
-	bool first = true;
+	blit b;
+	b.con0 = uint16_t(shift | 0x0bca); // A, C and D; D = A·B + ¬A·C
+	b.con1 = uint16_t(shift | (err < 0 ? 0x40 : 0) | oct << 2 | 1);
+	b.amod = uint16_t(4 * (dmin - dmax));
+	b.bmod = uint16_t(4 * dmin);
+	b.apt = uint32_t(int32_t(err)); // the blitter's running error: set again each time
+	b.size = size;
 	for (int p = 0; p < DEPTH; ++p, start += PLANE) {
 		if (!(c >> p & 1)) continue;
-		wait_blitter();
-		reg(BLTCON0) = uint16_t(shift | 0x0bca); // A, C and D; D = A·B + ¬A·C
-		reg(BLTCON1) = uint16_t(shift | (err < 0 ? 0x40 : 0) | oct << 2 | 1);
-		if (first) { // the modulos stay as they are for the next plane
-			reg(BLTAMOD) = uint16_t(4 * (dmin - dmax));
-			reg(BLTBMOD) = uint16_t(4 * dmin);
-			first = false;
-		}
-		reg32(BLTCPT) = uint32_t(reinterpret_cast<uintptr_t>(start));
-		reg32(BLTDPT) = uint32_t(reinterpret_cast<uintptr_t>(start));
-		reg32(BLTAPT) = uint32_t(int32_t(err)); // the blitter's running error: set again each time
-		reg(BLTSIZE) = size;
+		b.cpt = uint32_t(reinterpret_cast<uintptr_t>(start)); // and D
+		push(b);
 	}
 }
 
@@ -250,8 +281,8 @@ const uint8_t glyphs[][7] = {
 
 int8_t glyph_of[128]; // glyphs' index by character, -1 for none
 
-// Text in colour 1, plane 0 only: a third of the work of white. The CPU writes it
-// once the blitter has finished the lines.
+// Text in one plane, at target: the room's, which is drawn once, so the HUD is written
+// only when it changes (once a second). Nothing of the room is in its rows.
 void text(int x, int y, const char * s) {
 	for (; *s; ++s, x += 6) {
 		const int g = glyph_of[*s & 127];
@@ -317,10 +348,9 @@ void segment(const pt & a, const pt & b, int c) {
 
 // --- wireframes, in each body's own frame, in 1/256 m ---
 
-constexpr int16_t cos12[12] = { 16384, 14189, 8192, 0, -8192, -14189, -16384, -14189, -8192, 0, 8192, 14189 };
-constexpr int16_t cos16[16] = { 16384, 15137, 11585, 6270, 0, -6270, -11585, -15137, -16384, -15137, -11585, -6270, 0, 6270, 11585, 15137 };
-inline int32_t c12(int k) { return cos12[(k % 12 + 12) % 12]; }
-inline int32_t s12(int k) { return c12(k - 3); }
+constexpr int16_t cos8[8] = { 16384, 11585, 0, -11585, -16384, -11585, 0, 11585 };
+inline int32_t c8(int k) { return cos8[k & 7]; }
+inline int32_t s8(int k) { return c8(k - 2); }
 
 struct model {
 	static constexpr int max_v = 64, max_e = 80;
@@ -341,14 +371,14 @@ struct model {
 		e[ne][1] = uint8_t(b);
 		++ne;
 	}
-	// Points c + r(cos θ·e1 + sin θ·e2), θ = 30° k for k in [k0, k1]: a polyline, closed
+	// Points c + r(cos θ·e1 + sin θ·e2), θ = 45° k for k in [k0, k1]: a polyline, closed
 	// when it goes all the way round. e1 and e2 are unit vectors in 1/16384.
 	void arc(const int32_t c[3], const int32_t e1[3], const int32_t e2[3], int32_t r, int k0, int k1) {
-		const bool closed = k1 - k0 == 12;
+		const bool closed = k1 - k0 == 8;
 		const int first = nv, last_k = closed ? k1 - 1 : k1;
 		for (int k = k0; k <= last_k; ++k) {
 			int32_t p[3];
-			for (int i = 0; i < 3; ++i) p[i] = c[i] + (r * (c12(k) * e1[i] + s12(k) * e2[i] >> 14) >> 14);
+			for (int i = 0; i < 3; ++i) p[i] = c[i] + (r * (c8(k) * e1[i] + s8(k) * e2[i] >> 14) >> 14);
 			const int n = vertex(p[0], p[1], p[2]);
 			if (n > first) edge(n - 1, n);
 		}
@@ -376,8 +406,8 @@ void octahedron(model & m, int32_t r) {
 }
 
 void sphere(model & m, int32_t r) {
-	m.arc(O, X, Y, r, 0, 12); // equator
-	m.arc(O, X, Z, r, 0, 12); // a meridian: these two show it turning
+	m.arc(O, X, Y, r, 0, 8); // equator
+	m.arc(O, X, Z, r, 0, 8); // a meridian: these two show it turning
 	m.sphere = r;
 }
 
@@ -385,22 +415,20 @@ void sphere(model & m, int32_t r) {
 void capsule(model & m, const int32_t a[3], const int32_t b[3], const int32_t axis[3], const int32_t naxis[3],
              const int32_t e1[3], const int32_t e2[3], int32_t r) {
 	const int ra = m.nv;
-	m.arc(a, e1, e2, r, 0, 12);
+	m.arc(a, e1, e2, r, 0, 8);
 	const int rb = m.nv;
-	m.arc(b, e1, e2, r, 0, 12);
-	for (int k = 0; k < 12; k += 3) m.edge(ra + k, rb + k);
-	m.arc(b, e1, axis, r, 0, 6);
-	m.arc(b, e2, axis, r, 0, 6);
-	m.arc(a, e1, naxis, r, 0, 6);
-	m.arc(a, e2, naxis, r, 0, 6);
+	m.arc(b, e1, e2, r, 0, 8);
+	for (int k = 0; k < 8; k += 2) m.edge(ra + k, rb + k);
+	m.arc(b, e1, axis, r, 0, 4);
+	m.arc(b, e2, axis, r, 0, 4);
+	m.arc(a, e1, naxis, r, 0, 4);
+	m.arc(a, e2, naxis, r, 0, 4);
 }
 
 // --- the scene ---
 
-Sim * sim;
-scenes::scene<Sim> * sc;
-constexpr int n_bodies = 7;
 model models[n_bodies];
+pose poses[n_bodies];
 
 void build_models() {
 	// build_bounce's dynamic bodies, in order (examples/scenes.h).
@@ -424,23 +452,20 @@ void build_models() {
 	models[4].colour = models[5].colour = models[6].colour = 2;
 }
 
-int32_t raw(T v) { return v.raw; }
-
 pt body_pts[n_bodies][model::max_v];
 pt body_centres[n_bodies];
 
 // Each vertex of body i, on the screen. The body's rotation and the camera's are
 // combined first, into one matrix in 1/16384, so a vertex takes nine 16-bit multiplies.
 void project_body(int i) {
-	const auto & s = *sc->bodies[sc->first_dynamic + i];
-	const auto & p = s.get_position();
-	const auto & q = s.get_orientation(); // column-major: data[row + 3 col], 1/256
+	const int16_t * p = poses[i].p;
+	const int16_t * q = poses[i].r; // column-major: [row + 3 col], 1/256
 	const int32_t * cam[3] = { cam_r, cam_u, cam_f };
 	int16_t m[3][3];
 	for (int r = 0; r < 3; ++r)
 		for (int c = 0; c < 3; ++c)
-			m[r][c] = int16_t((cam[r][0] * raw(q.data[3 * c]) + cam[r][1] * raw(q.data[3 * c + 1]) + cam[r][2] * raw(q.data[3 * c + 2])) >> 8);
-	const int32_t d[3] = { raw(p.x) - eye[0], raw(p.y) - eye[1], raw(p.z) - eye[2] };
+			m[r][c] = int16_t((cam[r][0] * q[3 * c] + cam[r][1] * q[3 * c + 1] + cam[r][2] * q[3 * c + 2]) >> 8);
+	const int32_t d[3] = { p[0] - eye[0], p[1] - eye[1], p[2] - eye[2] };
 	int32_t t[3];
 	for (int r = 0; r < 3; ++r) t[r] = (d[0] * cam[r][0] + d[1] * cam[r][1] + d[2] * cam[r][2]) >> 14;
 	const model & md = models[i];
@@ -462,8 +487,8 @@ void draw_body(int i) {
 		if (!c.z) return;
 		const int32_t rs = focal * m.sphere / c.z;
 		int px = c.x + int(rs), py = c.y;
-		for (int k = 1; k <= 16; ++k) {
-			const int x = c.x + int(rs * cos16[k & 15] >> 14), y = c.y - int(rs * cos16[(k + 12) & 15] >> 14);
+		for (int k = 1; k <= 8; ++k) { // an octagon
+			const int x = c.x + int(rs * c8(k) >> 14), y = c.y - int(rs * s8(k) >> 14);
 			line(px, py, x, y, m.colour);
 			px = x;
 			py = y;
@@ -481,7 +506,9 @@ void draw_room() {
 	for (int i = 0; i < 8; ++i)
 		for (int b = 1; b < 8; b <<= 1)
 			if (!(i & b)) segment(c[i], c[i | b], 1);
-	wait_blitter();
+	start_queue();
+	while (!queue_idle()) {}
+	q_head = q_tail = 0;
 	target = keep;
 }
 
@@ -493,28 +520,33 @@ void draw_links() {
 	segment(body_centres[5], body_centres[6], 1);
 }
 
-// m68k_bench's hash: every body's position and orientation, each scalar's raw value
-// little-endian.
-uint64_t scene_hash() {
-	uint64_t h = scenes::fnv_basis;
-	auto words = [&](const void * p, size_t n) {
-		for (size_t i = 0; i < n; i += 2) {
-			uint16_t x;
-			memcpy(&x, static_cast<const char *>(p) + i, 2);
-			const unsigned char b[2] = { (unsigned char)x, (unsigned char)(x >> 8) };
-			h = scenes::fnv(h, b, 2);
-		}
-	};
-	for (auto & b : sc->bodies) {
-		auto p = b->get_position();
-		auto q = b->get_orientation();
-		words(&p, sizeof p);
-		words(&q, sizeof q);
-	}
-	return h;
-}
-
 } // namespace
+
+// Starts the queue's next blit, showing any frame finished before it; from the blitter
+// interrupt (start.s's blit_irq), and from push when the blitter is idle.
+extern "C" void blit_next() {
+	for (int h = q_head; h != q_tail; ++h) {
+		const blit & b = queue[h];
+		if (!b.con0) { // the frame is drawn: its copper list from the next vertical blank on
+			reg32(COP1LC) = b.cpt;
+			reg(INTREQ) = 0x0020; // and the next vertical blank says when
+			continue;
+		}
+		reg(BLTCON0) = b.con0;
+		reg(BLTCON1) = b.con1;
+		reg(BLTAMOD) = b.amod;
+		reg(BLTBMOD) = b.bmod;
+		reg32(BLTCPT) = b.cpt;
+		reg32(BLTDPT) = b.cpt;
+		reg32(BLTAPT) = b.apt;
+		reg(BLTSIZE) = b.size;
+		q_head = h + 1;
+		blitting = true;
+		return;
+	}
+	q_head = q_tail;
+	blitting = false;
+}
 
 extern "C" [[noreturn]] void rt_panic(int code) {
 	reg(DMACON) = 0x0100; // bitplanes off: just the background colour
@@ -525,6 +557,10 @@ extern "C" [[noreturn]] void amiga_main(char * block, uint32_t size, uint8_t * c
 	take_over(chip);
 	for (auto * f = __init_array_start; f != __init_array_end; ++f) (*f)();
 	rt_heap(_end + 8 - (uintptr_t(_end) & 7), block + size - 65536);
+	// The blitter's interrupt: level 3's vector, wherever the vector table is.
+	*reinterpret_cast<void (**)()>(get_vbr(exec) + 0x6c) = blit_irq;
+	reg(INTREQ) = 0x0040;
+	reg(INTENA) = 0xc040;
 
 	// What we run on: the CPU from ExecBase's AttnFlags, and whether this program was
 	// loaded into fast RAM (anything past the 2 MB of chip RAM).
@@ -532,20 +568,17 @@ extern "C" [[noreturn]] void amiga_main(char * block, uint32_t size, uint8_t * c
 	const char * cpu = attn & 0x80 ? "68060" : attn & 0x08 ? "68040" : attn & 0x04 ? "68030" : attn & 0x02 ? "68020" : "68000";
 	const char * mem = uintptr_t(block) >= 0x200000 ? "FAST RAM" : "CHIP RAM";
 
-	sim = new Sim;
-	sc = new scenes::scene<Sim>(scenes::build_bounce(*sim));
+	physics_init();
 	build_models();
 	draw_room();
 	for (auto & g : glyph_of) g = -1;
 	for (int i = 0; glyph_chars[i]; ++i) glyph_of[int(glyph_chars[i])] = int8_t(i);
-	const T dt = T::from_raw(5); // 5/256 s, fixed8's nearest to 20 ms
 
 	// Time in 1/12800 s: a frame is 256, a tick 250.
-	uint32_t ticks = 0, frames_drawn = 0, behind = 0;
-	// Scan lines spent ticking and drawing, and how many of each, over the last second
-	// of real time; and the last whole second's averages, in tenths of a millisecond.
-	uint32_t tick_lines = 0, n_ticks = 0, draw_lines = 0, n_draws = 0, second = 0;
-	uint32_t tick_tenths = 0, draw_tenths = 0;
+	uint32_t ticks = 0, frames_drawn = 0, behind = 0, drawn_tick = 0, second = ~0u;
+	// Scan lines spent ticking and drawing (the CPU's part: the blitter draws while the
+	// physics runs) since the start, for the HUD's means.
+	uint32_t tick_lines = 0, draw_lines = 0;
 	uint64_t hash = 0;
 	const uint32_t start = tod();
 	uint32_t last = start;
@@ -558,64 +591,72 @@ extern "C" [[noreturn]] void amiga_main(char * block, uint32_t size, uint8_t * c
 		int n = 0;
 		for (; n < 2 && behind >= 250; ++n, behind -= 250) {
 			const uint32_t t0 = lines();
-			sim->update(dt);
+			physics_tick();
 			tick_lines += (lines() - t0) & 0xffffff;
-			++n_ticks;
-			if (++ticks == 512) hash = scene_hash();
+			if (++ticks == 512) hash = physics_hash();
 		}
 		if (behind > 500) behind = 500; // can't keep up: slow motion from here
-		if (!n) {
-			while (tod() == now) {}
+
+		// A frame of the ticks since the last, once the blitter has drawn that one and it
+		// has been on the screen since a vertical blank, so the back buffer is free.
+		if (ticks == drawn_tick || !queue_idle() || !(reg(INTREQR) & 0x0020)) {
+			if (!n) while (tod() == now) {}
 			continue;
 		}
-
-		// Draw into the back buffer once the front one has been on screen for a frame.
-		while (!(reg(INTREQR) & 0x0020)) {}
+		drawn_tick = ticks;
 		const uint32_t d0 = lines();
 		buffer & b = screens[back];
+		reg(INTENA) = 0x0040; // the clear is the CPU's own blit
 		clear(b.bits);
-		target = b.bits;
+		physics_poses(poses);
+		for (int i = 0; i < n_bodies; ++i) project_body(i); // while the blitter clears
+
+		// The HUD, in the room's plane, once a second: real and simulated time, the speed
+		// and frame rate, and the means since the start of a tick's physics and a frame's
+		// drawing (the CPU's part).
 		const uint32_t real = (tod() - start) & 0xffffff; // frames
 		++frames_drawn;
 		if (real / 50 != second) {
 			second = real / 50;
-			tick_tenths = n_ticks ? tick_lines * 64 / 100 / n_ticks : 0;
-			draw_tenths = n_draws ? draw_lines * 64 / 100 / n_draws : 0;
-			tick_lines = n_ticks = draw_lines = n_draws = 0;
+			str l1, l2, l3, l4;
+			l1 << "HOP FIXED8  " << cpu << "  " << mem;
+			l2 << "TICK ";
+			l2.num(ticks) << "  SIM ";
+			l2.tenths(ticks * 5 * 10 / 256) << " S  REAL ";
+			l2.tenths(real / 5) << " S";
+			l3 << "SPEED ";
+			l3.num(real ? uint32_t(uint64_t(ticks) * 25000 / (uint64_t(real) * 256)) : 0) << " %  FPS ";
+			l3.tenths(real ? frames_drawn * 500 / real : 0);
+			l4 << "PHYSICS ";
+			l4.tenths(ticks ? uint32_t(uint64_t(tick_lines) * 64 / 100 / ticks) : 0) << " MS A TICK  DRAWING ";
+			l4.tenths(frames_drawn > 1 ? uint32_t(uint64_t(draw_lines) * 64 / 100 / (frames_drawn - 1)) : 0) << " MS";
+			target = room;
+			memset(room + 3 * ROW, 0, 35 * ROW);
+			text(4, 3, l1.s);
+			text(4, 12, l2.s);
+			text(4, 21, l3.s);
+			text(4, 30, l4.s);
+			if (hash) {
+				str l5;
+				l5 << "HASH AT 512 ";
+				l5.hex(uint32_t(hash >> 32)).hex(uint32_t(hash));
+				text(4, 246, l5.s);
+			}
 		}
-		for (int i = 0; i < n_bodies; ++i) project_body(i); // while the blitter clears
+
+		target = b.bits;
+		wait_blitter();
+		reg(INTREQ) = 0x0040;
+		reg(INTENA) = 0xc040;
 		line_setup();
+		q_head = q_tail = 0;
 		draw_links();
 		for (int i = 0; i < n_bodies; ++i) draw_body(i);
-
-		wait_blitter();
-		str l1, l2, l3, l4;
-		l1 << "HOP FIXED8  " << cpu << "  " << mem;
-		l2 << "TICK ";
-		l2.num(ticks) << "  SIM ";
-		l2.tenths(ticks * 5 * 10 / 256) << " S  REAL ";
-		l2.tenths(real / 5) << " S";
-		l3 << "SPEED ";
-		l3.num(real ? uint32_t(uint64_t(ticks) * 25000 / (uint64_t(real) * 256)) : 0) << " %  FPS ";
-		l3.tenths(real ? frames_drawn * 500 / real : 0);
-		l4 << "PHYSICS ";
-		l4.tenths(tick_tenths) << " MS A TICK  DRAWING ";
-		l4.tenths(draw_tenths) << " MS";
-		text(4, 3, l1.s);
-		text(4, 12, l2.s);
-		text(4, 21, l3.s);
-		text(4, 30, l4.s);
-		if (hash) {
-			str l5;
-			l5 << "HASH AT 512 ";
-			l5.hex(uint32_t(hash >> 32)).hex(uint32_t(hash));
-			text(4, 246, l5.s);
-		}
-
-		draw_lines += (lines() - d0) & 0xffffff;
-		++n_draws;
-		reg32(COP1LC) = uint32_t(reinterpret_cast<uintptr_t>(b.copper));
-		reg(INTREQ) = 0x0020;
+		blit show {};
+		show.cpt = uint32_t(reinterpret_cast<uintptr_t>(b.copper));
+		push(show);
+		start_queue();
 		back ^= 1;
+		draw_lines += (lines() - d0) & 0xffffff;
 	}
 }
