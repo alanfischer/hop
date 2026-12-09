@@ -22,7 +22,7 @@ void physics_init() {
 	sc = new scenes::scene<Sim>(scenes::build_bounce(*sim));
 }
 
-void physics_tick() { sim->update(T::from_raw(5)); }
+void physics_tick() { sim->update(T::from_raw(tick_raw)); }
 
 void physics_poses(pose * out) {
 	for (int i = 0; i < n_bodies; ++i) {

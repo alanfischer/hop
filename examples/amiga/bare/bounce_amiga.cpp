@@ -12,12 +12,12 @@
 // Time: CIA-A's time-of-day counter counts vertical blanks (50 a second on PAL) with no
 // interrupt or CPU help, so it is real time however long a tick takes; CIA-B's counts
 // scan lines, which times each tick and each frame's drawing to 64 µs. Each loop runs
-// the ticks that real time asks for (dt = 5/256 s, fixed8's nearest to 20 ms), at most
-// two, and draws one frame. A machine that can't keep up drops the time it can't make
+// the ticks that real time asks for (dt = tick_raw/256 s, 39 ms), at most two, and
+// draws one frame. A machine that can't keep up drops the time it can't make
 // up, and the scene runs in slow motion; the HUD shows by how much.
 //
 // After 512 ticks the HUD shows a hash of every body's position and orientation, the
-// one `../build/host_bench 512 20 f8r` prints on a PC: the same bits.
+// one `../build/host_bench 512 40 f8r` prints on a PC: the same bits.
 
 #include <cstdint>
 #include <cstring>
@@ -574,7 +574,8 @@ extern "C" [[noreturn]] void amiga_main(char * block, uint32_t size, uint8_t * c
 	for (auto & g : glyph_of) g = -1;
 	for (int i = 0; glyph_chars[i]; ++i) glyph_of[int(glyph_chars[i])] = int8_t(i);
 
-	// Time in 1/12800 s: a frame is 256, a tick 250.
+	// Time in 1/12800 s: a frame is 256, a tick tick_raw · 50.
+	constexpr uint32_t tick_time = tick_raw * 50;
 	uint32_t ticks = 0, frames_drawn = 0, behind = 0, drawn_tick = 0, second = ~0u;
 	// Scan lines spent ticking and drawing (the CPU's part: the blitter draws while the
 	// physics runs) since the start, for the HUD's means.
@@ -589,13 +590,13 @@ extern "C" [[noreturn]] void amiga_main(char * block, uint32_t size, uint8_t * c
 		behind += ((now - last) & 0xffffff) * 256;
 		last = now;
 		int n = 0;
-		for (; n < 2 && behind >= 250; ++n, behind -= 250) {
+		for (; n < 2 && behind >= tick_time; ++n, behind -= tick_time) {
 			const uint32_t t0 = lines();
 			physics_tick();
 			tick_lines += (lines() - t0) & 0xffffff;
 			if (++ticks == 512) hash = physics_hash();
 		}
-		if (behind > 500) behind = 500; // can't keep up: slow motion from here
+		if (behind > 2 * tick_time) behind = 2 * tick_time; // can't keep up: slow motion from here
 
 		// A frame of the ticks since the last, once the blitter has drawn that one and it
 		// has been on the screen since a vertical blank, so the back buffer is free.
@@ -622,10 +623,10 @@ extern "C" [[noreturn]] void amiga_main(char * block, uint32_t size, uint8_t * c
 			l1 << "HOP FIXED8  " << cpu << "  " << mem;
 			l2 << "TICK ";
 			l2.num(ticks) << "  SIM ";
-			l2.tenths(ticks * 5 * 10 / 256) << " S  REAL ";
+			l2.tenths(ticks * tick_raw * 10 / 256) << " S  REAL ";
 			l2.tenths(real / 5) << " S";
 			l3 << "SPEED ";
-			l3.num(real ? uint32_t(uint64_t(ticks) * 25000 / (uint64_t(real) * 256)) : 0) << " %  FPS ";
+			l3.num(real ? uint32_t(uint64_t(ticks) * tick_raw * 5000 / (uint64_t(real) * 256)) : 0) << " %  FPS ";
 			l3.tenths(real ? frames_drawn * 500 / real : 0);
 			l4 << "PHYSICS ";
 			l4.tenths(ticks ? uint32_t(uint64_t(tick_lines) * 64 / 100 / ticks) : 0) << " MS A TICK  DRAWING ";

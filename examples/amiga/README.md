@@ -372,9 +372,8 @@ The bounce scene in `fixed8`, positions and rotation both, as a bootable floppy 
 stops the operating system and jumps to it, and from there it's the custom chips and
 the scene. Wireframes, a static room and a HUD: real and simulated time, ticks a
 second, frames a second, the physics' and the drawing's cost, and, from tick 512, a
-hash of every body's position and orientation. It is the hash `m68k_bench` prints in
-`f8r` mode on a PC (`4d94a74fbb0c0205`), so the Amiga's run is bit-identical to the
-PC's.
+hash of every body's position and orientation. It is the hash `m68k_bench 512 40 f8r`
+prints on a PC (`09968982239ba0d6`), so the Amiga's run is bit-identical to the PC's.
 
 Recorded in [FS-UAE](https://fs-uae.net) 3.1.66 in its cycle-exact mode, with the
 AROS Kickstart replacement built into it (no Amiga ROM needed), about 75 s each. The
@@ -383,18 +382,19 @@ CPU's part of a frame (the blitter draws the lines while the physics runs):
 
 | machine | physics, per tick | drawing, per frame | real time | frames a second |
 |---|---|---|---|---|
-| stock A1200: 68EC020 at 14 MHz, chip RAM only | 56 ms | 30 ms | 27% | 7.0 |
-| A1200 with a 68030 at 50 MHz and fast RAM | 32 ms | 14.4 ms | 49% | 12.6 |
+| stock A1200: 68EC020 at 14 MHz, chip RAM only | 74 ms | 30 ms | 43% | 5.6 |
+| A1200 with a 68030 at 50 MHz and fast RAM | 42 ms | 14.5 ms | 78% | 10.2 |
 
-Before the face-plane early out below, the same runs gave 23% and 6.0 frames a second
-on the stock machine (889 ticks in the first 74 s, against 1,043 now), and 38% and 9.9
-on the 68030. Before the profile-guided physics and the blitter queue, 19% and 5.0 on
-the stock machine (741 ticks), and 33% and 8.5 on the 68030. Before the cheaper maths below, 17–18% and
-4.4–4.8 frames a second on the stock machine, and 30–32% and 7.8–8.3 on the 68030.
-
-A tick is 5/256 s (19.5 ms, `fixed8`'s nearest to 20 ms), so real time is a tick
-every 19.5 ms; the loop runs at most two ticks a frame and lets the rest go, so the
-scene runs in slow motion rather than falling behind.
+A tick is 10/256 s (39 ms, `fixed8`'s nearest to 40 ms; `tick_raw` in `physics.h`), so
+real time is a tick every 39 ms; the loop runs at most two ticks a frame and lets the
+rest go, so the scene runs in slow motion rather than falling behind. Until the last
+change below the tick was 5/256 s (19.5 ms), and the same runs gave 28% of real time and
+7.4 frames a second on the stock machine, 53% and 13.6 on the 68030. Before the cheaper
+`fixed8` maths below, 27% and 7.0, and 49% and 12.6; before the face-plane early out,
+23% and 6.0, and 38% and 9.9. Before the profile-guided physics and the blitter queue,
+19% and 5.0 on the stock machine, and 33% and 8.5 on the 68030. Before the cheaper
+maths further below, 17–18% and 4.4–4.8 on the stock machine, and 30–32% and 7.8–8.3 on
+the 68030.
 
 The 68030 is only 1.7–2× the stock machine although its clock is 3.5× faster. Fast
 RAM and the 68030's data cache should help more than that, so this may be FS-UAE's
@@ -452,6 +452,8 @@ Taking them apart on the stock machine (FS-UAE, run means):
 | … physics at `-O3` | 76.6 ms | 30.2 ms | 21% | 5.4 |
 | … and PGO | 68.3 ms | 30.1 ms | 23% | 6.0 |
 | … and the face-plane early out | 55.9 ms | 30.2 ms | 27% | 7.0 |
+| … and cheaper `fixed8` sqrt, sin and cos, bounds and spin | 52.3 ms | 30.1 ms | 28% | 7.4 |
+| … and a 39 ms tick | 73.7 ms | 30.2 ms | 43% | 5.6 |
 
 The first line's physics is worked out from its tick count, frame count and drawing
 time, as its HUD showed only one-second averages. Drawing a frame costs a third less,
@@ -477,6 +479,41 @@ every hash is unchanged (`fixed8`, `fixed16` and `float`, with and without rotat
 at 16, 20 and 60 ms ticks). On emu's chip-RAM model it took a 20 ms tick from 1.17M
 cycles to 0.91M (−22%), and on the stock machine in FS-UAE the physics from 68.3 ms a
 tick to 55.9 ms.
+
+### Cheaper `fixed8` maths for the spin
+
+A body's spin, `integrate_angular`, was 13.5% of a tick, about 9 calls a tick at 13,000
+chip-RAM cycles each: the quaternion step's sine and cosine, three square roots, and
+then the rotation matrix, the world inverse inertia and the world bound it refreshes.
+Four changes, each giving the same bits as before (every hash unchanged), took a 20 ms
+tick from 907,576 to 849,306 cycles (−6.4%), and the spin itself by a quarter:
+
+1. **`fixed8`'s square root** (5.8% of the tick, all callers) was a 12-step digit
+   loop. Now a 768-entry table gives a bound just above the root, one Newton step
+   lands on it or one above, and one comparison settles it: one divide in place of the
+   loop. `test_fixed8` checks every raw value against the true floor root. −3.0%.
+2. **`rotate_aabb`** (4.2%, refreshing each spun body's world bound) in a fixed-point
+   type skips R·c for a centred box, and for a cube's or a sphere's equal half-extents
+   takes one product a row, each row's |R| summed first: the products' sum is exact
+   before its one rounding, so it is the same number. −1.2%.
+3. **`fixed8`'s sine and cosine** below 1 rad come from a table that fixed16's
+   polynomial (now `constexpr`) fills at compile time with its own results, checked
+   for every raw value; `fixed8` is 16 bits, so every input can be checked.
+4. **The applied torque**, rotated into the body frame and scaled by the inverse
+   inertia, is skipped when there is none, as for every body here, whose springs hold
+   them at their centres. 3 and 4 together −2.4%.
+
+### A 39 ms tick
+
+A tick costs about the same whatever its length (see "Towards real time with
+rotation": the work is per pair and per contact, not per second), so doubling it,
+from 5/256 s to 10/256 s, buys simulated time: on the stock machine a tick went from
+52 ms to 74 ms (+41%) for twice the time, and the scene from 28% of real time to 43%,
+the 68030 from 53% to 78%. The scene stays in the room and lively for a minute and
+more (`fixed8` at 39 ms, checked on a PC), but plays out differently, so the HUD's
+hash is a new one, `m68k_bench 512 40 f8r`'s. The frame rate falls, from 7.4 to 5.6,
+as each frame now carries two 74 ms ticks: letting a frame carry just one would give
+about 9.6 frames a second at about 37% of real time.
 
 ### How it's built
 
