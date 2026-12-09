@@ -1,5 +1,11 @@
 #pragma once
 
+// The storage class of hop's per-thread scratch buffers. A single-threaded target
+// without thread-local storage (a bare-metal Amiga, say) can define it as static.
+#ifndef HOP_THREAD_LOCAL
+#define HOP_THREAD_LOCAL thread_local
+#endif
+
 namespace hop {
 
 struct fixed8;

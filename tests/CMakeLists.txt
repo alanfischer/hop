@@ -1,6 +1,11 @@
 # Tests rely on assert() — keep it live regardless of CMAKE_BUILD_TYPE.
 add_compile_options(-UNDEBUG)
 
+# On MSVC a failed assert() opens a dialog that hangs CI; report to stderr instead.
+if(MSVC)
+    add_compile_options("/FI${CMAKE_CURRENT_SOURCE_DIR}/msvc_report_to_stderr.h")
+endif()
+
 # Opt-in UndefinedBehaviorSanitizer for the test build. The fixed-point types do
 # signed shift/overflow-prone bit math; a negative `<< bits` shipped undetected
 # because the suite ran without UBSan. Build with -DHOP_UBSAN=ON to catch that

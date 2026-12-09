@@ -78,7 +78,9 @@ template <typename To, typename A, typename B> void test_primitives(const char *
 	printf("  primitives[%s]: OK\n", label);
 }
 
-// Same-type, each function is the plain expression, bit for bit.
+// Same-type, each function is the plain expression, bit for bit, but for dot3_as in a
+// fixed-point type: that is dot(), a fused sum (hop/math/fused.h), the exact sum of the
+// products rounded once to nearest.
 template <typename T> void test_same_type(const char * label) {
 	std::mt19937 g(3);
 	std::uniform_real_distribution<double> u(-8, 8);
@@ -87,7 +89,15 @@ template <typename T> void test_same_type(const char * label) {
 		assert(mul_as<T>(a, b) == a * b);
 		if (b != T {})
 			assert(div_as<T>(a, b) == a / b);
-		assert(dot3_as<T>(a, b, c, d, e, f) == a * b + c * d + e * f);
+		if constexpr (is_fixed_scalar_v<T>) {
+			const T r = dot3_as<T>(a, b, c, d, e, f);
+			assert(r == dot(vec3<T>(a, c, e), vec3<T>(b, d, f)));
+			const double exact = D(a) * D(b) + D(c) * D(d) + D(e) * D(f);
+			const double unit = D(T::from_raw(1)), err = D(r) - exact;
+			if (std::fabs(exact) < 120) // inside fixed8's range: no wrap
+				assert(err > -unit / 2 - 1e-12 && err <= unit / 2 + 1e-12);
+		} else
+			assert(dot3_as<T>(a, b, c, d, e, f) == a * b + c * d + e * f);
 		assert(scalar_cast<T>(a) == a);
 	}
 	printf("  same_type[%s]: OK\n", label);

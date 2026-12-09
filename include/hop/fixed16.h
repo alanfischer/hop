@@ -37,17 +37,38 @@ struct fixed16 {
 	constexpr fixed16 operator-(fixed16 b) const { return from_raw(raw - b.raw); }
 	constexpr fixed16 operator-() const { return from_raw(-raw); }
 
-	constexpr fixed16 operator*(fixed16 b) const {
-		return from_raw(static_cast<int32_t>((static_cast<int64_t>(raw) * b.raw) >> bits));
+	// a·b / 2^16, truncated toward −∞: the middle 32 bits of the 64-bit product.
+	//
+	// A target can supply a faster routine with the same result by defining
+	// HOP_FIXED16_MUL_RAW as its name (declared before this header): GCC builds the
+	// 64-bit product on a 68020 from three multiply instructions, where the CPU has a
+	// single 32×32→64 one. See examples/amiga/fast_fixed16_68020.h.
+	static constexpr int32_t mul_raw(int32_t a, int32_t b) {
+#if defined(HOP_FIXED16_MUL_RAW)
+		if (!__builtin_is_constant_evaluated())
+			return HOP_FIXED16_MUL_RAW(a, b);
+#endif
+		return static_cast<int32_t>((static_cast<int64_t>(a) * b) >> bits);
 	}
 
-	constexpr fixed16 operator/(fixed16 b) const {
-		if (b.raw == 0)
-			return (raw >= 0) ? from_raw(INT32_MAX) : from_raw(INT32_MIN);
-		// Shift the dividend as unsigned (a negative `<< 32` is UB); the bit pattern is raw·2^32.
-		int64_t num = static_cast<int64_t>(static_cast<uint64_t>(static_cast<int64_t>(raw)) << 32);
-		return from_raw(static_cast<int32_t>((num / b.raw) >> bits));
+	constexpr fixed16 operator*(fixed16 b) const { return from_raw(mul_raw(raw, b.raw)); }
+
+	// a·2^16 / b, truncated toward zero, its low 32 bits kept when it doesn't fit;
+	// division by zero saturates. A target can supply its own routine with the same
+	// result through HOP_FIXED16_DIV_RAW, as for the multiply: GCC divides 64 bits by
+	// 32 through a library call (__divdi3, about 2000 cycles on a 68020) where the
+	// CPU has a single divs.l.
+	static constexpr int32_t div_raw(int32_t a, int32_t b) {
+#if defined(HOP_FIXED16_DIV_RAW)
+		if (!__builtin_is_constant_evaluated())
+			return HOP_FIXED16_DIV_RAW(a, b);
+#endif
+		if (b == 0)
+			return a >= 0 ? INT32_MAX : INT32_MIN;
+		return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(a) * (int64_t(1) << bits) / b));
 	}
+
+	constexpr fixed16 operator/(fixed16 b) const { return from_raw(div_raw(raw, b.raw)); }
 
 	constexpr fixed16 operator%(fixed16 b) const { return from_raw(raw % b.raw); }
 

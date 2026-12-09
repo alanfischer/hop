@@ -192,14 +192,15 @@ template <> struct scalar_traits<fixed16> {
 		if (r & 0x0000000C) { n |=  2; r >>=  2; }
 		if (r & 0x00000002) { n |=  1; }
 		int32_t s = int32_t(1) << ((n >> 1) + 8);
-		for (int i = 0; i < 3; ++i) {
-			s = (s + static_cast<int32_t>(((static_cast<int64_t>(v.raw) << 32) / s) >> 16)) >> 1;
-		}
+		// v.raw·2^16 / s through fixed16's divide (and so its HOP_FIXED16_DIV_RAW): both
+		// positive, so truncating is flooring, as the >> 16 of a 2^32-scaled quotient was.
+		for (int i = 0; i < 3; ++i)
+			s = (s + fixed16::div_raw(v.raw, s)) >> 1;
 		return fixed16::from_raw(s);
 	}
 
 	// Polynomial sin (from toadlet mathfixed)
-	static fixed16 sin(fixed16 f) {
+	static constexpr fixed16 sin(fixed16 f) {
 		constexpr int32_t two_pi_raw = 411774;
 		constexpr int32_t pi_raw = 205887;
 		constexpr int32_t half_pi_raw = 102943;
@@ -645,6 +646,49 @@ template <> struct scalar_traits<fixed12> {
 	static constexpr fixed12 cap(fixed12 v, fixed12 limit) { return min_val(limit, max_val(-limit, v)); }
 };
 
+namespace detail {
+// Bits in x, from 1 for x == 1; x > 0.
+inline int bit_length(uint32_t x) {
+#if defined(__GNUC__)
+	return 32 - __builtin_clz(x);
+#else
+	int n = 0;
+	for (; x; x >>= 1)
+		++n;
+	return n;
+#endif
+}
+
+// ceil(sqrt((m + 1) · 256)) for m in [256, 1024): fixed8's sqrt's starting bound.
+struct fixed8_sqrt_table {
+	uint16_t t[768] {};
+	constexpr fixed8_sqrt_table() {
+		uint32_t s = 0;
+		for (uint32_t m = 256; m < 1024; ++m) {
+			while (s * s < (m + 1) * 256)
+				++s;
+			t[m - 256] = static_cast<uint16_t>(s);
+		}
+	}
+};
+inline constexpr fixed8_sqrt_table fixed8_sqrt_bound {};
+
+// fixed8's sine and cosine of raw -255 to 255 (under 1 rad, past any tick's half-angle
+// of a spin within the speed cap), each exactly what fixed16's polynomial gives for it,
+// as scalar_traits<fixed8>::sin and cos compute it beyond.
+struct fixed8_trig_table {
+	int16_t s[511] {}, c[511] {};
+	constexpr fixed8_trig_table() {
+		for (int32_t r = -255; r <= 255; ++r) {
+			const fixed16 w = fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(r) << 8));
+			s[r + 255] = static_cast<int16_t>((scalar_traits<fixed16>::sin(w).raw + 128) >> 8);
+			c[r + 255] = static_cast<int16_t>((scalar_traits<fixed16>::sin(w + scalar_traits<fixed16>::half_pi()).raw + 128) >> 8);
+		}
+	}
+};
+inline constexpr fixed8_trig_table fixed8_trig {};
+} // namespace detail
+
 // scalar_traits<fixed8>
 template <> struct scalar_traits<fixed8> {
 	using type = fixed8;
@@ -669,24 +713,46 @@ template <> struct scalar_traits<fixed8> {
 
 	static constexpr fixed8 abs(fixed8 v) { return v.raw < 0 ? -v : v; }
 
-	// Exact floor(sqrt(raw · 2^8)): fixed12's floor(sqrt(raw · 2^12)) of the same raw,
-	// which is 4 times as much, over 4 (floor(floor(4y) / 4) = floor(y)). A platform
+	// Exact floor(sqrt(raw · 2^8)): an upper bound from a table, one Newton step and one
+	// correction. raw · 2^8 = m · 4^k with m in [256, 1024), so its root is below
+	// sqrt(m + 1) · 2^k, which the table holds in sixteenths (rounded up). From any
+	// bound at or above the root, the integer Newton step stays at or above it; from
+	// this one it lands on the root or one above, as an exhaustive check of every raw
+	// against the digit-by-digit root found. It takes one divide where the digit loop
+	// took 12 trips, the bulk of a fixed8 length or normalize on a 68020. A platform
 	// can supply its own through HOP_FIXED8_SQRT_RAW (raw in, raw root out, 0 for
 	// raw ≤ 0).
 	static fixed8 sqrt(fixed8 v) {
 #if defined(HOP_FIXED8_SQRT_RAW)
 		return fixed8::from_raw(HOP_FIXED8_SQRT_RAW(v.raw));
 #endif
-		return fixed8::from_raw(scalar_traits<fixed12>::sqrt(fixed12::from_raw(v.raw)).raw >> 2);
+		if (v.raw <= 0)
+			return zero();
+		const uint32_t x = static_cast<uint32_t>(v.raw) << 8; // 9 to 23 bits
+		const int k = (detail::bit_length(x) - 9) >> 1;
+		uint32_t g = ((static_cast<uint32_t>(detail::fixed8_sqrt_bound.t[(x >> (2 * k)) - 256]) << k) + 15) >> 4;
+		g = (g + x / g) >> 1;
+		if (g * g > x)
+			--g;
+		return fixed8::from_raw(static_cast<int32_t>(g));
 	}
 
 	// Trig through fixed16's polynomials: Q8.8 → Q16.16 is an 8-bit shift each way.
 	static fixed16 widen(fixed8 v) { return fixed16::from_raw(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(v.raw)) << 8)); }
 	static fixed8 narrow(fixed16 v) { return fixed8::from_raw((v.raw + 128) >> 8); }
-	static fixed8 sin(fixed8 f) { return narrow(scalar_traits<fixed16>::sin(widen(f))); }
+	// Small angles, the per-tick spin's, from a table of these same results.
+	static fixed8 sin(fixed8 f) {
+		if (f.raw >= -255 && f.raw <= 255)
+			return fixed8::from_raw(detail::fixed8_trig.s[f.raw + 255]);
+		return narrow(scalar_traits<fixed16>::sin(widen(f)));
+	}
 	// cos(x) = sin(x + π/2): fixed16's sine polynomial is good to ~3e-4, its cosine
 	// only to ~9e-3 near ±π/2.
-	static fixed8 cos(fixed8 f) { return narrow(scalar_traits<fixed16>::sin(widen(f) + scalar_traits<fixed16>::half_pi())); }
+	static fixed8 cos(fixed8 f) {
+		if (f.raw >= -255 && f.raw <= 255)
+			return fixed8::from_raw(detail::fixed8_trig.c[f.raw + 255]);
+		return narrow(scalar_traits<fixed16>::sin(widen(f) + scalar_traits<fixed16>::half_pi()));
+	}
 	static fixed8 asin(fixed8 f) { return narrow(scalar_traits<fixed16>::asin(widen(f))); }
 	static fixed8 acos(fixed8 f) { return narrow(scalar_traits<fixed16>::acos(widen(f))); }
 	static fixed8 atan2(fixed8 y, fixed8 x) { return narrow(scalar_traits<fixed16>::atan2(widen(y), widen(x))); }

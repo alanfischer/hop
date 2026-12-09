@@ -32,7 +32,7 @@ Hop began as a **translation-only** physics engine — and that fast, predictabl
 
 Orientation is held fixed for each frame's trace, which is enough for ordinary spin and rotating platforms. For a fast, thin spinner that could pass through a small obstacle between frames (a blade trap), `simulator_config::angular_substeps_max = n` splits that body's frame into up to `n` fixed-orientation sub-traces.
 
-**Rotation can have its own scalar.** `simulator<T, Q>` keeps positions, velocities, masses and inertias in `T`, and orientations and angular velocities in `Q` (which defaults to `T`). Positions need range; rotation needs fraction bits. So `simulator<fixed8, fixed32>` keeps `fixed8`'s small positions and still spins a free body within a thousandth of a degree of exact over a minute (with `fixed8` alone it drifts 180°), and turns a T-handle over within a twentieth of a second of when `double` does. The arithmetic where the two meet, such as a rotation acting on a position or a spin crossed with a lever arm, is in `hop/math/mixed.h`; with one type it is exactly the plain expression, so `simulator<T>` computes what it always has.
+**Rotation can have its own scalar.** `simulator<T, Q>` keeps positions, velocities, masses and inertias in `T`, and orientations and angular velocities in `Q` (which defaults to `T`). Positions need range; rotation needs fraction bits. So `simulator<fixed8, fixed32>` keeps `fixed8`'s small positions and still spins a free body within a thousandth of a degree of exact over a minute (with `fixed8` alone it drifts about 140°), and turns a T-handle over within a twentieth of a second of when `double` does. The arithmetic where the two meet, such as a rotation acting on a position or a spin crossed with a lever arm, is in `hop/math/mixed.h`; with one float type it is exactly the plain expression. In a fixed-point type a sum of products (a dot product, a cross product, a matrix or quaternion product) is fused: the products are added exactly and rounded once, to nearest (`hop/math/fused.h`), which is cheaper than rounding each and keeps a spinning body's rate (a `fixed16` spin that lost 20% of its rate over a minute now holds it within 2%).
 
 The design notes are in `docs/rotation_plan.md`.
 
@@ -51,7 +51,7 @@ The design notes are in `docs/rotation_plan.md`.
 - **BVH spatial acceleration** — bounding volume hierarchy for broad-phase collision queries via `bvh_manager`
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
-- **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits) and `fixed8` (Q8.8 in 16 bits, for small scenes) for 8-bit targets, each wrapping identically on every platform, with hooks to swap in a platform's own multiply, divide and square root
+- **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits) and `fixed8` (Q8.8 in 16 bits, for small scenes) for 8-bit targets, each wrapping identically on every platform, with sums of products fused (rounded once) and hooks to swap in a platform's own multiply, fused multiply-add, divide and square root
 - **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one collider shape (a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
 - **Web playground** — the example scenes in WebAssembly, to play with in a browser at [alan.fish/hop](https://alan.fish/hop/)
 - **Zero external dependencies** — only the C++ standard library
@@ -390,6 +390,7 @@ include/hop/
     quat.h               # quaternion
     wide.h               # SSE2/AVX2 float lanes for the coloured contact solver
     mixed.h              # arithmetic across a position and a rotation scalar (simulator<T, Q>)
+    fused.h              # fixed-point sums of products, rounded once
     support.h            # support functions + convex-solid vertex enumeration
     gjk.h                # GJK closest-point distance + conservative-advancement sweep
     intersect.h          # intersection tests

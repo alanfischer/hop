@@ -1,0 +1,10 @@
+# A stock Amiga 1200: a 14 MHz 68EC020, 2 MB of chip RAM, no FPU and no fast RAM,
+# with FS-UAE's most exact timing. No Kickstart ROM is named, so FS-UAE uses the AROS
+# replacement built into it; bounce.adf needs nothing of the ROM but its boot.
+[fs-uae]
+amiga_model = A1200
+accuracy = 1
+floppy_drive_0 = build/bounce.adf
+floppy_drive_speed = 0
+window_width = 960
+window_height = 768

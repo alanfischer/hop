@@ -99,6 +99,22 @@ public:
 	}
 	const convex_solid<T> & get_convex_solid() const { return *alt<convex_solid_i>(); }
 
+	// A convex's vertices, face normals and edge directions rotated by `by`, kept
+	// for build_world_polytope: a body keeps its orientation through a tick's sweeps,
+	// so they're rotated once, not for every sweep. Made on first use, so a shape that
+	// is never swept as a polytope carries one pointer; cleared when the shape changes.
+	// Filled in from const queries, like the convex's own vertices and edges.
+	struct rotated_convex {
+		bool valid = false;
+		mat3<Q> by;
+		std::vector<vec3<T>> verts, normals, edges;
+	};
+	rotated_convex & get_rotated_convex() const {
+		if (!rotated_convex_)
+			rotated_convex_ = std::make_unique<rotated_convex>();
+		return *rotated_convex_;
+	}
+
 	void set_traceable(traceable<T, Q> * t) {
 		payload_.template emplace<traceable_i>(traceable_ref { t, nullptr });
 		changed();
@@ -127,6 +143,7 @@ public:
 		case shape_type::convex_solid: {
 			const convex_solid<T> & cs = get_convex_solid();
 			ensure_vertices(cs);
+			ensure_edges(cs); // here too, so a sweep never fills a cache (see ensure_edges)
 			box.reset();
 			if (cs.vertices.empty())
 				break;
@@ -171,6 +188,8 @@ private:
 	}
 
 	void changed() {
+		if (rotated_convex_)
+			rotated_convex_->valid = false;
 		if (solid_)
 			solid_->update_local_bound();
 	}
@@ -180,6 +199,7 @@ private:
 	solid<T, Q> * solid_ = nullptr;
 
 	payload_t payload_;
+	mutable std::unique_ptr<rotated_convex> rotated_convex_;
 	bool rotated_ = false; // local_rotation_ != identity, cached
 
 	static_assert(std::size_t(shape_type::box) == box_i && std::size_t(shape_type::sphere) == sphere_i &&

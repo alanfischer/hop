@@ -86,6 +86,14 @@ template <typename T> inline void mul(quat<T> & r, T s) {
 // r = q1 * q2  (Hamilton product, right-to-left rotation composition).
 // Pre: &r != &q1 && &r != &q2. Use post_mul for in-place (r = r * q2).
 template <typename T> inline void mul(quat<T> & r, const quat<T> & q1, const quat<T> & q2) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		r.x = F::round(F::mul(q1.x, q2.w) + F::mul(q1.y, q2.z) - F::mul(q1.z, q2.y) + F::mul(q1.w, q2.x));
+		r.y = F::round(F::mul(q1.y, q2.w) + F::mul(q1.z, q2.x) + F::mul(q1.w, q2.y) - F::mul(q1.x, q2.z));
+		r.z = F::round(F::mul(q1.x, q2.y) - F::mul(q1.y, q2.x) + F::mul(q1.z, q2.w) + F::mul(q1.w, q2.z));
+		r.w = F::round(F::mul(q1.w, q2.w) - F::mul(q1.x, q2.x) - F::mul(q1.y, q2.y) - F::mul(q1.z, q2.z));
+		return;
+	}
 	r.x =  q1.x * q2.w + q1.y * q2.z - q1.z * q2.y + q1.w * q2.x;
 	r.y = -q1.x * q2.z + q1.y * q2.w + q1.z * q2.x + q1.w * q2.y;
 	r.z =  q1.x * q2.y - q1.y * q2.x + q1.z * q2.w + q1.w * q2.z;
@@ -94,6 +102,12 @@ template <typename T> inline void mul(quat<T> & r, const quat<T> & q1, const qua
 
 // In-place Hamilton product: q1 := q1 * q2.
 template <typename T> inline void post_mul(quat<T> & q1, const quat<T> & q2) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		quat<T> r;
+		mul(r, q1, q2);
+		q1 = r;
+		return;
+	}
 	T x =  q1.x * q2.w + q1.y * q2.z - q1.z * q2.y + q1.w * q2.x;
 	T y = -q1.x * q2.z + q1.y * q2.w + q1.z * q2.x + q1.w * q2.y;
 	T z =  q1.x * q2.y - q1.y * q2.x + q1.z * q2.w + q1.w * q2.z;
@@ -104,6 +118,18 @@ template <typename T> inline void post_mul(quat<T> & q1, const quat<T> & q2) {
 // r = q rotating v. Assumes q is a unit quat — for non-unit q the result is
 // scaled by |q|^2. Safe to call with &r == &v.
 template <typename T> inline void mul(vec3<T> & r, const quat<T> & q, const vec3<T> & v) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		// q·v, then that times q's conjugate, each sum rounded once.
+		using F = detail::fused<T>;
+		const T x = F::round(F::mul(q.y, v.z) - F::mul(q.z, v.y) + F::mul(q.w, v.x));
+		const T y = F::round(F::mul(q.z, v.x) + F::mul(q.w, v.y) - F::mul(q.x, v.z));
+		const T z = F::round(F::mul(q.x, v.y) - F::mul(q.y, v.x) + F::mul(q.w, v.z));
+		const T w = F::round(typename F::acc {} - F::mul(q.x, v.x) - F::mul(q.y, v.y) - F::mul(q.z, v.z));
+		r.x = F::round(F::mul(x, q.w) - F::mul(y, q.z) + F::mul(z, q.y) - F::mul(w, q.x));
+		r.y = F::round(F::mul(x, q.z) + F::mul(y, q.w) - F::mul(z, q.x) - F::mul(w, q.y));
+		r.z = F::round(F::mul(y, q.x) - F::mul(x, q.y) + F::mul(z, q.w) - F::mul(w, q.z));
+		return;
+	}
 	T x =  q.y * v.z - q.z * v.y + q.w * v.x;
 	T y = -q.x * v.z + q.z * v.x + q.w * v.y;
 	T z =  q.x * v.y - q.y * v.x + q.w * v.z;
@@ -115,6 +141,10 @@ template <typename T> inline void mul(vec3<T> & r, const quat<T> & q, const vec3
 }
 
 template <typename T> inline T length_squared(const quat<T> & q) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		return F::round(F::mul(q.x, q.x) + F::mul(q.y, q.y) + F::mul(q.z, q.z) + F::mul(q.w, q.w));
+	}
 	return q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
 }
 
@@ -124,12 +154,22 @@ template <typename T> inline T length(const quat<T> & q) {
 }
 
 template <typename T> inline T dot(const quat<T> & q1, const quat<T> & q2) {
+	if constexpr (is_fixed_scalar_v<T>) {
+		using F = detail::fused<T>;
+		return F::round(F::mul(q1.x, q2.x) + F::mul(q1.y, q2.y) + F::mul(q1.z, q2.z) + F::mul(q1.w, q2.w));
+	}
 	return q1.x * q2.x + q1.y * q2.y + q1.z * q2.z + q1.w * q2.w;
 }
 
 template <typename T> inline void normalize(quat<T> & q) {
 	using tr = scalar_traits<T>;
-	T inv_l = tr::one() / length(q);
+	// Already unit to the scalar's precision: dividing by sqrt(1) = 1 would leave every
+	// component as it is, so skip the root, the divide and the four multiplies. In
+	// fixed point that is most ticks of a body's spin.
+	const T l2 = length_squared(q);
+	if (l2 == tr::one())
+		return;
+	T inv_l = tr::one() / tr::sqrt(l2);
 	q.x *= inv_l; q.y *= inv_l; q.z *= inv_l; q.w *= inv_l;
 }
 
@@ -213,19 +253,45 @@ template <typename T> inline void set_mat3_from_quat(mat3<T> & r, const quat<T> 
 	T tx  = q.x * two;
 	T ty  = q.y * two;
 	T tz  = q.z * two;
-	T twx = tx * q.w;
-	T twy = ty * q.w;
-	T twz = tz * q.w;
-	T txx = tx * q.x;
-	T txy = ty * q.x;
-	T txz = tz * q.x;
-	T tyy = ty * q.y;
-	T tyz = tz * q.y;
-	T tzz = tz * q.z;
+	if constexpr (is_fixed_scalar_v<T>) {
+		// The same nine products (2q.x etc. are exact), each pair summed before it is
+		// rounded; a pair at a time, so few wide sums are held at once.
+		using F = detail::fused<T>;
+		using A = typename F::acc;
+		{
+			const A txy = F::mul(ty, q.x), twz = F::mul(tz, q.w);
+			r.set_at(0, 1, F::round(txy - twz));
+			r.set_at(1, 0, F::round(txy + twz));
+		}
+		{
+			const A txz = F::mul(tz, q.x), twy = F::mul(ty, q.w);
+			r.set_at(0, 2, F::round(txz + twy));
+			r.set_at(2, 0, F::round(txz - twy));
+		}
+		{
+			const A tyz = F::mul(tz, q.y), twx = F::mul(tx, q.w);
+			r.set_at(1, 2, F::round(tyz - twx));
+			r.set_at(2, 1, F::round(tyz + twx));
+		}
+		const A txx = F::mul(tx, q.x), tyy = F::mul(ty, q.y), tzz = F::mul(tz, q.z);
+		r.set_at(0, 0, tr::one() - F::round(tyy + tzz));
+		r.set_at(1, 1, tr::one() - F::round(txx + tzz));
+		r.set_at(2, 2, tr::one() - F::round(txx + tyy));
+	} else {
+		T twx = tx * q.w;
+		T twy = ty * q.w;
+		T twz = tz * q.w;
+		T txx = tx * q.x;
+		T txy = ty * q.x;
+		T txz = tz * q.x;
+		T tyy = ty * q.y;
+		T tyz = tz * q.y;
+		T tzz = tz * q.z;
 
-	r.set_at(0, 0, tr::one() - (tyy + tzz));  r.set_at(0, 1, txy - twz);               r.set_at(0, 2, txz + twy);
-	r.set_at(1, 0, txy + twz);                r.set_at(1, 1, tr::one() - (txx + tzz)); r.set_at(1, 2, tyz - twx);
-	r.set_at(2, 0, txz - twy);                r.set_at(2, 1, tyz + twx);               r.set_at(2, 2, tr::one() - (txx + tyy));
+		r.set_at(0, 0, tr::one() - (tyy + tzz));  r.set_at(0, 1, txy - twz);               r.set_at(0, 2, txz + twy);
+		r.set_at(1, 0, txy + twz);                r.set_at(1, 1, tr::one() - (txx + tzz)); r.set_at(1, 2, tyz - twx);
+		r.set_at(2, 0, txz - twy);                r.set_at(2, 1, tyz + twx);               r.set_at(2, 2, tr::one() - (txx + tyy));
+	}
 }
 
 // Extract a unit quat from a pure-rotation matrix. Ken Shoemake's algorithm.

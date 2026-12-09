@@ -326,7 +326,7 @@ template <typename T, typename Q>
 inline bool mover_world_capsule(hop::solid<T, Q> * s, hop::shape<T, Q> * sh, const hop::vec3<T> & mover_pos,
                                 hop::vec3<T> & p1, hop::vec3<T> & p2, T & radius) {
 	hop::mat3<Q> Rm;
-	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(Rm, s, sh);
 	hop::vec3<T> base, off;
 	hop::mul(base, s->get_orientation(), sh->get_local_position());
 	hop::add(base, mover_pos);
@@ -469,12 +469,12 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T, Q> * s, 
 	if (type != hop::shape_type::box && type != hop::shape_type::convex_solid)
 		return false;
 	hop::mat3<Q> Rm, R;
-	hop::mul(Rm, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(Rm, s, sh);
 	hop::mul(R, Rt, Rm);
 	hop::vec3<T> world_base, base;
 	hop::mul(world_base, s->get_orientation(), sh->get_local_position());
 	hop::mul(base, Rt, world_base);
-	hop::build_world_polytope(out.shape, sh, R, base, contact_eps<T>());
+	hop::build_world_polytope(out.shape, sh, R, base);
 	if (out.shape.empty())
 		return false;
 	if (out.shape.is_box) {
@@ -699,7 +699,7 @@ inline int trace_solid_triangles(hop::collision<T, Q> out[], int max_out, hop::s
 			touches[shallowest] = t;
 	};
 
-	thread_local polytope_scratch<T> scratch;
+	HOP_THREAD_LOCAL polytope_scratch<T> scratch;
 	for (const auto & sh_ptr : s->get_shapes()) {
 		hop::shape<T, Q> * sh = sh_ptr.get();
 		// The shape in the local frame, and the box around it at the start.

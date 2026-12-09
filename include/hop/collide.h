@@ -535,12 +535,12 @@ void trace_rounded_convex_forward(collision<T, Q> & col, const segment<T> & seg,
 	const T radius = is_capsule ? sh1->get_capsule().radius : sh1->get_sphere().radius;
 	const vec3<T> & prim_origin = is_capsule ? sh1->get_capsule().origin : sh1->get_sphere().origin;
 	mat3<Q> Rc, R1;
-	mul(Rc, s2->get_orientation(), sh2->get_local_rotation());
-	mul(R1, s1->get_orientation(), sh1->get_local_rotation());
+	world_rotation(Rc, s2, sh2);
+	world_rotation(R1, s1, sh1);
 	vec3<T> D_world;
 	if (is_capsule)
 		mul(D_world, R1, sh1->get_capsule().direction);
-	thread_local convex_solid<T> cs, box_scratch;
+	HOP_THREAD_LOCAL convex_solid<T> cs, box_scratch;
 	inflate_convex_world(cs, polytope_of(sh2, box_scratch), Rc, radius, is_capsule, D_world, margin);
 	// Primitive reference offset from s1's position: s1_orientation·lp1 + R1·prim_origin.
 	vec3<T> sh1_offset, ro;
@@ -561,12 +561,12 @@ void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg
 	const T radius = is_capsule ? sh2->get_capsule().radius : sh2->get_sphere().radius;
 	const vec3<T> & prim_origin = is_capsule ? sh2->get_capsule().origin : sh2->get_sphere().origin;
 	mat3<Q> Rc, R2;
-	mul(Rc, s1->get_orientation(), sh1->get_local_rotation());
-	mul(R2, s2->get_orientation(), sh2->get_local_rotation());
+	world_rotation(Rc, s1, sh1);
+	world_rotation(R2, s2, sh2);
 	vec3<T> D_world;
 	if (is_capsule)
 		mul(D_world, R2, sh2->get_capsule().direction);
-	thread_local convex_solid<T> cs, box_scratch;
+	HOP_THREAD_LOCAL convex_solid<T> cs, box_scratch;
 	inflate_convex_world(cs, polytope_of(sh1, box_scratch), Rc, radius, is_capsule, D_world, margin);
 	// lp_delta in world: s2_orientation·lp2 − s1_orientation·lp1 (trace_inverted_convex
 	// adds it to s2_position − s1_position to reach the convex's local frame).
@@ -588,7 +588,7 @@ template <typename T, typename Q>
 inline void rounded_contact_point(const solid<T, Q> * s, const shape<T, Q> * sh, const vec3<T> & lp,
                                   const vec3<T> & n, vec3<T> & out) {
 	mat3<Q> R;
-	mul(R, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(R, s, sh);
 	vec3<T> local_ref;
 	T radius;
 	if (sh->get_type() == shape_type::capsule) {
@@ -954,7 +954,7 @@ inline bool convex_face_core_closest(const convex_solid<T> & cs, const vec3<T> &
 template <typename T, typename Q> inline bool shape_world_rotation(mat3<Q> & R, const solid<T, Q> * s, const shape<T, Q> * sh) {
 	if (!s->is_oriented() && !sh->is_rotated())
 		return false;
-	mul(R, s->get_orientation(), sh->get_local_rotation());
+	world_rotation(R, s, sh);
 	return R != mat3<Q>();
 }
 
@@ -1067,6 +1067,43 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 			});
 		} else {
 			const convex_solid<T> & cs = psh->get_convex_solid();
+			// Early out for a clearly separated pair, as the oriented polytope path does
+			// against its CSO: a face plane's distance bounds the core's distance to the
+			// convex from below, and is linear along the core segment and along the
+			// sweep (which only translates). So one face that keeps both ends of the
+			// core clear of the radii, by more than twice the contact tolerance, at both
+			// ends of the motion proves conservative_advance's clean miss: return it
+			// without running it (or the GJK it falls back to off a face).
+			{
+				vec3<T> q, l0, l1, rel, dl; // core ends and its motion, in the convex's frame
+				add(q, rnd_base0, re0);
+				box_to_local(l0, q, poly_base0, RpT, poly_id);
+				if (is_capsule) {
+					add(q, rnd_base0, re1);
+					box_to_local(l1, q, poly_base0, RpT, poly_id);
+				}
+				if (poly_is_target)
+					rel.set(seg.direction);
+				else
+					neg(rel, seg.direction);
+				if (poly_id)
+					dl.set(rel);
+				else
+					mul(dl, RpT, rel);
+				const T tol = ca_tolerance(epsilon);
+				const T clear = combined_radius + tol + tol;
+				for (const auto & pl : cs.planes) {
+					T m = dot(pl.normal, l0) - pl.distance;
+					if (m <= clear)
+						continue;
+					if (is_capsule)
+						m = tr::min_val(m, dot(pl.normal, l1) - pl.distance);
+					if (m + tr::min_val(T {}, dot(pl.normal, dl)) > clear) {
+						col.time = tr::one();
+						return true;
+					}
+				}
+			}
 			// GJK, for a contact no face settles.
 			const bool rot = rot_a || rot_b;
 			mat3<Q> Rat, Rbt;
@@ -1179,38 +1216,46 @@ template <typename T> struct world_polytope {
 			against = r - c;
 			return;
 		}
-		along = vertex_support(d);
-		against = vertex_support(-d);
-	}
-
-private:
-	// max over verts of d·v.
-	T vertex_support(const vec3<T> & d) const {
-		T best = dot(d, verts[0]);
+		// One pass: the height along −d is minus the lowest along d.
+		T hi = dot(d, verts[0]);
+		T lo = hi;
 		for (size_t i = 1; i < verts.size(); ++i) {
-			T dp = dot(d, verts[i]);
-			if (dp > best)
-				best = dp;
+			const T dp = dot(d, verts[i]);
+			if (dp > hi)
+				hi = dp;
+			else if (dp < lo)
+				lo = dp;
 		}
-		return best;
+		along = hi;
+		against = -lo;
 	}
 };
 
+// R's images of the x, y and z unit axes. Those are R's columns, exactly, so with
+// one scalar type for both there is nothing to multiply.
+template <typename T, typename Q> inline void rotated_axes(vec3<T> (&ax)[3], const mat3<Q> & R) {
+	if constexpr (std::is_same_v<T, Q>) {
+		for (int k = 0; k < 3; ++k)
+			ax[k].set(R.data[k * 3], R.data[k * 3 + 1], R.data[k * 3 + 2]);
+	} else {
+		mul(ax[0], R, constants<T>::x_unit_vec3());
+		mul(ax[1], R, constants<T>::y_unit_vec3());
+		mul(ax[2], R, constants<T>::z_unit_vec3());
+	}
+}
+
 // Fill `wp` for a box or convex shape rotated by R and placed at `base` (already
 // mover-relative). For a box: its centre and half extents, the 6 ±axis face
-// normals, and the 3 axes as edge directions. For a convex: rotated
-// vertices/plane-normals, and edge directions as the deduplicated pairwise cross
-// products of its face normals (a safe superset of its true edge directions — see
-// header note).
+// normals, and the 3 axes as edge directions. For a convex: rotated vertices, plane
+// normals and edge directions (ensure_edges).
 template <typename T, typename Q>
 inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
-                                 const mat3<Q> & R, const vec3<T> & base, T epsilon) {
+                                 const mat3<Q> & R, const vec3<T> & base) {
 	using tr = scalar_traits<T>;
 	wp.verts.clear();
 	wp.normals.clear();
 	wp.edges.clear();
 	wp.is_box = sh->get_type() == shape_type::box;
-	const T eps2 = tr::epsilon_squared(epsilon);
 
 	if (wp.is_box) {
 		const aa_box<T> & b = sh->get_box();
@@ -1222,9 +1267,7 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 		mul(wp.center, R, center);
 		add(wp.center, base);
 		vec3<T> ax[3];
-		mul(ax[0], R, constants<T>::x_unit_vec3());
-		mul(ax[1], R, constants<T>::y_unit_vec3());
-		mul(ax[2], R, constants<T>::z_unit_vec3());
+		rotated_axes(ax, R);
 		for (int i = 0; i < 3; ++i) {
 			wp.normals.push_back(ax[i]);
 			wp.normals.push_back(-ax[i]);
@@ -1233,84 +1276,111 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 		return;
 	}
 
-	// convex_solid
-	const convex_solid<T> & cs = sh->get_convex_solid();
-	ensure_vertices(cs);
-	for (const auto & v : cs.vertices) {
+	// convex_solid: rotated once for each orientation (shape::rotated_convex), then
+	// placed at `base`, the same bits as rotating every time.
+	auto & rc = sh->get_rotated_convex();
+	if (!rc.valid || rc.by != R) {
+		const convex_solid<T> & cs = sh->get_convex_solid();
+		ensure_vertices(cs);
+		ensure_edges(cs);
+		rc.verts.clear();
+		rc.normals.clear();
+		rc.edges.clear();
+		for (const auto & v : cs.vertices) {
+			vec3<T> w;
+			mul(w, R, v);
+			rc.verts.push_back(w);
+		}
+		for (const auto & p : cs.planes) {
+			vec3<T> n;
+			mul(n, R, p.normal);
+			rc.normals.push_back(n);
+		}
+		for (const auto & e : cs.edges) {
+			vec3<T> w;
+			mul(w, R, e);
+			rc.edges.push_back(w);
+		}
+		rc.by = R;
+		rc.valid = true;
+	}
+	for (const auto & v : rc.verts) {
 		vec3<T> w;
-		mul(w, R, v);
-		add(w, base);
+		add(w, v, base);
 		wp.verts.push_back(w);
 	}
-	for (const auto & p : cs.planes) {
-		vec3<T> n;
-		mul(n, R, p.normal);
-		wp.normals.push_back(n);
+	wp.normals.assign(rc.normals.begin(), rc.normals.end());
+	wp.edges.assign(rc.edges.begin(), rc.edges.end());
+}
+
+// Coincident planes are common in a CSO build (a box edge direction crossed with the
+// other box's axis reproduces a face normal), and an exact duplicate makes the
+// plane-based trace reject its own entry under fixed-point rounding: the point
+// recomputed at the entry plane's TOI lands an ulp *outside* its twin, failing the
+// strict "inside all other planes" test. These drop a normal already carried at
+// (near-)equal distance — same half-space, so the CSO is unchanged.
+template <typename T> constexpr T cso_same_distance() { return scalar_traits<T>::from_milli(1); }
+template <typename T> constexpr T cso_same_normal() { return scalar_traits<T>::from_milli(999); }
+
+// Add N's tangent planes along n and −n, each unless one of the first `scan` planes
+// of `out` already is it. One pass serves both signs: a plane's normal dotted with −n
+// is that dot negated.
+template <typename T>
+inline void add_cso_plane_pair(convex_solid<T> & out, const world_polytope<T> & A, const world_polytope<T> & B,
+                               const vec3<T> & n, bool negative_first, size_t scan) {
+	using tr = scalar_traits<T>;
+	T a_along, a_against, b_along, b_against;
+	A.support_pair(n, a_along, a_against);
+	B.support_pair(n, b_along, b_against);
+	const T d_pos = b_along + a_against;
+	const T d_neg = b_against + a_along;
+	bool have_pos = false, have_neg = false;
+	for (size_t i = 0; i < scan; ++i) {
+		const plane<T> & p = out.planes[i];
+		const T c = dot(p.normal, n);
+		if (c > cso_same_normal<T>() && tr::abs(p.distance - d_pos) <= cso_same_distance<T>())
+			have_pos = true;
+		else if (-c > cso_same_normal<T>() && tr::abs(p.distance - d_neg) <= cso_same_distance<T>())
+			have_neg = true;
 	}
-	const size_t edge_cap = 64;
-	for (size_t i = 0; i < wp.normals.size() && wp.edges.size() < edge_cap; ++i) {
-		for (size_t j = i + 1; j < wp.normals.size() && wp.edges.size() < edge_cap; ++j) {
-			vec3<T> e;
-			cross(e, wp.normals[i], wp.normals[j]);
-			if (!normalize_carefully(e, epsilon))
-				continue; // parallel normals — no edge direction
-			bool dup = false;
-			for (const auto & ex : wp.edges) {
-				vec3<T> c;
-				cross(c, ex, e);
-				if (length_squared(c) <= eps2) { // collinear with an existing edge dir
-					dup = true;
-					break;
-				}
-			}
-			if (!dup)
-				wp.edges.push_back(e);
+	if (negative_first && !have_neg)
+		out.planes.push_back(plane<T>(-n, d_neg));
+	if (!have_pos)
+		out.planes.push_back(plane<T>(n, d_pos));
+	if (!negative_first && !have_neg)
+		out.planes.push_back(plane<T>(-n, d_neg));
+}
+
+// The edge × edge planes of the CSO, ±(edge_A × edge_B), added to `out` after its
+// face planes (build_polytope_cso).
+template <typename T>
+inline void add_cso_edge_planes(convex_solid<T> & out, const world_polytope<T> & A,
+                                const world_polytope<T> & B, T epsilon) {
+	for (const auto & ea : A.edges) {
+		for (const auto & eb : B.edges) {
+			vec3<T> n;
+			cross(n, ea, eb);
+			if (!normalize_carefully(n, epsilon))
+				continue; // parallel edges — degenerate, skip (only loosens the bound)
+			add_cso_plane_pair(out, A, B, n, false, out.planes.size());
 		}
 	}
 }
 
 // Build the CSO N = S_B ⊖ S_A as a convex_solid. Each plane is the tangent of N
 // in some candidate normal direction n, at distance h_N(n) = sup_B(n)+sup_A(−n):
-// B's face normals, A's face normals negated, and ±(edge_A × edge_B).
+// B's face normals, A's face normals negated, and ±(edge_A × edge_B). With
+// `faces_only`, just the face planes: add_cso_edge_planes adds the rest, the same
+// planes in the same order.
 template <typename T>
 inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & A,
-                               const world_polytope<T> & B, T epsilon) {
+                               const world_polytope<T> & B, T epsilon, bool faces_only = false) {
 	using tr = scalar_traits<T>;
 	out.planes.clear();
 	out.vertices.clear();
 	out.planes.reserve(A.normals.size() + B.normals.size() + A.edges.size() * B.edges.size() * 2);
-	// Coincident planes are common here (a box edge direction crossed with the
-	// other box's axis reproduces a face normal), and an exact duplicate makes the
-	// plane-based trace reject its own entry under fixed-point rounding: the point
-	// recomputed at the entry plane's TOI lands an ulp *outside* its twin, failing
-	// the strict "inside all other planes" test. Drop a normal we already carry at
-	// (near-)equal distance — same half-space, so the CSO is unchanged.
-	const T dist_tol = tr::from_milli(1);
-	const T same_normal = tr::from_milli(999);
-	// Add the tangent planes along n and −n, each unless one of the first `scan`
-	// planes already is it. One pass serves both signs: a plane's normal dotted
-	// with −n is that dot negated.
 	auto add_both = [&](const vec3<T> & n, bool negative_first, size_t scan) {
-		T a_along, a_against, b_along, b_against;
-		A.support_pair(n, a_along, a_against);
-		B.support_pair(n, b_along, b_against);
-		const T d_pos = b_along + a_against;
-		const T d_neg = b_against + a_along;
-		bool have_pos = false, have_neg = false;
-		for (size_t i = 0; i < scan; ++i) {
-			const plane<T> & p = out.planes[i];
-			const T c = dot(p.normal, n);
-			if (c > same_normal && tr::abs(p.distance - d_pos) <= dist_tol)
-				have_pos = true;
-			else if (-c > same_normal && tr::abs(p.distance - d_neg) <= dist_tol)
-				have_neg = true;
-		}
-		if (negative_first && !have_neg)
-			out.planes.push_back(plane<T>(-n, d_neg));
-		if (!have_pos)
-			out.planes.push_back(plane<T>(n, d_pos));
-		if (!negative_first && !have_neg)
-			out.planes.push_back(plane<T>(-n, d_neg));
+		add_cso_plane_pair(out, A, B, n, negative_first, scan);
 	};
 	auto add_one = [&](const vec3<T> & n) {
 		T a_along, a_against, b_along, b_against;
@@ -1318,7 +1388,7 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 		B.support_pair(n, b_along, b_against);
 		const T d = b_along + a_against;
 		for (const auto & p : out.planes) {
-			if (dot(p.normal, n) > same_normal && tr::abs(p.distance - d) <= dist_tol)
+			if (dot(p.normal, n) > cso_same_normal<T>() && tr::abs(p.distance - d) <= cso_same_distance<T>())
 				return;
 		}
 		out.planes.push_back(plane<T>(n, d));
@@ -1341,15 +1411,123 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 		for (const auto & na : A.normals)
 			add_one(-na);
 	}
-	for (const auto & ea : A.edges) {
-		for (const auto & eb : B.edges) {
-			vec3<T> n;
-			cross(n, ea, eb);
-			if (!normalize_carefully(n, epsilon))
-				continue; // parallel edges — degenerate, skip (only loosens the bound)
-			add_both(n, false, out.planes.size());
+	if (!faces_only)
+		add_cso_edge_planes(out, A, B, epsilon);
+}
+
+// One face of a box can be the whole CSO. When the other polytope stays, all sweep
+// long, inside that face's extent along the box's other two axes, and beyond the box's
+// centre on the face's side, it can meet the box only through that face: the box is
+// then, for it, the half-space behind the face, and N is the single tangent plane along
+// the face normal. Every other candidate plane is tangent to N too, so none can give
+// a larger signed distance there, and the sweep sees what the full build would. Exact
+// for a box at any orientation. A body over the floor away from the walls, or against
+// a wall away from the floor, takes this path; near the face's edges, or round its
+// side, build_polytope_cso does the full job. `slack` keeps the other that far inside
+// the face, and must cover the margin the sweep inflates the planes by.
+//
+// Past one edge of the box — inside its extent along that edge, beyond its centre on
+// both other axes — the other can meet it only through the two faces at the edge or
+// the edge itself: the box is the wedge behind those faces. A wedge has no corners, so
+// N's faces are the two face planes and ±(edge × each edge of the other), and those
+// are all the planes needed: for an octahedron, 14 where the full build makes about
+// 50. A body in the corner of a floor and a wall takes this path against both: it
+// pokes past the floor's edge into the wall and below the wall's foot into the floor.
+//
+// Returns false, leaving `out` alone, when neither shape is a box with such a face or
+// edge.
+template <typename T>
+inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, const world_polytope<T> & B,
+                           const vec3<T> & motion, T slack, T epsilon) {
+	using tr = scalar_traits<T>;
+	// `box_is_target`: the box is B, fixed, and the other moves by `motion`; otherwise
+	// the box is the mover A, and the other moves, as the box sees it, by −motion.
+	auto try_box = [&](const world_polytope<T> & box, const world_polytope<T> & other, bool box_is_target) {
+		if (!box.is_box)
+			return false;
+		const T half[3] = {box.half.x, box.half.y, box.half.z};
+		T lo[3], hi[3], c[3];
+		for (int k = 0; k < 3; ++k) {
+			const vec3<T> & e = box.edges[k];
+			T up, down; // the other's support along e and along −e
+			other.support_pair(e, up, down);
+			T m = dot(motion, e);
+			if (!box_is_target)
+				m = -m;
+			hi[k] = up + tr::max_val(m, T {});
+			lo[k] = -down + tr::min_val(m, T {});
+			c[k] = dot(box.center, e);
 		}
-	}
+		for (int k = 0; k < 3; ++k) {
+			bool inside = true;
+			for (int j = 0; j < 3 && inside; ++j)
+				if (j != k)
+					inside = lo[j] > c[j] - half[j] + slack && hi[j] < c[j] + half[j] - slack;
+			if (!inside)
+				continue;
+			vec3<T> f; // the outward normal of the face the other lies beyond
+			if (lo[k] > c[k])
+				f = box.edges[k];
+			else if (hi[k] < c[k])
+				f = -box.edges[k];
+			else
+				continue;
+			// N = S_B ⊖ S_A: B's face normals as they are, A's negated (as in
+			// build_polytope_cso), each at h_N(n) = sup_B(n) + sup_A(−n).
+			const vec3<T> n = box_is_target ? f : -f;
+			T a_along, a_against, b_along, b_against;
+			A.support_pair(n, a_along, a_against);
+			B.support_pair(n, b_along, b_against);
+			out.planes.clear();
+			out.vertices.clear();
+			out.planes.push_back(plane<T>(n, b_along + a_against));
+			return true;
+		}
+		// The edge case: inside along one axis, beyond the centre on the other two.
+		int along = -1;
+		for (int k = 0; k < 3; ++k)
+			if (lo[k] > c[k] - half[k] + slack && hi[k] < c[k] + half[k] - slack) {
+				along = k;
+				break;
+			}
+		if (along < 0)
+			return false;
+		vec3<T> face[2];
+		int nf = 0;
+		for (int k = 0; k < 3; ++k) {
+			if (k == along)
+				continue;
+			if (lo[k] > c[k])
+				face[nf++] = box.edges[k];
+			else if (hi[k] < c[k])
+				face[nf++] = -box.edges[k];
+			else
+				return false;
+		}
+		out.planes.clear();
+		out.vertices.clear();
+		for (int i = 0; i < 2; ++i) {
+			const vec3<T> n = box_is_target ? face[i] : -face[i];
+			T a_along, a_against, b_along, b_against;
+			A.support_pair(n, a_along, a_against);
+			B.support_pair(n, b_along, b_against);
+			out.planes.push_back(plane<T>(n, b_along + a_against));
+		}
+		// edge_A × edge_B, in that order, as build_polytope_cso crosses them
+		const vec3<T> & e = box.edges[along];
+		for (const auto & eo : other.edges) {
+			vec3<T> n;
+			if (box_is_target)
+				cross(n, eo, e);
+			else
+				cross(n, e, eo);
+			if (!normalize_carefully(n, epsilon))
+				continue; // parallel edges: no plane
+			add_cso_plane_pair(out, A, B, n, false, out.planes.size());
+		}
+		return true;
+	};
+	return try_box(B, A, true) || try_box(A, B, false);
 }
 
 // A triangle as a flat polytope for the CSO build: its corners, both faces, and its
@@ -1422,8 +1600,8 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
                                          bool discovery = false) {
 	using tr = scalar_traits<T>;
 	mat3<Q> R1, R2;
-	mul(R1, s1->get_orientation(), sh1->get_local_rotation());
-	mul(R2, s2->get_orientation(), sh2->get_local_rotation());
+	world_rotation(R1, s1, sh1);
+	world_rotation(R2, s2, sh2);
 	// Mover-relative bases (subtract seg.origin from each world base):
 	//   base1 − seg.origin = orientation1 · lp1
 	//   base2 − seg.origin = (s2.position − s1.position) + orientation2 · lp2
@@ -1435,14 +1613,31 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
 	add(base2, rel);
 
 	// Per-thread scratch: clear() keeps capacity, so a warm tick allocates nothing.
-	thread_local world_polytope<T> A, B;
-	thread_local convex_solid<T> cso;
-	build_world_polytope(A, sh1, R1, base1, epsilon);
-	build_world_polytope(B, sh2, R2, base2, epsilon);
+	HOP_THREAD_LOCAL world_polytope<T> A, B;
+	HOP_THREAD_LOCAL convex_solid<T> cso;
+	build_world_polytope(A, sh1, R1, base1);
+	build_world_polytope(B, sh2, R2, base2);
 	if (A.empty() || B.empty())
 		return; // malformed convex — leave col untouched (no hit)
 
-	build_polytope_cso(cso, A, B, epsilon);
+	if (!build_face_cso(cso, A, B, seg.direction, margin + ca_tolerance(epsilon) + ca_tolerance(epsilon), epsilon)) {
+		// Face planes first, as a separating-axis test tries face axes before edge
+		// pairs. The sweep's distance is the largest over N's planes, so one plane
+		// that keeps the config point clear, by more than conservative advancement's
+		// tolerance, at both ends of the motion (and so all along it: it is linear)
+		// proves a miss, the miss the full set would find. Most full builds are such
+		// misses, and the edge × edge planes are most of a build's work.
+		build_polytope_cso(cso, A, B, epsilon, true);
+		const T clear = ca_tolerance(epsilon) + ca_tolerance(epsilon);
+		for (const auto & p : cso.planes) {
+			const T d = p.distance + margin;
+			if (-d > clear && dot(p.normal, seg.direction) - d > clear) {
+				col.time = tr::one();
+				return;
+			}
+		}
+		add_cso_edge_planes(cso, A, B, epsilon);
+	}
 
 	// Sweep the config point (origin, moving by seg.direction) through N using
 	// conservative advancement, with the CSO's exact deepest-face signed distance as
@@ -1547,9 +1742,7 @@ inline bool build_support_face(manifold_face<T> & out, const shape<T, Q> * sh, c
 		sub(half, b.maxs, b.mins);
 		mul(half, tr::half());
 		vec3<T> ax[3];
-		mul(ax[0], R, constants<T>::x_unit_vec3());
-		mul(ax[1], R, constants<T>::y_unit_vec3());
-		mul(ax[2], R, constants<T>::z_unit_vec3());
+		rotated_axes(ax, R);
 		// Most-aligned face. Strictly-greater keeps the lower index on a tie, so a
 		// contact exactly on a corner picks the same face run to run.
 		int best_axis = 0;
@@ -2315,7 +2508,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 		if (sa->get_type() == shape_type::sphere)
 			continue;  // one point however it is asked; nothing to clip
 		mat3<Q> Ra;
-		mul(Ra, a->get_orientation(), sa->get_local_rotation());
+		world_rotation(Ra, a, sa);
 		vec3<T> base_a;
 		mul(base_a, a->get_orientation(), sa->get_local_position());
 		for (int j = 0; j < nb && nscratch < scratch_cap; ++j) {
@@ -2323,7 +2516,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 			if (sb->get_type() == shape_type::sphere)
 				continue;
 			mat3<Q> Rb;
-			mul(Rb, b->get_orientation(), sb->get_local_rotation());
+			world_rotation(Rb, b, sb);
 			vec3<T> base_b;
 			mul(base_b, b->get_orientation(), sb->get_local_position());
 			add(base_b, rel);
@@ -2427,7 +2620,7 @@ void test_segment(collision<T, Q> & result, const segment<T> & seg, solid<T, Q> 
 		mat3<Q> R;
 		vec3<T> base;
 		if (solid_oriented) {
-			mul(R, s->get_orientation(), sh->get_local_rotation());
+			world_rotation(R, s, sh);
 			vec3<T> roff;
 			mul(roff, s->get_orientation(), sh->get_local_position());
 			add(base, s->get_position(), roff);
@@ -2629,7 +2822,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				add(iseg.origin, s2->get_position(), roff);
 				mul(iseg.direction, seg.direction, -tr::one());
 				mat3<Q> R;
-				mul(R, s1->get_orientation(), sh1->get_local_rotation());
+				world_rotation(R, s1, sh1);
 				vec3<T> tr_origin;
 				mul(roff, s1->get_orientation(), lp1);
 				add(tr_origin, seg.origin, roff);
@@ -2641,7 +2834,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				modify_scope = true;
 			} else if (sh2->get_type() == shape_type::traceable) {
 				mat3<Q> R;
-				mul(R, s2->get_orientation(), sh2->get_local_rotation());
+				world_rotation(R, s2, sh2);
 				vec3<T> tr_origin, roff;
 				mul(roff, s2->get_orientation(), lp2);
 				add(tr_origin, s2->get_position(), roff);
@@ -2712,7 +2905,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				vec3<T> half;
 				sub(half, sh1->get_box().maxs, sh1->get_box().mins);
 				mul(half, tr::half());
-				thread_local convex_solid<T> cs;
+				HOP_THREAD_LOCAL convex_solid<T> cs;
 				build_convex_box_minkowski(cs, sh2->get_convex_solid(), half);
 				vec3<T> sh1_offset;
 				add(sh1_offset, sh1->get_box().mins, sh1->get_box().maxs);
@@ -2815,7 +3008,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				vec3<T> half;
 				sub(half, sh2->get_box().maxs, sh2->get_box().mins);
 				mul(half, tr::half());
-				thread_local convex_solid<T> cs;
+				HOP_THREAD_LOCAL convex_solid<T> cs;
 				build_convex_box_minkowski(cs, sh1->get_convex_solid(), half);
 				vec3<T> sh2_offset;
 				add(sh2_offset, sh2->get_box().mins, sh2->get_box().maxs);
@@ -2839,7 +3032,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 			// unbounded along sh1's face normals, the same false-positive static
 			// overlap that box-vs-convex hits without its axis planes.
 			else if (sh1->get_type() == shape_type::convex_solid && sh2->get_type() == shape_type::convex_solid) {
-				thread_local convex_solid<T> cs;
+				HOP_THREAD_LOCAL convex_solid<T> cs;
 				build_convex_convex_minkowski(cs, sh1->get_convex_solid(), sh2->get_convex_solid());
 				inflate_planes(cs);
 				trace_forward_convex(col, seg, s2->get_position(), lp2, cs, lp1, epsilon);
