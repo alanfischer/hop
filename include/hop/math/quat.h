@@ -129,7 +129,13 @@ template <typename T> inline T dot(const quat<T> & q1, const quat<T> & q2) {
 
 template <typename T> inline void normalize(quat<T> & q) {
 	using tr = scalar_traits<T>;
-	T inv_l = tr::one() / length(q);
+	// Already unit to the scalar's precision: dividing by sqrt(1) = 1 would leave every
+	// component as it is, so skip the root, the divide and the four multiplies. In
+	// fixed point that is most ticks of a body's spin.
+	const T l2 = length_squared(q);
+	if (l2 == tr::one())
+		return;
+	T inv_l = tr::one() / tr::sqrt(l2);
 	q.x *= inv_l; q.y *= inv_l; q.z *= inv_l; q.w *= inv_l;
 }
 

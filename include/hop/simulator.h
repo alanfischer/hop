@@ -1296,7 +1296,16 @@ inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, ve
 	// duration of the contact solve, so the tensor is cached on the body (rebuilt
 	// once per tick by the orientation writers) and this hot path — called per
 	// angular pair × solver iterations, plus on every angular impulse — is a single
-	// mat3×vec3 rather than a transpose and two matrix multiplies.
+	// mat3×vec3 rather than a transpose and two matrix multiplies. With the same
+	// inverse inertia about every axis it is a scale, the same bits as that mat3×vec3
+	// (whose other products are exact zeros) in three multiplies instead of nine.
+	if (s->isotropic_inertia()) {
+		const T d = s->get_inv_inertia().x;
+		out.x = mul_as<O>(d, v.x);
+		out.y = mul_as<O>(d, v.y);
+		out.z = mul_as<O>(d, v.z);
+		return;
+	}
 	mul(out, s->get_inv_inertia_world(), v);
 }
 

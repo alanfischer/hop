@@ -307,7 +307,24 @@ public:
 	// writers) and the hot path reduces to a single mat3×vec3. Zero for a
 	// non-rotating body (inv_inertia == 0 ⇒ M == 0).
 	const mat3<T> & get_inv_inertia_world() const { return inv_inertia_world_; }
+	// True, in a fixed-point T, when the inverse inertia is the same about every axis (a
+	// sphere, a cube, a regular octahedron, or a body that doesn't spin): M is then that
+	// number times the identity whatever the orientation, and I⁻¹·v is v scaled by it.
+	// Floating point keeps the products, so its results stay what they were: there the
+	// multiplies are cheap and their rounding is far below anything a scene shows.
+	bool isotropic_inertia() const { return isotropic_inertia_; }
 	void update_inv_inertia_world() {
+		isotropic_inertia_ = is_fixed_scalar_v<T> && inv_inertia_.x == inv_inertia_.y && inv_inertia_.y == inv_inertia_.z;
+		if (isotropic_inertia_) {
+			// R·(d·1)·Rᵀ = d·R·Rᵀ = d·1 for a rotation R: built directly rather than
+			// through products that would only add rounding to it.
+			const T d = inv_inertia_.x;
+			mat3<T> & m = inv_inertia_world_;
+			m.data[0] = m.data[4] = m.data[8] = d;
+			m.data[1] = m.data[2] = m.data[3] = T {};
+			m.data[5] = m.data[6] = m.data[7] = T {};
+			return;
+		}
 		if constexpr (std::is_same_v<T, Q>) {
 			mat3<T> d; // diag(inv_inertia_); default-constructed to identity, so clear it
 			d.data[0] = inv_inertia_.x;
@@ -529,6 +546,7 @@ private:
 	// -- Hot: every-tick gates and integration math --
 	bool active_ = true;
 	bool oriented_ = false;       // orientation_ != identity, cached by orientation_changed()
+	bool isotropic_inertia_ = false; // fixed-point T and inv_inertia_'s three components equal, cached by update_inv_inertia_world()
 	int scope_ = -1;
 	vec3<T> position_;
 	mat3<Q> orientation_;         // body→world rotation; the queried form. For a dynamic body it is derived from orientation_q_ each step; identity by default

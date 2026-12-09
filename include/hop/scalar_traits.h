@@ -670,15 +670,40 @@ template <> struct scalar_traits<fixed8> {
 
 	static constexpr fixed8 abs(fixed8 v) { return v.raw < 0 ? -v : v; }
 
-	// Exact floor(sqrt(raw · 2^8)): fixed12's floor(sqrt(raw · 2^12)) of the same raw,
-	// which is 4 times as much, over 4 (floor(floor(4y) / 4) = floor(y)). A platform
+	// Exact floor(sqrt(raw · 2^8)), digit by digit as fixed12's: the radicand is 23 bits
+	// whose low 8 are zero, fed in two bits at a time from raw and then four pairs of
+	// zeros, 12 steps to fixed12's 18. (fixed12's root of the same raw, which is 4 times
+	// as much, over 4 is the same number: floor(floor(4y) / 4) = floor(y).) A platform
 	// can supply its own through HOP_FIXED8_SQRT_RAW (raw in, raw root out, 0 for
 	// raw ≤ 0).
 	static fixed8 sqrt(fixed8 v) {
 #if defined(HOP_FIXED8_SQRT_RAW)
 		return fixed8::from_raw(HOP_FIXED8_SQRT_RAW(v.raw));
 #endif
-		return fixed8::from_raw(scalar_traits<fixed12>::sqrt(fixed12::from_raw(v.raw)).raw >> 2);
+		if (v.raw <= 0)
+			return zero();
+		// raw's 15 bits at the top of n, below a zero bit, so its next pair is always
+		// n >> 30.
+		uint32_t n = static_cast<uint32_t>(v.raw) << 16;
+		uint32_t root = 0, rem = 0;
+		// Kept a loop: GCC unrolls 12 steps at -O3, and straight-line code that size
+		// misses a small instruction cache (a 68020's is 256 bytes) on every fetch.
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
+		for (int pair = 0; pair < 12; ++pair) { // 8 pairs from raw, then 4 of zeros
+			rem = (rem << 2) | (n >> 30);
+			n <<= 2;
+			root <<= 1;
+			const uint32_t trial = (root << 1) | 1u;
+			if (rem >= trial) {
+				rem -= trial;
+				root |= 1u;
+			}
+		}
+		return fixed8::from_raw(static_cast<int32_t>(root));
 	}
 
 	// Trig through fixed16's polynomials: Q8.8 → Q16.16 is an 8-bit shift each way.
