@@ -1,12 +1,17 @@
 #pragma once
 
-// fixed16's multiply in one 68020 instruction, plugged in through fixed16's
-// HOP_FIXED16_MUL_RAW hook: -include fast_fixed16_68020.h -DHOP_FIXED16_MUL_RAW=fast_mul16.
+// fixed16's multiply and divide in one 68020 instruction each, plugged in through
+// fixed16's hooks: -include fast_fixed16_68020.h -DHOP_FIXED16_MUL_RAW=fast_mul16
+// -DHOP_FIXED16_DIV_RAW=fast_div16. Both give the same bits as hop's own code.
 //
 // GCC builds (int64_t)a * b on a 68020 from three 43-cycle multiplies (two muls.l for
 // the cross terms and a mulu.l) and the code to sign-extend their operands; muls.l
 // with a register pair gives the whole signed 64-bit product at once. fixed16's result
-// is the product's middle 32 bits, the same bits hop's own code gives.
+// is the product's middle 32 bits.
+//
+// GCC divides a 64-bit dividend by calling libgcc's __divdi3, a general 64-by-64
+// routine: about 2000 cycles a call here. divs.l divides a register pair by 32 bits
+// in one instruction, truncating toward zero as C does.
 
 #include <cstdint>
 
@@ -18,4 +23,21 @@ static inline int32_t fast_mul16(int32_t a, int32_t b) {
 #else
 	return static_cast<int32_t>((static_cast<int64_t>(a) * b) >> 16);
 #endif
+}
+
+static inline int32_t fast_div16(int32_t a, int32_t b) {
+	if (b == 0)
+		return a >= 0 ? INT32_MAX : INT32_MIN;
+#if defined(__mc68020__) || defined(__mc68030__) || defined(__mc68040__)
+	// a·2^16 as a 64-bit pair: the high word a >> 16, the low word a << 16.
+	int32_t hi = a >> 16;
+	int32_t lo = static_cast<int32_t>(static_cast<uint32_t>(a) << 16);
+	char overflow;
+	__asm__("divs.l %3,%0:%1\n\tsvs %2" : "+d"(hi), "+d"(lo), "=d"(overflow) : "dmi"(b) : "cc");
+	if (!overflow)
+		return lo;
+	// The quotient doesn't fit in 32 bits (divs.l then leaves its registers alone):
+	// rare, so take the long way to the same low 32 bits as hop's code.
+#endif
+	return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(a) * 65536 / b));
 }

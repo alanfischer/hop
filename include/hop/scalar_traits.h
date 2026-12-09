@@ -192,9 +192,10 @@ template <> struct scalar_traits<fixed16> {
 		if (r & 0x0000000C) { n |=  2; r >>=  2; }
 		if (r & 0x00000002) { n |=  1; }
 		int32_t s = int32_t(1) << ((n >> 1) + 8);
-		for (int i = 0; i < 3; ++i) {
-			s = (s + static_cast<int32_t>(((static_cast<int64_t>(v.raw) << 32) / s) >> 16)) >> 1;
-		}
+		// v.raw·2^16 / s through fixed16's divide (and so its HOP_FIXED16_DIV_RAW): both
+		// positive, so truncating is flooring, as the >> 16 of a 2^32-scaled quotient was.
+		for (int i = 0; i < 3; ++i)
+			s = (s + fixed16::div_raw(v.raw, s)) >> 1;
 		return fixed16::from_raw(s);
 	}
 

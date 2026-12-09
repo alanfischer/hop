@@ -53,13 +53,22 @@ struct fixed16 {
 
 	constexpr fixed16 operator*(fixed16 b) const { return from_raw(mul_raw(raw, b.raw)); }
 
-	constexpr fixed16 operator/(fixed16 b) const {
-		if (b.raw == 0)
-			return (raw >= 0) ? from_raw(INT32_MAX) : from_raw(INT32_MIN);
-		// Shift the dividend as unsigned (a negative `<< 32` is UB); the bit pattern is raw·2^32.
-		int64_t num = static_cast<int64_t>(static_cast<uint64_t>(static_cast<int64_t>(raw)) << 32);
-		return from_raw(static_cast<int32_t>((num / b.raw) >> bits));
+	// a·2^16 / b, truncated toward zero, its low 32 bits kept when it doesn't fit;
+	// division by zero saturates. A target can supply its own routine with the same
+	// result through HOP_FIXED16_DIV_RAW, as for the multiply: GCC divides 64 bits by
+	// 32 through a library call (__divdi3, about 2000 cycles on a 68020) where the
+	// CPU has a single divs.l.
+	static constexpr int32_t div_raw(int32_t a, int32_t b) {
+#if defined(HOP_FIXED16_DIV_RAW)
+		if (!__builtin_is_constant_evaluated())
+			return HOP_FIXED16_DIV_RAW(a, b);
+#endif
+		if (b == 0)
+			return a >= 0 ? INT32_MAX : INT32_MIN;
+		return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(a) * (int64_t(1) << bits) / b));
 	}
+
+	constexpr fixed16 operator/(fixed16 b) const { return from_raw(div_raw(raw, b.raw)); }
 
 	constexpr fixed16 operator%(fixed16 b) const { return from_raw(raw % b.raw); }
 

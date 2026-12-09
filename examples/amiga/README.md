@@ -18,20 +18,26 @@ is easy to run and check on a PC, and the same C++ an AmigaOS build would compil
 | rotation on, one-instruction multiply and one-face CSOs | 206 ms | 7.8% | 1.06M cycles | 2.5 s |
 | … and the push-out loop fixed | 155 ms | 10.3% | 1.03M cycles | 0.83 s |
 | … and edge CSOs | 153 ms | 10.5% | 1.03M cycles | 0.76 s |
+| … and cheaper builds, one-instruction divide | 146 ms | 11.0% | 0.96M cycles | 0.60 s |
 | rotation off, GCC's multiply | 67 ms | 24% | | 0.24 s |
 | rotation off, one-instruction multiply | 52 ms | 31% | | 0.15 s |
+| … and one-instruction divide | 46 ms | 34.5% | 0.26M cycles | 0.11 s |
 
 "Rotation off" is the same scene with every body's inertia cleared, so nothing
 spins. A fast-RAM card takes 25–40% off these times. `./build.sh profile` gives the
-last line of each (`FAST_MUL=0` for GCC's multiply).
+last line of each (`FAST_MUL=0` for GCC's multiply and divide). Changes that alter
+the results also alter the path the bodies take, and with it which ticks are
+expensive, so a small change in the mean can be noise; where it matters, the notes
+below compare builds that take the same path.
 
 Every tick's positions and orientations are bit-identical to the same build on a PC
-(x86-64), with rotation on and off. The multiply and the CSO changes below leave this
-scene's results bit-identical to before: the multiply always gives the same bits,
-and the one-face and edge CSOs give the same answers as the full build here
-(elsewhere the one-face CSO can round differently: `headless_scalars`' turntable
-moved in its `fixed8` pairings). The push-out fix changes results (see 3). `float`
-isn't bit-identical across the 68k and the PC, and isn't meant to be.
+(x86-64), with rotation on and off: that is the determinism `fixed16` promises, and
+`./build.sh` checks it. The 68020 routines (`fast_fixed16_68020.h`) give the same
+bits as hop's own code, so they keep it. Whether a change keeps the results the
+same as *before* it is another matter: the one-face and edge CSOs did here, the
+push-out fix, the cheaper builds and the new rounding of `fixed16`'s divide (see 4)
+didn't, and nothing needs them to. `float` isn't bit-identical across the 68k and
+the PC, and isn't meant to be.
 
 ### Where the time went, and what was done
 
@@ -96,15 +102,28 @@ isn't bit-identical across the 68k and the PC, and isn't meant to be.
    question rather than a speed one; turning is a candidate, since the sweeps move a
    body at a fixed orientation.
 
-4. **What's left, with rotation on:** `world_polytope::support_pair` 16%, mostly in
-   the full builds; 64-bit divides (`__divdi3`, a library call) 10%;
-   `build_world_polytope` 6%. Two easy cuts, neither made here because neither
-   would be bit-identical in `fixed16`: a convex's `support_pair` passes over its
-   vertices twice, for d and −d, where one pass could keep the largest and the
-   smallest (−d·v and −(d·v) round differently); and every build that needs the
-   octahedron's edge directions works them out again from its face normals (2% of
-   the cycles, and some of the divides), where they could be found once in the
-   shape's own frame and rotated.
+4. **Cheaper builds, and the divide.** A convex's `support_pair` now makes one pass
+   over its vertices for d and −d, keeping the highest and the lowest; and a
+   convex's edge directions are worked out once, in its own frame, and cached on its
+   `convex_solid` like its vertices, where every build that needed them crossed and
+   normalised its 28 pairs of rotated face normals. Together, under 1%: most support
+   heights are a box's, which were cheap already.
+
+   64-bit divides were 9–10%, through `__divdi3`, libgcc's general 64-by-64 routine:
+   2000–4000 cycles a call, about 50 calls a tick. The 68020's `divs.l` divides a
+   64-bit register pair by 32 bits in one instruction. `fixed16`'s divide was
+   `(a << 32) / b >> 16`, rounding toward zero and then toward −∞, which `divs.l`
+   doesn't match; it is now `(a << 16) / b`, toward zero, like `fixed12`'s, behind
+   an `HOP_FIXED16_DIV_RAW` hook that `fast_div16` fills with `divs.l` (falling back
+   to the C expression on the rare overflow, to keep the same bits; checked against
+   it on 2 million pairs). `fixed16`'s square root, which every length takes, did
+   three such divides of its own, and now goes through the same one. Between builds
+   that take the same path, with and without the hook, the mean tick drops 4.8% with
+   rotation and 5.2% without; `__divdi3` is gone from the profile.
+
+   **What's left, with rotation on:** `world_polytope::support_pair` 12%, mostly in
+   the box/octahedron builds; `hop::support` (the GJK sweeps' convex support) 7%;
+   `build_world_polytope` 6%; the rotation-by-matrix `mul` 5%.
 
 The polytope sweep's scratch is `thread_local`. On Linux/m68k each access to it is a
 `get_thread_area` system call (about 25 a tick here, which emu counts as free); an
@@ -205,8 +224,8 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
   (cycles, instruction-cache misses and data accesses at every instruction address,
   for every tick or, with `PROFILE_TICKS=lo-hi`, a range of them) and the same per
   tick.
-- `fast_fixed16_68020.h` — `fixed16`'s multiply as one `muls.l`, through its
-  `HOP_FIXED16_MUL_RAW` hook.
+- `fast_fixed16_68020.h` — `fixed16`'s multiply as one `muls.l` and its divide as
+  one `divs.l`, through its `HOP_FIXED16_MUL_RAW` and `HOP_FIXED16_DIV_RAW` hooks.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
   instruction, calls per tick.
 - `build.sh` — builds and runs all of it.
