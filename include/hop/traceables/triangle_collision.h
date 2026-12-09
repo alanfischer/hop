@@ -699,7 +699,7 @@ inline int trace_solid_triangles(hop::collision<T, Q> out[], int max_out, hop::s
 			touches[shallowest] = t;
 	};
 
-	thread_local polytope_scratch<T> scratch;
+	HOP_THREAD_LOCAL polytope_scratch<T> scratch;
 	for (const auto & sh_ptr : s->get_shapes()) {
 		hop::shape<T, Q> * sh = sh_ptr.get();
 		// The shape in the local frame, and the box around it at the start.

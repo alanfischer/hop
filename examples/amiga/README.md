@@ -6,6 +6,8 @@ hop's full simulator in `fixed16`, cross-compiled for a 68020 with GCC 13 and ru
 [Musashi](https://github.com/kstenerud/Musashi), a 68020 emulator that counts cycles.
 Nothing here has run on a real Amiga yet: the program is a Linux/m68k binary, which
 is easy to run and check on a PC, and the same C++ an AmigaOS build would compile.
+`bare/` goes further: the scene in `fixed8`, drawn in wireframe, booting from a floppy
+image on an emulated A1200 ([below](#on-an-emulated-amiga-1200-bare)).
 
 ## Results
 
@@ -314,6 +316,79 @@ tick, and no float helper is called), so `build.sh` builds with the FPU and the
 cycle counts are what a stock A1200 would spend on the ticks. An AmigaOS toolchain
 with a real soft-float library wouldn't have this problem.
 
+## On an emulated Amiga 1200 (`bare/`)
+
+The bounce scene in `fixed8`, positions and rotation both, as a bootable floppy image
+(`bare/build/bounce.adf`) that runs on the bare machine: the boot block loads it,
+stops the operating system and jumps to it, and from there it's the custom chips and
+the scene. Wireframes, a static room and a HUD: real and simulated time, ticks a
+second, frames a second, the physics' and the drawing's cost, and, from tick 512, a
+hash of every body's position and orientation. It is the hash `m68k_bench` prints in
+`f8r` mode on a PC (`d8548094b7167d8f`), so the Amiga's run is bit-identical to the
+PC's.
+
+Recorded in [FS-UAE](https://fs-uae.net) 3.1.66 in its cycle-exact mode, with the
+AROS Kickstart replacement built into it (no Amiga ROM needed), 75 s each:
+
+| machine | physics, per tick | drawing, per frame | real time | frames a second |
+|---|---|---|---|---|
+| stock A1200: 68EC020 at 14 MHz, chip RAM only | 70–100 ms | 45 ms | 17–18% | 4.4–4.8 |
+| A1200 with a 68030 at 50 MHz and fast RAM | 40–50 ms | 23 ms | 30–32% | 7.8–8.3 |
+
+A tick is 5/256 s (19.5 ms, `fixed8`'s nearest to 20 ms), so real time is a tick
+every 19.5 ms; the loop runs at most two ticks a frame and lets the rest go, so the
+scene runs in slow motion rather than falling behind. The physics range is the HUD's
+one-second averages over the run.
+
+The 68030 is only 1.7–2× the stock machine although its clock is 3.5× faster. Fast
+RAM and the 68030's data cache should help more than that, so this may be FS-UAE's
+68030 timing rather than the chip's (its `uae_cpu_data_cache` option made no
+difference): the estimate above, of 30 ms a tick on a 68030/50, came from scaling
+emu's cycle counts by the clock. Real hardware would settle it.
+
+Drawing: the blitter clears the back buffer while the CPU projects about 200
+vertices, then draws 276 line segments a frame in its line mode, one blit per
+bitplane a line's colour sets. The CPU's setup of each blit and the blitter's
+pixels cost about the same; skipping the clipping for lines already on the screen
+and setting up each line once for all its planes took 52 ms to 45 ms on the stock
+machine. Physics is the limit either way.
+
+### How it's built
+
+`bare/build.sh` compiles the scene with the same m68k Linux cross compiler, but links
+none of Linux: `rt.cpp` is the runtime in place of glibc (`memcpy` and friends, a bump
+allocator, the few libstdc++ entry points hop's headers reach) and `start.s` the entry.
+The scene's setup uses `float`, so the program is built `-msoft-float` with its own
+soft-float helpers (`softfloat.h`, checked against the host's floats by
+`test_softfloat.cpp`): Ubuntu's libgcc helpers use FPU instructions (see the note
+under the GCC bug), and a stock A1200 has no FPU. The build fails if any FPU
+instruction is in the program. `HOP_THREAD_LOCAL=static`: there are no threads, and
+no thread-local storage.
+
+`boot.s` is the disk's boot block. It allocates the program's memory (fast RAM where
+there is some) and 80 KB of chip RAM for the screens, reads the image with
+trackdisk a cylinder at a time, relocates it, and jumps to it with the operating
+system off. If it can't, it turns the screen red (no memory), magenta (no chip RAM)
+or blue (a read failed). The relocations come from linking the program twice, at 0
+and 0x230000, and taking every longword that differs by exactly that: `ld -q`'s
+relocation records left out references to the linker script's own symbols, and the
+first version's bss clearing wiped AROS's memory.
+
+The default is `-O2`. A `-O3` build with timing instrumentation crashed in the line
+drawing (a write to address 0x2a, then an illegal instruction) where `-O1` and `-O2`
+ran; the clean `-O3` build runs, and the cause wasn't found.
+
+```bash
+cd bare
+./build.sh            # build/bounce.adf
+./build.sh run        # in FS-UAE as a stock A1200
+./build.sh run 030    # ... with a 68030/50 and fast RAM
+```
+
+`amiga_emu.cpp` runs the image on Musashi without the chips (the blitter's clear
+emulated, the rest ignored), for checking the program's own code: exceptions
+reported with their offset in the image, and a PPM of every tenth frame.
+
 ## Building
 
 Needs GCC's m68k Linux cross compiler (`g++-m68k-linux-gnu` on Ubuntu or Debian),
@@ -357,3 +432,7 @@ compares `-O1`, `-O2` and `-O2 -fno-gcse` builds with the host.
 - `profile.py` — reads them: ticks under the memory models, cycles by function and by
   instruction, calls per tick, multiplies by where they come from.
 - `build.sh` — builds and runs all of it.
+- `bare/` — the scene on an emulated A1200: `bounce_amiga.cpp` (scene, drawing, HUD),
+  `rt.cpp`, `softfloat.h` and `start.s` (the runtime), `boot.s` and `mkadf.py` (the
+  boot block and the disk image), `link.ld`, the two FS-UAE configurations,
+  `amiga_emu.cpp` and `test_softfloat.cpp`.

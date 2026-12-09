@@ -540,7 +540,7 @@ void trace_rounded_convex_forward(collision<T, Q> & col, const segment<T> & seg,
 	vec3<T> D_world;
 	if (is_capsule)
 		mul(D_world, R1, sh1->get_capsule().direction);
-	thread_local convex_solid<T> cs, box_scratch;
+	HOP_THREAD_LOCAL convex_solid<T> cs, box_scratch;
 	inflate_convex_world(cs, polytope_of(sh2, box_scratch), Rc, radius, is_capsule, D_world, margin);
 	// Primitive reference offset from s1's position: s1_orientation·lp1 + R1·prim_origin.
 	vec3<T> sh1_offset, ro;
@@ -566,7 +566,7 @@ void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg
 	vec3<T> D_world;
 	if (is_capsule)
 		mul(D_world, R2, sh2->get_capsule().direction);
-	thread_local convex_solid<T> cs, box_scratch;
+	HOP_THREAD_LOCAL convex_solid<T> cs, box_scratch;
 	inflate_convex_world(cs, polytope_of(sh1, box_scratch), Rc, radius, is_capsule, D_world, margin);
 	// lp_delta in world: s2_orientation·lp2 − s1_orientation·lp1 (trace_inverted_convex
 	// adds it to s2_position − s1_position to reach the convex's local frame).
@@ -1576,8 +1576,8 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
 	add(base2, rel);
 
 	// Per-thread scratch: clear() keeps capacity, so a warm tick allocates nothing.
-	thread_local world_polytope<T> A, B;
-	thread_local convex_solid<T> cso;
+	HOP_THREAD_LOCAL world_polytope<T> A, B;
+	HOP_THREAD_LOCAL convex_solid<T> cso;
 	build_world_polytope(A, sh1, R1, base1);
 	build_world_polytope(B, sh2, R2, base2);
 	if (A.empty() || B.empty())
@@ -2868,7 +2868,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				vec3<T> half;
 				sub(half, sh1->get_box().maxs, sh1->get_box().mins);
 				mul(half, tr::half());
-				thread_local convex_solid<T> cs;
+				HOP_THREAD_LOCAL convex_solid<T> cs;
 				build_convex_box_minkowski(cs, sh2->get_convex_solid(), half);
 				vec3<T> sh1_offset;
 				add(sh1_offset, sh1->get_box().mins, sh1->get_box().maxs);
@@ -2971,7 +2971,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				vec3<T> half;
 				sub(half, sh2->get_box().maxs, sh2->get_box().mins);
 				mul(half, tr::half());
-				thread_local convex_solid<T> cs;
+				HOP_THREAD_LOCAL convex_solid<T> cs;
 				build_convex_box_minkowski(cs, sh1->get_convex_solid(), half);
 				vec3<T> sh2_offset;
 				add(sh2_offset, sh2->get_box().mins, sh2->get_box().maxs);
@@ -2995,7 +2995,7 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 			// unbounded along sh1's face normals, the same false-positive static
 			// overlap that box-vs-convex hits without its axis planes.
 			else if (sh1->get_type() == shape_type::convex_solid && sh2->get_type() == shape_type::convex_solid) {
-				thread_local convex_solid<T> cs;
+				HOP_THREAD_LOCAL convex_solid<T> cs;
 				build_convex_convex_minkowski(cs, sh1->get_convex_solid(), sh2->get_convex_solid());
 				inflate_planes(cs);
 				trace_forward_convex(col, seg, s2->get_position(), lp2, cs, lp1, epsilon);
