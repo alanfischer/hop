@@ -37,9 +37,21 @@ struct fixed16 {
 	constexpr fixed16 operator-(fixed16 b) const { return from_raw(raw - b.raw); }
 	constexpr fixed16 operator-() const { return from_raw(-raw); }
 
-	constexpr fixed16 operator*(fixed16 b) const {
-		return from_raw(static_cast<int32_t>((static_cast<int64_t>(raw) * b.raw) >> bits));
+	// a·b / 2^16, truncated toward −∞: the middle 32 bits of the 64-bit product.
+	//
+	// A target can supply a faster routine with the same result by defining
+	// HOP_FIXED16_MUL_RAW as its name (declared before this header): GCC builds the
+	// 64-bit product on a 68020 from three multiply instructions, where the CPU has a
+	// single 32×32→64 one. See examples/amiga/fast_fixed16_68020.h.
+	static constexpr int32_t mul_raw(int32_t a, int32_t b) {
+#if defined(HOP_FIXED16_MUL_RAW)
+		if (!__builtin_is_constant_evaluated())
+			return HOP_FIXED16_MUL_RAW(a, b);
+#endif
+		return static_cast<int32_t>((static_cast<int64_t>(a) * b) >> bits);
 	}
+
+	constexpr fixed16 operator*(fixed16 b) const { return from_raw(mul_raw(raw, b.raw)); }
 
 	constexpr fixed16 operator/(fixed16 b) const {
 		if (b.raw == 0)
