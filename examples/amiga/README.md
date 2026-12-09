@@ -383,6 +383,7 @@ CPU's part of a frame (the blitter draws the lines while the physics runs):
 | machine | physics, per tick | drawing, per frame | real time | frames a second |
 |---|---|---|---|---|
 | stock A1200: 68EC020 at 14 MHz, chip RAM only | 74 ms | 30 ms | 43% | 5.6 |
+| stock A1200 with 4 MB of fast RAM (a trapdoor card) | 47 ms | 22.4 ms | 66% | 8.5 |
 | A1200 with a 68030 at 50 MHz and fast RAM | 42 ms | 14.5 ms | 78% | 10.2 |
 
 A tick is 10/256 s (39 ms, `fixed8`'s nearest to 40 ms; `tick_raw` in `physics.h`), so
@@ -395,6 +396,13 @@ change below the tick was 5/256 s (19.5 ms), and the same runs gave 28% of real 
 19% and 5.0 on the stock machine, and 33% and 8.5 on the 68030. Before the cheaper
 maths further below, 17–18% and 4.4–4.8 on the stock machine, and 30–32% and 7.8–8.3 on
 the 68030.
+
+Half of the stock machine's time is the 68020 waiting on chip RAM, and little of that
+is the custom chips' share of the bus: turning the bitplanes off while the physics
+ran took a tick from 73.7 ms to 71.7 ms. The rest is chip RAM's own pace, an access at
+a time for every instruction fetch the 256-byte cache misses and every operand, so
+the cure is memory off the chip bus: the same 68020 with a 4 MB fast RAM card
+(`a1200-fast.fs-uae`) runs the physics 1.56× as fast and draws a third faster.
 
 The 68030 is only 1.7–2× the stock machine although its clock is 3.5× faster. Fast
 RAM and the 68030's data cache should help more than that, so this may be FS-UAE's
