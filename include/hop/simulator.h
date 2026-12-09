@@ -952,8 +952,10 @@ private:
 	// whatever is behind it (a wall, in a crowd). `ignore` is the body being separated
 	// from: the trace starts inside it, and a convex reports an inside start whatever the
 	// heading. `own_gather` gathers around the mover first, since a partner's far side
-	// isn't covered by the current mover's spacials.
-	void traced_push(solid<T, Q> * mover, vec3<T> & pos, const vec3<T> & delta, bool own_gather, solid<T, Q> * ignore) {
+	// isn't covered by the current mover's spacials. Returns the fraction of `delta` it
+	// moved: one when nothing was in the way, zero when blocked from the start (as a
+	// mover already overlapping a third body always is).
+	T traced_push(solid<T, Q> * mover, vec3<T> & pos, const vec3<T> & delta, bool own_gather, solid<T, Q> * ignore) {
 		segment<T> seg;
 		vec3<T> end;
 		add(end, pos, delta);
@@ -984,11 +986,15 @@ private:
 		solid_trace_pair_normal_ = saved_normal; // the caller holds a reference to it
 		if (pc.time >= tr::one()) {
 			pos.set(end);
-		} else if (pc.time > T {}) {
+			return tr::one();
+		}
+		if (pc.time > T {}) {
 			vec3<T> off;
 			calculate_epsilon_offset(off, delta, pc.normal);
 			add(pos, pc.point, off);
-		} // t == 0: blocked from the start, stay put
+			return pc.time;
+		}
+		return T {}; // blocked from the start: stay put
 	}
 	bool reporting_collisions_ = false;
 	manager<T, Q> * manager_ = nullptr;
@@ -1644,6 +1650,8 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		}
 
 		path.set_start_end(old_pos, new_pos);
+		const vec3<T> traced_from(old_pos), traced_to(new_pos);
+		bool partner_moved = false;
 		trace_solid_with_current_spacials(c, solid_ptr, path, trace_query {solid_ptr->collide_with_scope_},
 		                                  config_.average_normals);
 
@@ -1678,18 +1686,34 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				// Each movable body takes its share of the push-out: half each when both
 				// can move (center-of-mass preserving, order-independent), the full depth
 				// when only one can. An immovable side is simply skipped.
+				//
+				// A share one side can't take goes to the other. A body wedged against a
+				// third one can't be pushed at all (its trace starts inside that one), and
+				// leaving its half undone only halved the overlap: the loop found it again,
+				// half as deep, five or six times a tick, each time with a full trace and
+				// the pushes' own. A wedged body stands for this as an immovable one does.
 				const T push = (self_movable && partner_movable) ? c.depth * tr::half() : c.depth;
 				vec3<T> correction;
 				mul(correction, pair_normal, push);
+				T self_done = tr::one();
+				T partner_done {};
 				if (self_movable)
-					traced_push(solid_ptr, old_pos, correction, false, c.collider);
+					self_done = traced_push(solid_ptr, old_pos, correction, false, c.collider);
 				if (partner_movable) {
 					vec3<T> partner_pos(c.collider->position_);
 					vec3<T> back;
 					neg(back, correction);
-					traced_push(c.collider, partner_pos, back, true, solid_ptr);
+					if (self_done < tr::one())
+						mul(back, tr::two() - self_done); // its half, and what the mover left
+					partner_done = traced_push(c.collider, partner_pos, back, true, solid_ptr);
 					c.collider->set_position_direct(partner_pos);
+					if (self_movable && self_done == tr::one() && partner_done < tr::one()) {
+						vec3<T> rest;
+						mul(rest, correction, tr::one() - partner_done);
+						traced_push(solid_ptr, old_pos, rest, false, c.collider);
+					}
 				}
+				partner_moved = partner_done > T {};
 			} else {
 				calculate_epsilon_offset(old_pos, left_over, c.normal);
 				add(old_pos, c.point);
@@ -1865,6 +1889,20 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 			} else {
 				add(new_pos, old_pos, left_over);
 				first = false;
+				// A pass that moved nothing, neither this body (its start and its move
+				// came out as they went in) nor the partner: the next pass would trace
+				// the same path through the same world and repeat this one, again and
+				// again until the slide-plane list filled. It happens to a body wedged
+				// between two others, whose push-out is blocked from the start (an
+				// inside start reports t=0 whatever the heading) or which only touches
+				// the first in spacial order: a stack did five such passes a body a
+				// tick, each a full trace plus the pushes' own. Stop now as that would,
+				// unless the iteration budget would have run out first.
+				if (!partner_moved && !responded && old_pos == traced_from && new_pos == traced_to &&
+				    loop + max_slide_planes - num_slide_planes < config_.max_collision_iterations) {
+					new_pos.set(old_pos);
+					break;
+				}
 			}
 		} else {
 			break;
