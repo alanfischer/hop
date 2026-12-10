@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+	<defs>
+		<g id="toad">
+			<circle cx="19" cy="22" r="8"/>
+			<circle cx="45" cy="22" r="8"/>
+			<ellipse cx="32" cy="38" rx="30" ry="15"/>
+		</g>
+	</defs>
+	<use href="#toad" fill="#2f6b25" stroke="#2f6b25" stroke-width="4" stroke-linejoin="round"/>
+	<use href="#toad" fill="#6cc04a"/>
+	<circle cx="19" cy="22" r="4.5" fill="#fff"/>
+	<circle cx="45" cy="22" r="4.5" fill="#fff"/>
+	<circle cx="19.5" cy="22.5" r="3.2" fill="#1d2a18"/>
+	<circle cx="44.5" cy="22.5" r="3.2" fill="#1d2a18"/>
+	<path d="M12 37q20 15 40 0" fill="none" stroke="#2f6b25" stroke-width="4.5" stroke-linecap="round"/>
+</svg>
