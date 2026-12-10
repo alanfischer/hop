@@ -58,7 +58,7 @@ jobs:
           emcmake cmake -B build-web -DHOP_BUILD_WEB=ON -DHOP_BUILD_TESTS=OFF -DHOP_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build-web
           mkdir -p _site
-          cp web/index.html web/playground.js web/hop_playground.js web/hop_playground.wasm _site/
+          cp web/index.html web/playground.js web/favicon.svg web/apple-touch-icon.png web/hop_playground.js web/hop_playground.wasm _site/
           ls -l _site
 
       - if: github.event_name != 'pull_request'
