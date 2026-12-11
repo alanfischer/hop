@@ -78,6 +78,7 @@ let bodies = [];          // per hop body: { group, meshes, color, fixed, awake 
 const pickables = [];     // the meshes of moving bodies
 let changed = true;       // the world moved, or bodies came or went, since the last frame
 const posSel = document.getElementById('pos'), rotSel = document.getElementById('rot');
+const modeSel = document.getElementById('mode');
 const root = new THREE.Group();
 scene3.add(root);
 
@@ -154,7 +155,7 @@ function addBodies(from, color) {
 function build() {
 	release();
 	world?.delete();
-	world = new Module.Playground(sceneOrder.indexOf(sceneName), +posSel.value, +rotSel.value);
+	world = new Module.Playground(sceneOrder.indexOf(sceneName), +posSel.value, +rotSel.value, +modeSel.value);
 	for (const b of bodies) {
 		if (!b) continue;
 		root.remove(b.group);
@@ -201,11 +202,16 @@ for (const sel of [posSel, rotSel]) {
 	sel.onchange = build;
 }
 
+// playground::modes, in its order; the first, speculative, is the default.
+Module.modeNames().forEach((name, i) => modeSel.add(new Option(name, i)));
+modeSel.onchange = build;
+
 function updateNote() {
 	const pos = +posSel.value, rot = +rotSel.value;
 	let extra = '';
 	if (pos === 2) extra = ' Fixed 8.8 holds ±128 m to 1/256 m, and caps speeds near 6 m/s: watch where it gives out.';
 	else if (pos >= 2 && rot >= 2) extra = ' In fixed point every run is the same, bit for bit, on any machine.';
+	if (+modeSel.value === 1) extra += ' Sweep & slide moves each body to its first hit and slides it along, as a character controller moves: stacks stand, but jitter and stay awake.';
 	document.getElementById('note').textContent = SCENES[sceneName].note + extra;
 }
 

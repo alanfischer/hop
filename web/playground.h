@@ -3,9 +3,10 @@
 // into, in any built position/rotation scalar pairing. web/playground_bindings.cpp
 // hands it to JavaScript; it builds natively too, for testing.
 //
-// Every scene runs in contact_mode::speculative, ticks of 1/64 s. A fixed body with an
-// angular velocity (the turntable) is turned by it each tick, as a kinematic mover:
-// hop carries what rests on it, and the world turns the body itself.
+// Every scene runs in one contact_mode, speculative or sweep_slide (the page's menu),
+// in ticks of 1/64 s. A fixed body with an angular velocity (the turntable) is turned
+// by it each tick, as a kinematic mover: hop carries what rests on it, and the world
+// turns the body itself.
 
 #pragma once
 
@@ -20,6 +21,11 @@
 namespace playground {
 
 constexpr double dt = 1.0 / 64;
+
+// The contact modes in menu order (modeNames() hands the names to the page). None of
+// the scenes holds a rigid constraint, the one thing that needs speculative.
+inline const hop::contact_mode modes[] = { hop::contact_mode::speculative, hop::contact_mode::sweep_slide };
+inline const char * const mode_names[] = { "speculative", "sweep & slide" };
 
 // The scenes in menu order (sceneNames() hands the names to the page).
 enum scene_id { tower, pile, tumble, bounce, turntable, spinners };
@@ -45,10 +51,11 @@ template <typename T, typename Q> struct world {
 	std::shared_ptr<constraint_t> grip;  // the spring a dragged body hangs on
 
 	// The pile keeps the simulator's default gravity, -9.81 as headless_fingerprint has it.
-	explicit world(int scene) {
+	// `mode` indexes modes[]; every body, the balls thrown later too, inherits it.
+	explicit world(int scene, int mode = 0) {
 		sim.set_manager(&bvh);
 		auto c = sim.get_config();
-		c.default_contact_mode = hop::contact_mode::speculative;
+		c.default_contact_mode = modes[mode == 1 ? 1 : 0];
 		sim.set_config(c);
 		switch (scene) {
 		case pile: sc = scenes::build_mixed_pile(sim); break;

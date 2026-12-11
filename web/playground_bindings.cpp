@@ -1,7 +1,7 @@
 // playground_bindings.cpp — web/playground.h for JavaScript (web/index.html). Built
 // by CMake with -DHOP_BUILD_WEB=ON under emcmake (see README.md).
 //
-//   const p = new Module.Playground(scene, position, rotation);
+//   const p = new Module.Playground(scene, position, rotation, mode);
 //   p.step(n);                // n ticks of 1/64 s
 //   p.shapes(from);           // [{body, fixed, kind, a: [..], b: [..], r, points: [..]}]
 //                             // for bodies from `from` on
@@ -10,10 +10,11 @@
 //   p.throwBall(ox, oy, oz, dx, dy, dz, speed); // its body index
 //   p.grab(body, x, y, z);    // hang body by that world point; false if it can't be held
 //   p.drag(x, y, z); p.release(); p.time();
-//   Module.sceneNames(); Module.built(kind);
+//   Module.sceneNames(); Module.modeNames(); Module.built(kind);
 //
-// Scenes are playground::scene_id. Scalars are ex::scalar_kind (examples/
-// example_common.h): 0 float, 1 double, 2 fixed8, 3 fixed12, 4 fixed16, 5 fixed32.
+// Scenes are playground::scene_id; modes index playground::modes (0 speculative,
+// 1 sweep_slide). Scalars are ex::scalar_kind (examples/example_common.h): 0 float,
+// 1 double, 2 fixed8, 3 fixed12, 4 fixed16, 5 fixed32.
 // Like the examples, it builds every pairing of float, fixed16 and fixed8, and of all
 // six with -DHOP_EXAMPLES_ALL_SCALARS.
 
@@ -53,7 +54,7 @@ template <typename T, typename Q> struct typed : playground_base {
 	playground::world<T, Q> w;
 	mutable std::vector<float> state_buf, line_buf; // viewed in place by JavaScript
 
-	explicit typed(int scene) : w(scene) {}
+	typed(int scene, int mode) : w(scene, mode) {}
 
 	void step(int n) override { w.step(n); }
 
@@ -151,15 +152,22 @@ template <typename T, typename Q> struct typed : playground_base {
 };
 
 // A pairing from JavaScript's scalar indices; one that isn't built runs float.
-playground_base * make(int scene, int position, int rotation) {
+playground_base * make(int scene, int position, int rotation, int mode) {
 	return ex::with_scalars({ ex::scalar_kind(position), ex::scalar_kind(rotation) }, [&](auto t, auto q) -> playground_base * {
-		return new typed<typename decltype(t)::type, typename decltype(q)::type>(scene);
+		return new typed<typename decltype(t)::type, typename decltype(q)::type>(scene, mode);
 	});
 }
 
 val scene_names() {
 	val a = val::array();
 	for (const char * n : playground::scene_names)
+		a.call<void>("push", std::string(n));
+	return a;
+}
+
+val mode_names() {
+	val a = val::array();
+	for (const char * n : playground::mode_names)
 		a.call<void>("push", std::string(n));
 	return a;
 }
@@ -182,5 +190,6 @@ EMSCRIPTEN_BINDINGS(hop_playground) {
 	    .function("release", &playground_base::release)
 	    .function("time", &playground_base::time);
 	emscripten::function("sceneNames", &scene_names);
+	emscripten::function("modeNames", &mode_names);
 	emscripten::function("built", &built);
 }
