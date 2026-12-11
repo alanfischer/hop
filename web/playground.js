@@ -211,7 +211,7 @@ function updateNote() {
 	let extra = '';
 	if (pos === 2) extra = ' Fixed 8.8 holds ±128 m to 1/256 m, and caps speeds near 6 m/s: watch where it gives out.';
 	else if (pos >= 2 && rot >= 2) extra = ' In fixed point every run is the same, bit for bit, on any machine.';
-	if (+modeSel.value === 1) extra += ' Sweep & slide moves each body to its first hit and slides it along, as a character controller moves: stacks stand, but jitter and stay awake.';
+	if (+modeSel.value === 1) extra += ' Sweep & slide moves each body to its first hit and slides it along, as a character controller moves. Stacks never settle in it: they stay awake, and the tower\'s planks twist through one another.';
 	document.getElementById('note').textContent = SCENES[sceneName].note + extra;
 }
 
