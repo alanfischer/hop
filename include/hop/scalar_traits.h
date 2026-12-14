@@ -191,10 +191,14 @@ template <> struct scalar_traits<fixed16> {
 		if (r & 0x000000F0) { n |=  4; r >>=  4; }
 		if (r & 0x0000000C) { n |=  2; r >>=  2; }
 		if (r & 0x00000002) { n |=  1; }
-		int32_t s = int32_t(1) << ((n >> 1) + 8);
-		// v.raw·2^16 / s through fixed16's divide (and so its HOP_FIXED16_DIV_RAW): both
-		// positive, so truncating is flooring, as the >> 16 of a 2^32-scaled quotient was.
-		for (int i = 0; i < 3; ++i)
+		const int e = (n >> 1) + 8;
+		int32_t s = int32_t(1) << e;
+		// The first step divides by the guess, a power of two: v.raw·2^16 / 2^e is a shift,
+		// exactly (both positive, and the quotient is under 2^26). The others go through
+		// fixed16's divide (and so its HOP_FIXED16_DIV_RAW): truncating is flooring here,
+		// as the >> 16 of a 2^32-scaled quotient was.
+		s = (s + (e <= 16 ? v.raw << (16 - e) : v.raw >> (e - 16))) >> 1;
+		for (int i = 0; i < 2; ++i)
 			s = (s + fixed16::div_raw(v.raw, s)) >> 1;
 		return fixed16::from_raw(s);
 	}
