@@ -178,9 +178,8 @@ template <> struct scalar_traits<fixed16> {
 	// For Q16.16 raw r (representing r / 65536), sqrt value = sqrt(r) / 256,
 	// and the raw of that is sqrt(r) * 256. When r ≈ 2^n (n = highest set bit),
 	// sqrt(r) ≈ 2^(n/2), so sqrt_raw ≈ 2^(n/2 + 8). That initial guess is
-	// within a factor of √2 of the true answer, so Newton converges to
-	// <1e-6 relative error in 4 iterations, where a flat (v + 1.0) / 2 guess
-	// needs 8.
+	// within a factor of √2 of the true answer, so 3 Newton steps reach fixed16's
+	// precision, where a flat (v + 1.0) / 2 guess needs 8.
 	static fixed16 sqrt(fixed16 v) {
 		if (v.raw <= 0)
 			return zero();
@@ -398,10 +397,14 @@ template <> struct scalar_traits<fixed32> {
 		if (r & 0x00000000000000F0LL) { n |=  4; r >>=  4; }
 		if (r & 0x000000000000000CLL) { n |=  2; r >>=  2; }
 		if (r & 0x0000000000000002LL) { n |=  1; }
-		int64_t s = 1LL << ((n >> 1) + 16);
-		for (int i = 0; i < 4; ++i) {
+		const int e = (n >> 1) + 16;
+		int64_t s = int64_t(1) << e;
+		// As fixed16's: the first step divides by the guess, a power of two, so
+		// v.raw·2^32 / 2^e is a shift, exactly (both positive, quotient under 2^50).
+		// That saves a 128-bit divide, a 128-trip loop on the portable path.
+		s = (s + (e <= 32 ? v.raw << (32 - e) : v.raw >> (e - 32))) >> 1;
+		for (int i = 0; i < 3; ++i)
 			s = (s + detail::shl32_div(v.raw, s)) >> 1;
-		}
 		return fixed32::from_raw(s);
 	}
 
