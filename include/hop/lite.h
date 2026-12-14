@@ -1020,7 +1020,14 @@ private:
 		hit = traced;
 		if (!hit.hit)
 			return false;
-		if (leaves(hit, d)) {
+		// Leaving: in contact and, as against a body, the move not into it, or else the
+		// velocity closing no faster than a thousandth of the micro collision threshold.
+		// respond makes the velocity along the surface, but on a surface that isn't along an
+		// axis it rounds (in double as in fixed point) to just into it, or the move d does,
+		// and an exact test then blocks the body at time 0 on every pass, holding it on the
+		// surface for good. One that creeps in slower than this is pushed out next tick.
+		const T vn = vx_[i] * hit.normal.x + vy_[i] * hit.normal.y + vz_[i] * hit.normal.z;
+		if (leaves(hit, d) || (hit.time == T {} && vn + micro_collision_threshold * tr::from_milli(1) >= T {})) {
 			if (hit.depth > T {})
 				push_out(i, traceable_hit, hit);
 			return false;
