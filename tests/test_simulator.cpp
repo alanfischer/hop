@@ -236,6 +236,53 @@ template <typename T> static void test_bouncy_ball_settles(const char * label) {
 	printf("  bouncy_ball_settles[%s]: OK\n", label);
 }
 
+// An infinite-mass body nobody drives (a wall) sleeps on its first rest check and is
+// not woken by what hits it: an awake wall costs a body update every tick, which on a
+// slow CPU was most of a small room's work. One the game drives slowly (a lift under
+// deactivate_speed) must stay awake, or it would stop where it fell asleep.
+template <typename T> static void test_fixture_sleeps_driven_does_not(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  fixture_sleeps_driven_does_not[%s]: ", label);
+
+	auto sim = std::make_shared<simulator<T>>();
+	sim->set_gravity({ T {}, T {}, -tr::from_int(10) });
+	auto make_static = [&](const vec3<T> & at) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T {});
+		s->set_position(at);
+		s->add_shape(std::make_shared<shape<T>>(aa_box<T>(-tr::one(), -tr::one(), -tr::half(),
+		                                                     tr::one(), tr::one(), tr::half())));
+		sim->add_solid(s);
+		return s;
+	};
+	auto floor_solid = make_static({ T {}, T {}, -tr::half() });
+	auto lift = make_static({ tr::from_int(10), T {}, T {} });
+	const T lift_speed = tr::from_milli(50); // a quarter of deactivate_speed
+	lift->set_velocity({ T {}, T {}, lift_speed });
+
+	auto ball = std::make_shared<solid<T>>();
+	ball->set_mass(tr::one());
+	ball->set_position({ T {}, T {}, tr::from_int(2) });
+	ball->add_shape(std::make_shared<shape<T>>(hop::sphere<T> { vec3<T> {}, tr::half() }));
+	sim->add_solid(ball);
+
+	bool floor_woke = false;
+	for (int i = 0; i < 100; ++i) {
+		sim->update(tr::from_milli(20));
+		if (i > 0 && floor_solid->active())
+			floor_woke = true; // asleep after its first check, and the ball's landing can't wake it
+	}
+	const float lift_z = tr::to_float(lift->get_position().z);
+	const float want = tr::to_float(lift_speed) * 2.0f; // 100 ticks of 20 ms
+	printf("floor_woke=%d lift_z=%.3f (want %.3f)\n", floor_woke, lift_z, want);
+	assert(!floor_woke);
+	assert(lift->active());
+	assert(std::fabs(lift_z - want) < 0.01f);
+	assert(tr::to_float(ball->get_position().z) > 0.3f); // and the floor still holds the ball
+	printf("  fixture_sleeps_driven_does_not[%s]: OK\n", label);
+}
+
 // A body that comes to rest ON a real static solid must sleep, wherever in the
 // resting band it stopped. Two things used to keep it awake, both traceable to the
 // same g·dt: the wake rule read the closing speed gravity re-manufactures every tick
@@ -3127,6 +3174,7 @@ int main() {
 	test_bouncy_ball_settles<float>("float");
 	test_resting_body_sleeps<float>("float", 0.001f);
 	test_resting_body_sleeps<float>("float", 0.005f);
+	test_fixture_sleeps_driven_does_not<float>("float");
 	test_box_stack_sleeps<float>("float", contact_mode::speculative);
 	test_box_stack_sleeps<float>("float", contact_mode::sweep_slide);
 	test_at_rest_is_one_shape<float>("float");
@@ -3232,6 +3280,7 @@ int main() {
 	test_speculative_manager_floor<fixed16>("fixed16");
 	test_bouncy_ball_settles<fixed16>("fixed16");
 	test_resting_body_sleeps<fixed16>("fixed16", 0.005f);
+	test_fixture_sleeps_driven_does_not<fixed16>("fixed16");
 	test_box_stack_sleeps<fixed16>("fixed16", contact_mode::speculative);
 	test_box_stack_sleeps<fixed16>("fixed16", contact_mode::sweep_slide);
 	test_at_rest_is_one_shape<fixed16>("fixed16");

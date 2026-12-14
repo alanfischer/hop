@@ -1970,8 +1970,16 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 
 			// If gravity is non-zero, we only increment the deactivation count if
 			// we are actually supported by something (contact or constraint).
+			// An infinite-mass body the game isn't driving (no velocity, no spin) is a
+			// fixture: a wall or a floor. Nothing in the simulation can move it, and
+			// the game wakes it when it does (set_velocity, set_position), so it can
+			// sleep at once and needs no support. A driven one, such as a slow lift
+			// or a fan turning in place, must stay awake to keep moving: at_rest
+			// lets slow motion and kinematic spin through.
+			const bool fixture = solid_ptr->has_infinite_mass() && is_zero(solid_ptr->velocity_) &&
+			                     is_zero(solid_ptr->angular_velocity_);
 			bool supported = false;
-			if (is_zero(gravity_) || solid_ptr->has_infinite_mass()) {
+			if (is_zero(gravity_) || fixture) {
 				supported = true; // nothing to fall under, or nothing that can fall
 			} else {
 				for (int k = 0; k < solid_ptr->touch_count_; ++k) {
@@ -2011,10 +2019,8 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 
 			if (supported) {
 				solid_ptr->deactivate_count_++;
-				// An infinite-mass body at rest needn't wait out the count: nothing can move
-				// it but the game, which wakes it when it does (set_velocity, set_position).
-				const bool still_long_enough =
-				    solid_ptr->deactivate_count_ > config_.deactivate_count || solid_ptr->has_infinite_mass();
+				// A fixture needn't wait out the count; see above.
+				const bool still_long_enough = solid_ptr->deactivate_count_ > config_.deactivate_count || fixture;
 				if (still_long_enough && joints_allow_sleep(solid_ptr))
 					sleep_with_partners(solid_ptr);
 			} else {
