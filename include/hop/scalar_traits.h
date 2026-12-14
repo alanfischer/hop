@@ -179,8 +179,18 @@ template <> struct scalar_traits<fixed16> {
 	// and the raw of that is sqrt(r) * 256. When r ≈ 2^n (n = highest set bit),
 	// sqrt(r) ≈ 2^(n/2), so sqrt_raw ≈ 2^(n/2 + 8). That initial guess is
 	// within a factor of √2 of the true answer, so 3 Newton steps reach fixed16's
-	// precision, where a flat (v + 1.0) / 2 guess needs 8.
+	// precision, where a flat (v + 1.0) / 2 guess needs 8. They stop short of the
+	// exact floor(sqrt(raw · 2^16)), though: the result is never under it, and over it
+	// by up to 2e-4 of the root near the top of the range.
+	//
+	// A platform can supply its own through HOP_FIXED16_SQRT_RAW (raw in, raw root out,
+	// 0 for raw ≤ 0), as for fixed8's and fixed12's. Make it the exact floor, as theirs
+	// are: being exact, it is the same on every platform that supplies one, but it is
+	// not bit for bit this Newton result.
 	static fixed16 sqrt(fixed16 v) {
+#if defined(HOP_FIXED16_SQRT_RAW)
+		return fixed16::from_raw(HOP_FIXED16_SQRT_RAW(v.raw));
+#endif
 		if (v.raw <= 0)
 			return zero();
 		int32_t r = v.raw;
