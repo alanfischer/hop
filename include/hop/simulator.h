@@ -698,10 +698,17 @@ private:
 	void accumulate_constraint_torque(solid<T, Q> * s);
 	// World lever arm from s's center to a local anchor (orientation-rotated).
 	void anchor_lever(vec3<T> & out, const solid<T, Q> * s, const vec3<T> & local_anchor) {
-		mul(out, s->orientation_, local_anchor);
+		if (!s->oriented_)
+			out.set(local_anchor); // the identity's product, exactly, without its nine multiplies
+		else
+			mul(out, s->orientation_, local_anchor);
 	}
 	// Rigid-body velocity of the point at world lever `lever` on s: body_vel + ω×lever.
 	void anchor_velocity(vec3<T> & out, const solid<T, Q> * s, const vec3<T> & body_vel, const vec3<T> & lever) {
+		if (is_zero(s->angular_velocity_)) {
+			out.set(body_vel); // ω×lever is zero: a body that isn't turning
+			return;
+		}
 		cross(out, s->angular_velocity_, lever);
 		add(out, body_vel);
 	}
@@ -1075,6 +1082,12 @@ private:
 		vec3<Q> angular_velocity;
 	};
 	std::vector<solver_body> solver_bodies_;
+	// Set by every write the Gauss–Seidel sweeps make to the solver state (a body's
+	// velocities, a pair's accumulators). A sequential sweep that leaves it clear changed
+	// nothing, so every later sweep would repeat it exactly, and iterate_contacts stops.
+	bool solver_changed_ = false;
+	// update_solid's Heun step: dt/4 and 2dt/3, for the dt they were made from.
+	T heun_dt_ {}, heun_qdt_ {}, heun_ttdt_ {};
 	std::vector<solid<T, Q> *> sleep_group_; // sleep_with_partners' scratch
 	std::vector<solid<T, Q> *> wake_queue_;  // wake_with_load's scratch
 	unsigned wake_stamp_ = 0;                // wake_with_load: last walk's stamp (solid::wake_stamp_)
@@ -1532,8 +1545,14 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		mul(vel, hdt);
 		add(vel, solid_ptr->velocity_);
 	} else if (config_.integrator == integrator_type::heun) {
-		T qdt = dt / tr::four();
-		T ttdt = dt * two / three;
+		if (dt != heun_dt_) {
+			// Every body steps by the same dt: divide once, not once a body.
+			heun_dt_ = dt;
+			heun_qdt_ = dt / tr::four();
+			heun_ttdt_ = dt * two / three;
+		}
+		const T qdt = heun_qdt_;
+		const T ttdt = heun_ttdt_;
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
@@ -1602,7 +1621,15 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		// a neighbor only reachable after the redirect would be missed this tick.
 		// length(temp) bounds the whole reachable envelope, making the one gather valid
 		// for every substep that reuses it.
-		T m = length(temp) + config_.epsilon;
+		//
+		// Any bound on that length will do, as long as it isn't short: a larger box only
+		// gathers solids the motion can't reach, and the trace finds it doesn't. So, rather
+		// than length()'s square root, the largest component plus half the other two
+		// (a + (b + c)/2 ≥ √(a² + b² + c²) when a is the largest), and an epsilon more for
+		// the halving's rounding. It is at most 1.225 × the length (at b = c = a/2).
+		const T ax = tr::abs(temp.x), ay = tr::abs(temp.y), az = tr::abs(temp.z);
+		const T top = ax > ay ? (ax > az ? ax : az) : (ay > az ? ay : az);
+		T m = (ax + ay + az + top) * tr::half() + config_.epsilon + config_.epsilon;
 		m += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
 
 		// Use the cached world AABB (world_bound_ = rotate_aabb(local_bound_,
@@ -1802,9 +1829,13 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				// approach the pair actually had: this tick's own gravity increment is
 				// not an impact, and it comes out before the clamp, not after (see the
 				// speculative path's copy of this rule).
+				// An infinite-mass partner is not woken: nothing an impact does can move
+				// it, and awake it would run its own (empty) update every tick, tracing
+				// against whatever it touches. A static wall in a busy room never slept.
 				vec3<T> wake_dv(solid_ptr->ext_dv_);
 				sub(wake_dv, hit_solid->ext_dv_);
-				if ((hit_solid->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
+				if (!hit_solid->has_infinite_mass() &&
+				    (hit_solid->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
 				    hit_solid->should_collide(solid_ptr) &&
 				    dot(wake_dv, pair_normal) - dot(c.velocity, pair_normal) > config_.deactivate_speed) {
 					hit_solid->activate();
@@ -1939,9 +1970,17 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 
 			// If gravity is non-zero, we only increment the deactivation count if
 			// we are actually supported by something (contact or constraint).
+			// An infinite-mass body the game isn't driving (no velocity, no spin) is a
+			// fixture: a wall or a floor. Nothing in the simulation can move it, and
+			// the game wakes it when it does (set_velocity, set_position), so it can
+			// sleep at once and needs no support. A driven one, such as a slow lift
+			// or a fan turning in place, must stay awake to keep moving: at_rest
+			// lets slow motion and kinematic spin through.
+			const bool fixture = solid_ptr->has_infinite_mass() && is_zero(solid_ptr->velocity_) &&
+			                     is_zero(solid_ptr->angular_velocity_);
 			bool supported = false;
-			if (is_zero(gravity_)) {
-				supported = true;
+			if (is_zero(gravity_) || fixture) {
+				supported = true; // nothing to fall under, or nothing that can fall
 			} else {
 				for (int k = 0; k < solid_ptr->touch_count_; ++k) {
 					// Only a genuinely load-bearing contact counts as support, not
@@ -1980,7 +2019,9 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 
 			if (supported) {
 				solid_ptr->deactivate_count_++;
-				if (solid_ptr->deactivate_count_ > config_.deactivate_count && joints_allow_sleep(solid_ptr))
+				// A fixture needn't wait out the count; see above.
+				const bool still_long_enough = solid_ptr->deactivate_count_ > config_.deactivate_count || fixture;
+				if (still_long_enough && joints_allow_sleep(solid_ptr))
 					sleep_with_partners(solid_ptr);
 			} else {
 				solid_ptr->deactivate_count_ = 0;
@@ -2286,7 +2327,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		if (!partner_is_world)
 			sub(wake_dv, partner->ext_dv_);
 		const T wake_speed = dot(wake_dv, n) - dot(col.velocity, n);
-		if (!partner_is_world &&
+		if (!partner_is_world && !partner->has_infinite_mass() && // see update_solid's copy
 		    (partner->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
 		    partner->should_collide(solid_ptr) && wake_speed > config_.deactivate_speed) {
 			partner->activate();
@@ -3004,8 +3045,12 @@ bool simulator<T, Q>::constraint_force_on(constraint<T, Q> * c,
 	}
 
 	mul(tx, c->spring_constant_);
-	mul(tv, c->damping_constant_);
-	add(force, tx, tv);
+	if (c->damping_constant_ != T {}) {
+		mul(tv, c->damping_constant_);
+		add(force, tx, tv);
+	} else {
+		force.set(tx); // an undamped spring or rope
+	}
 	return true;
 }
 
@@ -3063,9 +3108,11 @@ void simulator<T, Q>::update_acceleration(vec3<T> & result, solid<T, Q> * s, con
 		add(constraint_force, s->force_);
 		// Contact friction is not a force here; it is a velocity-level
 		// constraint with Coulomb cone clamping in solve_contacts.
-		sub(fluid_force, fluid_velocity_, v);
-		mul(fluid_force, s->coefficient_of_effective_drag_);
-		add(constraint_force, fluid_force);
+		if (s->coefficient_of_effective_drag_ != zero_val) { // no drag: the force is zero
+			sub(fluid_force, fluid_velocity_, v);
+			mul(fluid_force, s->coefficient_of_effective_drag_);
+			add(constraint_force, fluid_force);
+		}
 		mul(constraint_force, s->inv_mass_);
 		add(result, constraint_force);
 	}
@@ -3452,6 +3499,8 @@ void simulator<T, Q>::solve_joints() {
 		mul(vrel, -r.damping);
 		vec3<T> lambda;
 		mul(lambda, r.eff_inv, vrel);
+		if (!is_zero(lambda))
+			solver_changed_ = true;
 		if (r.impulse_clamp > zero) {
 			T mag = length(lambda);
 			if (mag > r.impulse_clamp)
@@ -3495,6 +3544,7 @@ void simulator<T, Q>::solve_joints() {
 			lim.accum = next;
 			if (lambda == zero)
 				return;
+			solver_changed_ = true;
 			vec3<T> imp;
 			vec3<Q> dw;
 			mul(imp, lim.axis, lambda);
@@ -3617,6 +3667,7 @@ template <typename T, typename Q>
 inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b) {
 	solver_body & sa = solver_bodies_[p.index_a];
 	solver_body & sb = solver_bodies_[p.index_b];
+	solver_changed_ = true;
 	apply_linear(sa, sb, delta, inv_a, inv_b);
 	// The same impulse torques each finite-inertia body about the contact
 	// point. Δω_a -= Iₐ⁻¹(rₐ × J); Δω_b += I_b⁻¹(r_b × J) (delta is a's-convention
@@ -3643,6 +3694,7 @@ inline void simulator<T, Q>::apply_normal_impulse(contact_pair & p, T effective,
 	solver_body & sb = solver_bodies_[p.index_b];
 	vec3<T> delta;
 	mul(delta, p.normal, effective);
+	solver_changed_ = true;
 	apply_linear(sa, sb, delta, inv_a, inv_b);
 	if (p.has_angular) {
 		if (p.a_rotates) {
@@ -3667,6 +3719,7 @@ inline void simulator<T, Q>::apply_friction_rows(contact_pair & p, T d1, T d2) {
 	mul(delta, p.t1, d1);
 	mul(c, p.t2, d2);
 	add(delta, c);
+	solver_changed_ = true;
 	apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
 	// The spin change I⁻¹(r × (d1·t1 + d2·t2)), from the rows' precomputed I⁻¹(r × t).
 	auto spin = [d1, d2](const vec3<T> & ang_t1, const vec3<T> & ang_t2) {
@@ -4131,6 +4184,8 @@ HOP_FORCE_INLINE void simulator<T, Q>::friction_visit(contact_pair & p) {
 	if (p.accum_n <= zero_val || (p.mu_s <= zero_val && p.mu_d <= zero_val)) {
 		// No normal load, no grip: take back whatever the warm start applied.
 		if (p.friction_rows) {
+			if (p.at1 != zero_val || p.at2 != zero_val)
+				solver_changed_ = true;
 			sync_friction_rows<T>(p);
 			p.at1 = p.at2 = zero_val;
 		}
@@ -4204,6 +4259,7 @@ void simulator<T, Q>::iterate_contacts() {
 	// drive the restitution target.
 	const int npairs = static_cast<int>(contact_pairs_.size());
 	for (int iter = 0; iter < config_.solver_iterations; ++iter) {
+		solver_changed_ = false;
 		// Normal sweep (flip direction each tick — see the build-loop comment).
 		// eff_n == inv_m_sum on the non-angular path, so the guard/solve are
 		// bit-identical there; the angular path folds in the lever-arm mass.
@@ -4218,6 +4274,11 @@ void simulator<T, Q>::iterate_contacts() {
 		// Friction sweep (same per-tick flip)
 		for (int k = 0; k < npairs; ++k)
 			friction_visit(contact_pairs_[flip ? npairs - 1 - k : k]);
+		// A sweep that changed nothing has converged exactly: the next would start from
+		// the same state and make the same visits, so the result is the same as running
+		// every iteration. Common in fixed point, where the impulses round to zero.
+		if (!solver_changed_)
+			break;
 	}
 }
 

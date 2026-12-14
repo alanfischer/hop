@@ -178,10 +178,20 @@ template <> struct scalar_traits<fixed16> {
 	// For Q16.16 raw r (representing r / 65536), sqrt value = sqrt(r) / 256,
 	// and the raw of that is sqrt(r) * 256. When r ≈ 2^n (n = highest set bit),
 	// sqrt(r) ≈ 2^(n/2), so sqrt_raw ≈ 2^(n/2 + 8). That initial guess is
-	// within a factor of √2 of the true answer, so Newton converges to
-	// <1e-6 relative error in 4 iterations, where a flat (v + 1.0) / 2 guess
-	// needs 8.
+	// within a factor of √2 of the true answer, and the result is the exact
+	// floor(sqrt(raw · 2^16)), as fixed8's and fixed12's are. From the guess, integer
+	// Newton steps stay at or above the root, so after 4 of them (3 stopped up to 2e-4 of
+	// the root over it) the result is the root or one more, which one multiply settles.
+	// An exhaustive check of every raw found that. A digit-by-digit root, as fixed12's,
+	// is exact too but ten times slower on a PC.
+	//
+	// A platform can supply its own through HOP_FIXED16_SQRT_RAW (raw in, raw root out,
+	// 0 for raw ≤ 0), as for fixed8's and fixed12's. It must be this exact root, so that
+	// results stay the same with and without it.
 	static fixed16 sqrt(fixed16 v) {
+#if defined(HOP_FIXED16_SQRT_RAW)
+		return fixed16::from_raw(HOP_FIXED16_SQRT_RAW(v.raw));
+#endif
 		if (v.raw <= 0)
 			return zero();
 		int32_t r = v.raw;
@@ -191,11 +201,17 @@ template <> struct scalar_traits<fixed16> {
 		if (r & 0x000000F0) { n |=  4; r >>=  4; }
 		if (r & 0x0000000C) { n |=  2; r >>=  2; }
 		if (r & 0x00000002) { n |=  1; }
-		int32_t s = int32_t(1) << ((n >> 1) + 8);
-		// v.raw·2^16 / s through fixed16's divide (and so its HOP_FIXED16_DIV_RAW): both
-		// positive, so truncating is flooring, as the >> 16 of a 2^32-scaled quotient was.
+		const int e = (n >> 1) + 8;
+		int32_t s = int32_t(1) << e;
+		// The first step divides by the guess, a power of two: v.raw·2^16 / 2^e is a shift,
+		// exactly (both positive, and the quotient is under 2^26). The others go through
+		// fixed16's divide (and so its HOP_FIXED16_DIV_RAW): truncating is flooring here,
+		// as the >> 16 of a 2^32-scaled quotient was.
+		s = (s + (e <= 16 ? v.raw << (16 - e) : v.raw >> (e - 16))) >> 1;
 		for (int i = 0; i < 3; ++i)
 			s = (s + fixed16::div_raw(v.raw, s)) >> 1;
+		if (int64_t(s) * s > (int64_t(v.raw) << 16))
+			--s;
 		return fixed16::from_raw(s);
 	}
 
@@ -394,10 +410,14 @@ template <> struct scalar_traits<fixed32> {
 		if (r & 0x00000000000000F0LL) { n |=  4; r >>=  4; }
 		if (r & 0x000000000000000CLL) { n |=  2; r >>=  2; }
 		if (r & 0x0000000000000002LL) { n |=  1; }
-		int64_t s = 1LL << ((n >> 1) + 16);
-		for (int i = 0; i < 4; ++i) {
+		const int e = (n >> 1) + 16;
+		int64_t s = int64_t(1) << e;
+		// As fixed16's: the first step divides by the guess, a power of two, so
+		// v.raw·2^32 / 2^e is a shift, exactly (both positive, quotient under 2^50).
+		// That saves a 128-bit divide, a 128-trip loop on the portable path.
+		s = (s + (e <= 32 ? v.raw << (32 - e) : v.raw >> (e - 32))) >> 1;
+		for (int i = 0; i < 3; ++i)
 			s = (s + detail::shl32_div(v.raw, s)) >> 1;
-		}
 		return fixed32::from_raw(s);
 	}
 
