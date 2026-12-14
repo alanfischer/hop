@@ -178,15 +178,16 @@ template <> struct scalar_traits<fixed16> {
 	// For Q16.16 raw r (representing r / 65536), sqrt value = sqrt(r) / 256,
 	// and the raw of that is sqrt(r) * 256. When r ≈ 2^n (n = highest set bit),
 	// sqrt(r) ≈ 2^(n/2), so sqrt_raw ≈ 2^(n/2 + 8). That initial guess is
-	// within a factor of √2 of the true answer, so 3 Newton steps reach fixed16's
-	// precision, where a flat (v + 1.0) / 2 guess needs 8. They stop short of the
-	// exact floor(sqrt(raw · 2^16)), though: the result is never under it, and over it
-	// by up to 2e-4 of the root near the top of the range.
+	// within a factor of √2 of the true answer, and the result is the exact
+	// floor(sqrt(raw · 2^16)), as fixed8's and fixed12's are. From the guess, integer
+	// Newton steps stay at or above the root, so after 4 of them (3 stopped up to 2e-4 of
+	// the root over it) the result is the root or one more, which one multiply settles.
+	// An exhaustive check of every raw found that. A digit-by-digit root, as fixed12's,
+	// is exact too but ten times slower on a PC.
 	//
 	// A platform can supply its own through HOP_FIXED16_SQRT_RAW (raw in, raw root out,
-	// 0 for raw ≤ 0), as for fixed8's and fixed12's. Make it the exact floor, as theirs
-	// are: being exact, it is the same on every platform that supplies one, but it is
-	// not bit for bit this Newton result.
+	// 0 for raw ≤ 0), as for fixed8's and fixed12's. It must be this exact root, so that
+	// results stay the same with and without it.
 	static fixed16 sqrt(fixed16 v) {
 #if defined(HOP_FIXED16_SQRT_RAW)
 		return fixed16::from_raw(HOP_FIXED16_SQRT_RAW(v.raw));
@@ -207,8 +208,10 @@ template <> struct scalar_traits<fixed16> {
 		// fixed16's divide (and so its HOP_FIXED16_DIV_RAW): truncating is flooring here,
 		// as the >> 16 of a 2^32-scaled quotient was.
 		s = (s + (e <= 16 ? v.raw << (16 - e) : v.raw >> (e - 16))) >> 1;
-		for (int i = 0; i < 2; ++i)
+		for (int i = 0; i < 3; ++i)
 			s = (s + fixed16::div_raw(v.raw, s)) >> 1;
+		if (int64_t(s) * s > (int64_t(v.raw) << 16))
+			--s;
 		return fixed16::from_raw(s);
 	}
 

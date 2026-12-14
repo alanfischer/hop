@@ -1546,7 +1546,11 @@ template <typename T> static void test_angular_substep_ccd(const char * label) {
 	// snapshot only sees the crossings a frame boundary happens to land inside, which is
 	// the narrow angular window the peg subtends; subdividing traces the sweep itself.
 	assert(seen_on > seen_off * 3);
-	assert(on > 50.0f); // and a traced pass still knocks the peg well away
+	// And a traced pass still knocks the peg well away: far past the 2 m blade. How far
+	// is chaotic, falling at about 33 m or 75 to 95 m by the angle of the first strike;
+	// over 21 peg positions from 1.6 to 1.8 m, two land at 33 m in fixed16 (which two
+	// moves with fixed16's sqrt). A peg no strike answered would stay where it began.
+	assert(on > 10.0f);
 	printf("OK\n");
 }
 
