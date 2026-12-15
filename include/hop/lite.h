@@ -971,8 +971,12 @@ private:
 	static aa_box<T> swept(const segment<T> & seg, T ex, T ey, T ez) {
 		const vec3<T> & p = seg.origin;
 		const vec3<T> & d = seg.direction;
-		return aa_box<T>((d.x < T {} ? p.x + d.x : p.x) - ex, (d.y < T {} ? p.y + d.y : p.y) - ey, (d.z < T {} ? p.z + d.z : p.z) - ez,
-		                 (d.x < T {} ? p.x : p.x + d.x) + ex, (d.y < T {} ? p.y : p.y + d.y) + ey, (d.z < T {} ? p.z : p.z + d.z) + ez);
+		return aa_box<T>((d.x < T {} ? p.x + d.x : p.x) - ex,
+		                 (d.y < T {} ? p.y + d.y : p.y) - ey,
+		                 (d.z < T {} ? p.z + d.z : p.z) - ez,
+		                 (d.x < T {} ? p.x : p.x + d.x) + ex,
+		                 (d.y < T {} ? p.y : p.y + d.y) + ey,
+		                 (d.z < T {} ? p.z : p.z + d.z) + ez);
 	}
 	bool meets_traceable(const aa_box<T> & a) const {
 		const aa_box<T> & b = this->traceable_bound_;
@@ -982,7 +986,8 @@ private:
 
 	// trace_solid's and trace_segment's: the bodies, then the traceable, the nearer. A point
 	// asks the traceable's trace_segment.
-	template <bool Point> uint8_t trace(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg, uint8_t ignore) {
+	template <bool Point>
+	uint8_t trace(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg, uint8_t ignore) {
 		const aa_box<T> box = swept(seg, c.half.x + c.radius, c.half.y + c.radius, c.half.z + c.radius);
 		result.user_id = 0;
 		uint8_t best = trace_bodies(result, c, seg, box, ignore);
@@ -1043,10 +1048,15 @@ private:
 	// (or none), its hit into `best`. Leaves out triggers, `ignore`, and those it starts
 	// against and leaves.
 	// box: the box c sweeps through, swept().
-	uint8_t trace_bodies(sweep_hit<T> & best, const collider<T> & c, const segment<T> & seg, const aa_box<T> & box, uint8_t ignore) const {
+	uint8_t trace_bodies(sweep_hit<T> & best,
+	                     const collider<T> & c,
+	                     const segment<T> & seg,
+	                     const aa_box<T> & box,
+	                     uint8_t ignore) const {
 		const vec3<T> & p = seg.origin;
 		const vec3<T> & d = seg.direction;
-		const T lox = box.mins.x, hix = box.maxs.x, loy = box.mins.y, hiy = box.maxs.y, loz = box.mins.z, hiz = box.maxs.z;
+		const T lox = box.mins.x, hix = box.maxs.x, loy = box.mins.y, hiy = box.maxs.y, loz = box.mins.z,
+		        hiz = box.maxs.z;
 		uint8_t best_j = none;
 		sweep_hit<T> hit;
 		for (uint8_t j = 0; j < count_; ++j) {
