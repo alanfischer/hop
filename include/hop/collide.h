@@ -1426,6 +1426,13 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 // side, build_polytope_cso does the full job. `slack` keeps the other that far inside
 // the face, and must cover the margin the sweep inflates the planes by.
 //
+// That holds while the other is outside the box, and while it overlaps it no deeper
+// through the face than it keeps from the side faces: for any direction n, the
+// separation along n is at most |n_k|·(the face's) + Σ_j |n_j|·(−clearance_j), which
+// with Σ|n_i| ≥ 1 is no more than the face's own. Sunk deeper, as a thin slab's far
+// side face can be, the shortest way out may be sideways, and a lone face plane would
+// push the other out through the wrong side; the full build handles that.
+//
 // Past one edge of the box — inside its extent along that edge, beyond its centre on
 // both other axes — the other can meet it only through the two faces at the edge or
 // the edge itself: the box is the wedge behind those faces. A wedge has no corners, so
@@ -1433,6 +1440,9 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 // are all the planes needed: for an octahedron, 14 where the full build makes about
 // 50. A body in the corner of a floor and a wall takes this path against both: it
 // pokes past the floor's edge into the wall and below the wall's foot into the floor.
+// Overlapping, the same bound holds with the wedge's separation for the face's and the
+// clearance along the edge for the side faces', so the other may sink as far into the
+// wedge as it keeps from the box's ends.
 //
 // Returns false, leaving `out` alone, when neither shape is a box with such a face or
 // edge.
@@ -1458,20 +1468,27 @@ inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, c
 			lo[k] = -down + tr::min_val(m, T {});
 			c[k] = dot(box.center, e);
 		}
+		// How far the other keeps, all sweep long, inside the box's two faces on axis k
+		// (negative when it pokes out past either), and how far it lies beyond the face
+		// on axis k that it is on the side of (negative when it sinks into it; s = ±1
+		// is that side, 0 when the other straddles the box's centre).
+		auto clearance = [&](int k) { return tr::min_val(lo[k] - (c[k] - half[k]), (c[k] + half[k]) - hi[k]); };
+		auto beyond = [&](int k, int & s) {
+			s = lo[k] > c[k] ? 1 : hi[k] < c[k] ? -1 : 0;
+			return s > 0 ? lo[k] - (c[k] + half[k]) : (c[k] - half[k]) - hi[k];
+		};
 		for (int k = 0; k < 3; ++k) {
-			bool inside = true;
-			for (int j = 0; j < 3 && inside; ++j)
-				if (j != k)
-					inside = lo[j] > c[j] - half[j] + slack && hi[j] < c[j] + half[j] - slack;
-			if (!inside)
+			const int j1 = (k + 1) % 3, j2 = (k + 2) % 3;
+			const T room = tr::min_val(clearance(j1), clearance(j2));
+			if (!(room > slack))
 				continue;
-			vec3<T> f; // the outward normal of the face the other lies beyond
-			if (lo[k] > c[k])
-				f = box.edges[k];
-			else if (hi[k] < c[k])
-				f = -box.edges[k];
-			else
+			int s;
+			const T depth = beyond(k, s);
+			// Sunk deeper through this face than it keeps from the side faces, the other
+			// may get out quicker sideways, which a lone face plane can't see.
+			if (s == 0 || depth < -room)
 				continue;
+			const vec3<T> f = s > 0 ? box.edges[k] : -box.edges[k]; // the face's outward normal
 			// N = S_B ⊖ S_A: B's face normals as they are, A's negated (as in
 			// build_polytope_cso), each at h_N(n) = sup_B(n) + sup_A(−n).
 			const vec3<T> n = box_is_target ? f : -f;
@@ -1483,27 +1500,26 @@ inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, c
 			out.planes.push_back(plane<T>(n, b_along + a_against));
 			return true;
 		}
-		// The edge case: inside along one axis, beyond the centre on the other two.
+		// The edge case: inside along one axis, beyond the centre on the other two. The
+		// wedge's own distance is at least the larger of the two faces', so that within
+		// the clearance along the edge keeps the box's end faces out of it.
 		int along = -1;
-		for (int k = 0; k < 3; ++k)
-			if (lo[k] > c[k] - half[k] + slack && hi[k] < c[k] + half[k] - slack) {
-				along = k;
-				break;
-			}
+		vec3<T> face[2];
+		for (int k = 0; k < 3 && along < 0; ++k) {
+			const T room = clearance(k);
+			if (!(room > slack))
+				continue;
+			const int j[2] = {(k + 1) % 3, (k + 2) % 3};
+			int s[2];
+			const T d0 = beyond(j[0], s[0]), d1 = beyond(j[1], s[1]);
+			if (s[0] == 0 || s[1] == 0 || tr::max_val(d0, d1) < -room)
+				continue;
+			along = k;
+			for (int i = 0; i < 2; ++i)
+				face[i] = s[i] > 0 ? box.edges[j[i]] : -box.edges[j[i]];
+		}
 		if (along < 0)
 			return false;
-		vec3<T> face[2];
-		int nf = 0;
-		for (int k = 0; k < 3; ++k) {
-			if (k == along)
-				continue;
-			if (lo[k] > c[k])
-				face[nf++] = box.edges[k];
-			else if (hi[k] < c[k])
-				face[nf++] = -box.edges[k];
-			else
-				return false;
-		}
 		out.planes.clear();
 		out.vertices.clear();
 		for (int i = 0; i < 2; ++i) {

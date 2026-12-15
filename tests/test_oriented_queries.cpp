@@ -343,6 +343,85 @@ template <typename T> static void face_contact_point_is_where_it_touches(const c
 	printf("impact=(%.3f %.3f) t=%.3f OK\n", f(hit.impact.x), f(hit.impact.y), f(hit.time));
 }
 
+// A box sunk into another box deep enough that its nearest way out is not through the
+// face it went in by. The polytope sweep takes a shortcut for a shape that lies within
+// one face's extent (or past one edge): the box is then a half-space (or a wedge) for
+// it. That holds only while the overlap is no deeper than the shape keeps from the box's
+// other faces. A thin, wide slab is where it isn't: a small box 0.46 up into the slab's
+// underside lies within the far side faces' extent too, and once the shortcut answered
+// for one of those, 30 away, a ragdoll bone stuck in a ceiling was told to leave by the
+// slab's edge and never moved.
+template <typename T> static mat3<T> tilt() {
+	using tr = scalar_traits<T>;
+	vec3<T> axis(tr::from_milli(300), tr::one(), tr::from_milli(200));
+	normalize(axis);
+	mat3<T> r;
+	set_mat3_from_axis_angle(r, axis, tr::from_milli(400));
+	return r;
+}
+
+template <typename T> static std::shared_ptr<solid<T>> fixed_box(const vec3<T> & half, const vec3<T> & at) {
+	auto s = std::make_shared<solid<T>>();
+	s->set_infinite_mass();
+	s->add_shape(std::make_shared<shape<T>>(aa_box<T>(-half, half)));
+	s->set_position(at);
+	return s;
+}
+
+template <typename T> static void box_overlap(collision<T> & hit, solid<T> * mover, solid<T> * other) {
+	using tr = scalar_traits<T>;
+	segment<T> zseg;
+	zseg.set_start_end(mover->get_position(), mover->get_position());
+	hit.reset();
+	test_solid(hit, mover, zseg, other, tr::from_milli(1), tr::from_milli(10), true, intra_merge::deepest);
+}
+
+template <typename T> static void box_sunk_into_thin_slab(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  box_sunk_into_thin_slab[%s]: ", label);
+	// 60 x 1 x 60, its underside at y = -0.5.
+	auto slab = fixed_box<T>(vec3<T>(tr::from_int(30), tr::half(), tr::from_int(30)), vec3<T>());
+	// A tilted 0.12 box, its top 0.46 up into the slab, a little off the slab's centre.
+	auto bone = fixed_box<T>(vec3<T>(tr::from_milli(60), tr::from_milli(60), tr::from_milli(40)),
+	                         vec3<T>(tr::from_milli(120), -tr::from_milli(100), tr::from_milli(270)));
+	bone->set_orientation(tilt<T>());
+
+	collision<T> hit;
+	box_overlap(hit, bone.get(), slab.get());
+	assert(f(hit.time) == 0.0f);
+	assert(approx(f(hit.normal.y), -1.0f, 0.05f)); // out through the underside it went in by
+	assert(f(hit.depth) > 0.4f && f(hit.depth) < 0.6f);
+
+	// Control: the same box just under the slab is the shortcut's own case, and touches
+	// it through the underside too.
+	bone->set_position(vec3<T>(tr::from_milli(120), -tr::from_milli(560), tr::from_milli(270)));
+	collision<T> touch;
+	box_overlap(touch, bone.get(), slab.get());
+	assert(f(touch.time) == 0.0f);
+	assert(approx(f(touch.normal.y), -1.0f, 0.05f));
+	assert(f(touch.depth) < 0.1f);
+	printf("n.y=%.3f depth=%.3f OK\n", f(hit.normal.y), f(hit.depth));
+}
+
+// The same through a thin wall, with the box across its middle: within the wall's
+// extent on both its long axes and beyond its centre on each, which is the edge
+// shortcut's shape, but the way out is through either broad face, 0.6 away.
+template <typename T> static void box_across_thin_wall(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  box_across_thin_wall[%s]: ", label);
+	auto wall = fixed_box<T>(vec3<T>(tr::half(), tr::from_int(30), tr::from_int(30)), vec3<T>());
+	auto cube = fixed_box<T>(vec3<T>(tr::from_milli(100), tr::from_milli(100), tr::from_milli(100)),
+	                         vec3<T>(tr::from_milli(50), tr::from_int(5), tr::from_int(5)));
+	cube->set_orientation(tilt<T>());
+
+	collision<T> hit;
+	box_overlap(hit, cube.get(), wall.get());
+	assert(f(hit.time) == 0.0f);
+	assert(approx(std::fabs(f(hit.normal.x)), 1.0f, 0.05f));
+	assert(f(hit.depth) < 1.0f);
+	printf("n.x=%.3f depth=%.3f OK\n", f(hit.normal.x), f(hit.depth));
+}
+
 template <typename T> static void run_all(const char * label) {
 	segment_vs_rotated_box<T>(label, where::solid_orientation);
 	segment_vs_rotated_box<T>(label, where::shape_rotation);
@@ -353,6 +432,8 @@ template <typename T> static void run_all(const char * label) {
 	sphere_grazing_rotated_box<T>(label);
 	trace_solid_broadphase_is_oriented<T>(label);
 	face_contact_point_is_where_it_touches<T>(label);
+	box_sunk_into_thin_slab<T>(label);
+	box_across_thin_wall<T>(label);
 }
 
 int main() {
