@@ -435,9 +435,7 @@ template <typename T> static void test_queries(const char * name) {
 	box_traceable<T> floor(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
 	w.set_traceable(&floor);
 	const uint8_t box = w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 1000), T {});
-	const uint8_t pad =
-	    w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 100)), bounce::mv<T>(0, 0, 2500), T {}, body_trigger);
-	(void)pad;
+	w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 100)), bounce::mv<T>(0, 0, 2500), T {}, body_trigger);
 	segment<T> down;
 	down.origin = bounce::mv<T>(0, 0, 3000);
 	down.direction = bounce::mv<T>(0, 0, -3000);
@@ -451,7 +449,7 @@ template <typename T> static void test_queries(const char * name) {
 	assert(std::fabs(f(hit.time) * 3 - (3 - 0.25)) < 0.01 && hit.user_id == 7);
 	// A point beside the box, straight down: the floor.
 	segment<T> ray = down;
-	ray.origin.x = bounce::mv<T>(1000, 0, 0).x;
+	ray.origin.x = bounce::m<T>(1000);
 	assert(w.trace_segment(hit, ray) == (world<T>::traceable_hit));
 	assert(std::fabs(f(hit.time) - 1) < 0.01 && hit.user_id == 7);
 	// Up from the floor's surface, leaving it: nothing.
