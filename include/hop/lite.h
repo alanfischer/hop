@@ -23,6 +23,9 @@
 //     bounces off a wall pumps energy in without bound, and a hard limit can't.
 //   - Trigger bodies, which never collide but can be asked what they overlap, and
 //     what touched them anywhere a body stopped during the last update.
+//   - Optionally, one traceable: static geometry beyond the bodies (a BSP's hulls, a
+//     heightfield) that they are swept against too. lite::traceable is hop::traceable
+//     cut to what lite has. A world without one never calls it.
 //
 // It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
 // as a structure of arrays indexed by uint8_t, no heap, no virtual calls. On a
@@ -34,6 +37,8 @@
 #include <type_traits>
 #include <hop/math/vec3.h>
 #include <hop/scalar_traits.h>
+#include <hop/math/aa_box.h>
+#include <hop/math/segment.h>
 
 // Tells the compiler a body or link index stays within capacity: on the 6502 that
 // lets an array of 4-byte values be read with one indexed load instead of pointer
@@ -98,6 +103,13 @@ template <typename T> struct sweep_hit {
 	vec3<T> normal;
 	T depth {}; // > 0 when the point started inside, by this much
 	bool hit = false;
+};
+
+// A sweep_hit and what it hit, for traces: the traceable's, and the world's queries.
+// (Not in sweep_hit itself, which bodies' sweeps copy about: on the 6502 every byte of
+// it costs.)
+template <typename T> struct trace_hit : sweep_hit<T> {
+	uintptr_t user_id = 0; // on the traceable, whatever it names the feature by; 0 on a body
 };
 
 namespace detail {
@@ -353,6 +365,33 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	return out;
 }
 
+// Static geometry the world's bodies are swept against, beside each other: a BSP's
+// hulls, a heightfield. It is hop::traceable (hop/traceable.h) cut to what lite has:
+//   - one hit a trace: no out[] or max_out, and no margin (lite has no speculative
+//     contacts);
+//   - fixed at the world's origin, unrotated: no position or orientation;
+//   - the mover a collider rather than a solid;
+//   - no query: every body meets all of it.
+//   - the result a trace_hit (a sweep_hit and a user_id) rather than a collision.
+// Otherwise its rules are hop::traceable's. time is a fraction of seg, normal points out
+// of the geometry, and hit says whether there was one. A trace that starts inside reports
+// time 0 and sets depth, how far along normal is out. One that starts inside a surface and
+// moves out of it, or along it, is not blocked by it. On a hit, set user_id to whatever
+// names the feature hit (a hull, a cell, a surface); lite never reads it.
+//
+// get_bound is read once, by world::set_traceable: a sweep whose box misses the bound
+// isn't traced.
+template <typename T> class traceable {
+public:
+	virtual ~traceable() = default;
+	virtual void get_bound(aa_box<T> & result) = 0;
+	// A point moving along seg: raycasts. seg.direction is never zero.
+	virtual void trace_segment(trace_hit<T> & result, const segment<T> & seg) = 0;
+	// Collider c, its centre at seg.origin, moving along seg.direction. The direction may
+	// be zero: then only whether c overlaps the geometry there.
+	virtual void trace_solid(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg) = 0;
+};
+
 // Platform steps. A fixed12 or fixed8 world can hand some of its steps to platform
 // routines (on the 6502, assembly: see examples/c64), which must give exactly the
 // results of the C++ they replace. Define the hook macros to their names, all four:
@@ -417,13 +456,40 @@ HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, H
 // (b), their closing speed along the normal, and the normal (out of b, toward a).
 template <typename T> using hit_callback = void (*)(void * user, uint8_t a, uint8_t b, T speed, const vec3<T> & normal);
 
-template <typename T, int MaxBodies = 16, int MaxLinks = 8> class world {
+namespace detail {
+// A world's traceable, if it has one: nothing at all if not (an empty base).
+template <typename T, bool HasTraceable> struct traceable_slot {};
+template <typename T> struct traceable_slot<T, true> {
+protected:
+	lite::traceable<T> * traceable_ = nullptr;
+	aa_box<T> traceable_bound_;
+};
+} // namespace detail
+
+// HasTraceable: the world can be given a traceable (set_traceable). Without one a world
+// has no trace of it, so a 6502 build pays nothing for it.
+template <typename T, int MaxBodies = 16, int MaxLinks = 8, bool HasTraceable = false>
+class world : public detail::traceable_slot<T, HasTraceable> {
 public:
 	using tr = scalar_traits<T>;
 	static constexpr uint8_t none = 0xFF;
+	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
+	// and as the hit callback's b. It has a body's slot past the last, a static one, so a
+	// bounce off it, or a push out of it, is a static body's; set_restitution(traceable_hit,
+	// e) sets its restitution.
+	static constexpr uint8_t traceable_hit = MaxBodies;
 	// Beside broadphase's count: a trigger's bounds meet the box it was asked about.
 	static constexpr uint8_t near_trigger = 0x80;
 	static_assert(MaxBodies < 255 && MaxLinks < 255, "bodies and links are indexed by uint8_t");
+
+	world() {
+		if constexpr (HasTraceable) {
+			const uint8_t s = traceable_hit;
+			vx_[s] = vy_[s] = vz_[s] = ax_[s] = ay_[s] = az_[s] = inv_mass_[s] = T {};
+			restitution_[s] = tr::one();
+			flags_[s] = body_static;
+		}
+	}
 
 	// Settings, all public: set them before the first update.
 	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
@@ -522,6 +588,37 @@ public:
 	void set_hit_callback(hit_callback<T> cb, void * user) {
 		hit_cb_ = cb;
 		hit_user_ = user;
+	}
+
+	// The traceable ------------------------------------------------------------------
+
+	// Static geometry every moving body is swept against too, as against a static body;
+	// nullptr for none. The world keeps the pointer, not the traceable: it must outlive
+	// the world, or be cleared. Its bound is read now. Only for a world made with
+	// HasTraceable.
+	void set_traceable(lite::traceable<T> * t) {
+		static_assert(HasTraceable, "make the world with HasTraceable = true to give it a traceable");
+		this->traceable_ = t;
+		if (t)
+			t->get_bound(this->traceable_bound_);
+	}
+
+	// Queries ------------------------------------------------------------------------
+
+	// What collider c meets moving from seg.origin along seg.direction, as a body's own
+	// sweep would: the nearest body's index, traceable_hit, or none; the hit into result.
+	// Triggers and `ignore` are left out, so a body can trace its own move. As in a body's
+	// sweep, something it starts in contact with and moves away from doesn't stop it.
+	// hop::simulator::trace_solid's counterpart.
+	HOP_LITE_COLD uint8_t trace_solid(trace_hit<T> & result,
+	                                  const collider<T> & c,
+	                                  const segment<T> & seg,
+	                                  uint8_t ignore = none) {
+		return trace<false>(result, c, seg, ignore);
+	}
+	// The same for a point: hop::simulator::trace_segment's counterpart.
+	HOP_LITE_COLD uint8_t trace_segment(trace_hit<T> & result, const segment<T> & seg, uint8_t ignore = none) {
+		return trace<true>(result, collider<T> {}, seg, ignore);
 	}
 
 	// Simulation ---------------------------------------------------------------------
@@ -811,6 +908,12 @@ private:
 					best_j = j;
 				}
 			}
+			if constexpr (HasTraceable) {
+				if (this->traceable_ && sweep_traceable(i, d, hit) && (best_j == none || hit.time < best.time)) {
+					best = hit;
+					best_j = traceable_hit;
+				}
+			}
 			if (best_j == none) {
 				px_[i] += d.x;
 				py_[i] += d.y;
@@ -864,6 +967,118 @@ private:
 		return uint8_t(found | near);
 	}
 
+	// The box a box of half extents (ex, ey, ez) sweeps through along seg.
+	static aa_box<T> swept(const segment<T> & seg, T ex, T ey, T ez) {
+		const vec3<T> & p = seg.origin;
+		const vec3<T> & d = seg.direction;
+		return aa_box<T>((d.x < T {} ? p.x + d.x : p.x) - ex,
+		                 (d.y < T {} ? p.y + d.y : p.y) - ey,
+		                 (d.z < T {} ? p.z + d.z : p.z) - ez,
+		                 (d.x < T {} ? p.x : p.x + d.x) + ex,
+		                 (d.y < T {} ? p.y : p.y + d.y) + ey,
+		                 (d.z < T {} ? p.z : p.z + d.z) + ez);
+	}
+	bool meets_traceable(const aa_box<T> & a) const {
+		const aa_box<T> & b = this->traceable_bound_;
+		return a.mins.x <= b.maxs.x && a.maxs.x >= b.mins.x && a.mins.y <= b.maxs.y && a.maxs.y >= b.mins.y &&
+		       a.mins.z <= b.maxs.z && a.maxs.z >= b.mins.z;
+	}
+
+	// trace_solid's and trace_segment's: the bodies, then the traceable, the nearer. A point
+	// asks the traceable's trace_segment.
+	template <bool Point>
+	uint8_t trace(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg, uint8_t ignore) {
+		const aa_box<T> box = swept(seg, c.half.x + c.radius, c.half.y + c.radius, c.half.z + c.radius);
+		result.user_id = 0;
+		uint8_t best = trace_bodies(result, c, seg, box, ignore);
+		if constexpr (HasTraceable) {
+			if (this->traceable_ && meets_traceable(box)) {
+				trace_hit<T> hit;
+				if constexpr (Point)
+					this->traceable_->trace_segment(hit, seg);
+				else
+					this->traceable_->trace_solid(hit, c, seg);
+				if (hit.hit && !leaves(hit, seg.direction) && (best == none || hit.time < result.time)) {
+					result = hit;
+					best = traceable_hit;
+				}
+			}
+		}
+		return best;
+	}
+
+	// A hit at the start that the motion leaves: d moves off the surface, or along it.
+	static bool leaves(const sweep_hit<T> & hit, const vec3<T> & d) {
+		return hit.time == T {} && d.x * hit.normal.x + d.y * hit.normal.y + d.z * hit.normal.z >= T {};
+	}
+
+	// Body i's sweep along d against the traceable, into `hit`. As narrowphase against a
+	// static body: false if it misses, or if i starts in contact and is leaving (pushed
+	// out if it had sunk in).
+	HOP_LITE_COLD bool sweep_traceable(uint8_t i, const vec3<T> & d, sweep_hit<T> & hit) {
+		HOP_LITE_ASSUME(i < MaxBodies);
+		segment<T> seg;
+		seg.origin = vec3<T>(px_[i], py_[i], pz_[i]);
+		seg.direction = d;
+		if (!meets_traceable(swept(seg, ex_[i], ey_[i], ez_[i])))
+			return false;
+		trace_hit<T> traced;
+		this->traceable_->trace_solid(traced, get_collider(i), seg);
+		hit = traced;
+		if (!hit.hit)
+			return false;
+		// Leaving: in contact and, as against a body, the move not into it, or else the
+		// velocity closing no faster than a thousandth of the micro collision threshold.
+		// respond makes the velocity along the surface, but on a surface that isn't along an
+		// axis it rounds (in double as in fixed point) to just into it, or the move d does,
+		// and an exact test then blocks the body at time 0 on every pass, holding it on the
+		// surface for good. One that creeps in slower than this is pushed out next tick.
+		if (hit.time == T {} && (d.x * hit.normal.x + d.y * hit.normal.y + d.z * hit.normal.z >= T {} ||
+		                         vx_[i] * hit.normal.x + vy_[i] * hit.normal.y + vz_[i] * hit.normal.z +
+		                                 micro_collision_threshold * tr::from_milli(1) >=
+		                             T {})) {
+			if (hit.depth > T {})
+				push_out(i, traceable_hit, hit);
+			return false;
+		}
+		return true;
+	}
+
+	// The bodies collider c meets moving along seg, for the queries: the nearest's index
+	// (or none), its hit into `best`. Leaves out triggers, `ignore`, and those it starts
+	// against and leaves.
+	// box: the box c sweeps through, swept().
+	uint8_t trace_bodies(sweep_hit<T> & best,
+	                     const collider<T> & c,
+	                     const segment<T> & seg,
+	                     const aa_box<T> & box,
+	                     uint8_t ignore) const {
+		const vec3<T> & p = seg.origin;
+		const vec3<T> & d = seg.direction;
+		const T lox = box.mins.x, hix = box.maxs.x, loy = box.mins.y, hiy = box.maxs.y, loz = box.mins.z,
+		        hiz = box.maxs.z;
+		uint8_t best_j = none;
+		sweep_hit<T> hit;
+		for (uint8_t j = 0; j < count_; ++j) {
+			if (j == ignore || (flags_[j] & body_trigger))
+				continue;
+			if (hix < lox_[j] || lox > hix_[j] || hiy < loy_[j] || loy > hiy_[j] || hiz < loz_[j] || loz > hiz_[j])
+				continue;
+			const T P[3] = { p.x - px_[j], p.y - py_[j], p.z - pz_[j] };
+			const T D[3] = { d.x, d.y, d.z };
+			const T H[3] = { c.half.x + hx_[j], c.half.y + hy_[j], c.half.z + hz_[j] };
+			hit = sweep_hit<T> {};
+			detail::sweep_rb(hit, P, D, H, c.radius + r_[j]);
+			if (!hit.hit || leaves(hit, d))
+				continue;
+			if (best_j == none || hit.time < best.time) {
+				best = hit;
+				best_j = j;
+			}
+		}
+		return best_j;
+	}
+
 	// The exact sweep of i along d against j, into `hit`. False if it misses, or if i
 	// starts in contact with j but is already leaving: i moves off j, or (if j has yet
 	// to move this tick) the two are separating, j faster than i follows; once j has
@@ -901,7 +1116,7 @@ private:
 	// position, with no velocity to pay for it, fed energy into the scene (it doubled
 	// in ten minutes at 100 ms).
 	HOP_LITE_STEP void push_out(uint8_t i, uint8_t j, const sweep_hit<T> & hit) {
-		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
+		HOP_LITE_ASSUME(i < MaxBodies && j < slots);
 		if (!(flags_[j] & body_static))
 			return;
 		px_[i] += hit.normal.x * hit.depth;
@@ -912,7 +1127,7 @@ private:
 	// Exchange the restitution impulse between i and j along n (out of j, toward i),
 	// `at` into a tick of length dt. False if they weren't closing.
 	HOP_LITE_STEP bool respond(uint8_t i, uint8_t j, const vec3<T> & n, T at, T dt) {
-		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
+		HOP_LITE_ASSUME(i < MaxBodies && j < slots);
 		const T vn = (vx_[i] - vx_[j]) * n.x + (vy_[i] - vy_[j]) * n.y + (vz_[i] - vz_[j]) * n.z;
 		if (vn >= T {})
 			return false;
@@ -971,14 +1186,17 @@ private:
 	}
 
 	// Bodies, as a structure of arrays.
+	// Slots: the bodies', and the traceable's past them (velocity, acceleration, inverse
+	// mass, restitution and flags: what respond and push_out read of a body hit).
+	static constexpr int slots = MaxBodies + (HasTraceable ? 1 : 0);
 	T px_[MaxBodies], py_[MaxBodies], pz_[MaxBodies];
-	T vx_[MaxBodies], vy_[MaxBodies], vz_[MaxBodies];
-	T ax_[MaxBodies], ay_[MaxBodies], az_[MaxBodies];
+	T vx_[slots], vy_[slots], vz_[slots];
+	T ax_[slots], ay_[slots], az_[slots];
 	T hx_[MaxBodies], hy_[MaxBodies], hz_[MaxBodies], r_[MaxBodies];
 	T ex_[MaxBodies], ey_[MaxBodies], ez_[MaxBodies]; // half extent of the bounds: h + r
 	T lox_[MaxBodies], hix_[MaxBodies], loy_[MaxBodies], hiy_[MaxBodies], loz_[MaxBodies], hiz_[MaxBodies]; // the bounds
-	T inv_mass_[MaxBodies], restitution_[MaxBodies];
-	uint8_t flags_[MaxBodies];
+	T inv_mass_[slots], restitution_[slots];
+	uint8_t flags_[slots];
 	body_set touched_[MaxBodies]; // the triggers each touched during the last update
 	uint8_t count_ = 0;
 	uint8_t trigger_count_ = 0;

@@ -1,5 +1,6 @@
 // hop::lite: the rounded-box sweep against brute force, the world's response,
-// springs and ropes, triggers, and the C64 bounce scene in double, fixed12 and fixed8.
+// springs and ropes, triggers, the traceable and the queries, and the C64 bounce scene in
+// double, fixed12 and fixed8.
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -296,6 +297,172 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 	assert(pad_ticks > 0);
 }
 
+template <typename T> using traced_world = world<T, 16, 8, true>;
+
+// A traceable that is one box: the static box floor_world adds, as static geometry.
+template <typename T> struct box_traceable : lite::traceable<T> {
+	vec3<T> center, half;
+	int traces = 0;
+	box_traceable(const vec3<T> & mins, const vec3<T> & maxs) {
+		const T two = scalar_traits<T>::from_int(2);
+		center = vec3<T>((mins.x + maxs.x) / two, (mins.y + maxs.y) / two, (mins.z + maxs.z) / two);
+		half = vec3<T>((maxs.x - mins.x) / two, (maxs.y - mins.y) / two, (maxs.z - mins.z) / two);
+	}
+	void get_bound(aa_box<T> & b) override {
+		b.mins = vec3<T>(center.x - half.x, center.y - half.y, center.z - half.z);
+		b.maxs = vec3<T>(center.x + half.x, center.y + half.y, center.z + half.z);
+	}
+	void trace_segment(trace_hit<T> & r, const segment<T> & s) override { trace_solid(r, collider<T> {}, s); }
+	void trace_solid(trace_hit<T> & r, const collider<T> & c, const segment<T> & s) override {
+		const vec3<T> p(s.origin.x - center.x, s.origin.y - center.y, s.origin.z - center.z);
+		const vec3<T> h(half.x + c.half.x, half.y + c.half.y, half.z + c.half.z);
+		static_cast<sweep_hit<T> &>(r) = sweep_point_rounded_box(p, s.direction, h, c.radius);
+		r.user_id = 7;
+		++traces;
+	}
+};
+
+template <typename T> struct hit_log {
+	int on_traceable = 0, on_bodies = 0;
+	static void cb(void * user, uint8_t, uint8_t b, T, const vec3<T> &) {
+		hit_log * log = static_cast<hit_log *>(user);
+		(b == world<T>::traceable_hit ? log->on_traceable : log->on_bodies)++;
+	}
+};
+
+// A floor as a traceable behaves exactly as the same floor as a static body: bodies
+// dropped on it, bouncing off it and each other, move bit for bit alike.
+template <typename T> static void test_traceable_floor(const char * name, int dt_milli) {
+	using tr = scalar_traits<T>;
+	world<T> a = floor_world<T>();
+	traced_world<T> b;
+	box_traceable<T> floor(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
+	b.set_traceable(&floor);
+	hit_log<T> log_a, log_b;
+	a.set_hit_callback(&hit_log<T>::cb, &log_a);
+	b.set_hit_callback(&hit_log<T>::cb, &log_b);
+	auto add = [](auto * w) {
+		const uint8_t s = w->add_body(collider<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 2000), tr::one());
+		w->set_velocity(s, bounce::mv<T>(400, 0, 0));
+		w->set_restitution(s, tr::from_milli(700));
+		const uint8_t c =
+		    w->add_body(collider<T>::box(bounce::mv<T>(250, 250, 250)), bounce::mv<T>(1200, 100, 1000), tr::one());
+		w->set_restitution(c, tr::from_milli(500));
+		w->add_body(
+		    collider<T>::capsule(2, tr::from_milli(200), tr::from_milli(200)), bounce::mv<T>(-800, 0, 3000), tr::one());
+	};
+	add(&a);
+	add(&b);
+	// The floor is body 0 of a: b's bodies are one index lower.
+	for (int t = 0; t < 4000 / dt_milli; ++t) {
+		a.update(tr::from_milli(dt_milli));
+		b.update(tr::from_milli(dt_milli));
+		for (uint8_t k = 0; k < 3; ++k) {
+			const auto pa = a.get_position(k + 1), pb = b.get_position(k);
+			const auto va = a.get_velocity(k + 1), vb = b.get_velocity(k);
+			assert(pa.x == pb.x && pa.y == pb.y && pa.z == pb.z);
+			assert(va.x == vb.x && va.y == vb.y && va.z == vb.z);
+		}
+	}
+	assert(log_b.on_traceable > 0 && floor.traces > 0);
+	assert(log_a.on_bodies == log_b.on_traceable + log_b.on_bodies);
+	printf("    %-7s dt %3d ms: same as a static floor; %d bounces on it, %d between bodies, %d traces\n",
+	       name,
+	       dt_milli,
+	       log_b.on_traceable,
+	       log_b.on_bodies,
+	       floor.traces);
+}
+
+// A wall at a slant, x·0.6 + y·0.8 ≤ 0, as a traceable: a sphere's sweep against the plane.
+template <typename T> struct slant_traceable : lite::traceable<T> {
+	vec3<T> n { scalar_traits<T>::from_milli(600), scalar_traits<T>::from_milli(800), T {} };
+	void get_bound(aa_box<T> & b) override {
+		const T big = scalar_traits<T>::from_int(20);
+		b.mins = vec3<T>(-big, -big, -big);
+		b.maxs = vec3<T>(big, big, big);
+	}
+	void trace_segment(trace_hit<T> & r, const segment<T> & s) override { trace_solid(r, collider<T> {}, s); }
+	void trace_solid(trace_hit<T> & r, const collider<T> & c, const segment<T> & s) override {
+		r = trace_hit<T> {};
+		const T dist = s.origin.x * n.x + s.origin.y * n.y + s.origin.z * n.z - c.radius;
+		const T dn = s.direction.x * n.x + s.direction.y * n.y + s.direction.z * n.z;
+		if (dist <= T {}) { // touching, or in
+			r.hit = true;
+			r.normal = n;
+			r.depth = -dist;
+		} else if (dn < T {} && dist + dn < T {}) {
+			r.hit = true;
+			r.time = dist / -dn;
+			r.normal = n;
+		}
+	}
+};
+
+// A ball held against a slanted wall slides down it, whatever its speed along it. Once a
+// bounce leaves its velocity along the wall, the move can round to into the wall where the
+// velocity itself is along it: the sweep and the bounce must reckon leaving alike, or each
+// leaves the ball to the other and it hangs on the wall.
+template <typename T> static void test_traceable_slant(const char * name) {
+	using tr = scalar_traits<T>;
+	int stuck = 0;
+	for (int k = 1; k <= 40; ++k) {
+		traced_world<T> w;
+		slant_traceable<T> wall;
+		w.set_traceable(&wall);
+		const T r = tr::from_milli(250);
+		const uint8_t b =
+		    w.add_body(collider<T>::sphere(r), vec3<T>(wall.n.x * r, wall.n.y * r, tr::from_int(5)), tr::one());
+		w.set_restitution(b, T {});
+		// Into the wall a little, and along it k·0.13 m/s.
+		const T along = tr::from_milli(130 * k);
+		w.set_velocity(b,
+		               vec3<T>(-tr::from_milli(100) + tr::from_milli(800) * along, -tr::from_milli(600) * along, T {}));
+		for (int t = 0; t < 20; ++t)
+			w.update(tr::from_milli(50));
+		if (f(w.get_position(b).z) > 5 - 2) // a second's fall is 4.9 m
+			++stuck;
+	}
+	assert(stuck == 0);
+	printf("    %-7s a ball slides down a slanted wall at 40 speeds along it\n", name);
+}
+
+// The queries: what a collider or a point meets, the nearest first, leaving out triggers
+// and the body asked to be ignored, and the traceable where nothing is nearer.
+template <typename T> static void test_queries(const char * name) {
+	using tr = scalar_traits<T>;
+	traced_world<T> w;
+	box_traceable<T> floor(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
+	w.set_traceable(&floor);
+	const uint8_t box = w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 1000), T {});
+	w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 100)), bounce::mv<T>(0, 0, 2500), T {}, body_trigger);
+	segment<T> down;
+	down.origin = bounce::mv<T>(0, 0, 3000);
+	down.direction = bounce::mv<T>(0, 0, -3000);
+	const collider<T> ball = collider<T>::sphere(tr::from_milli(250));
+	trace_hit<T> hit;
+	// A ball falling onto the box, through the trigger: stops 0.25 above the box's top.
+	assert(w.trace_solid(hit, ball, down) == box);
+	assert(std::fabs(f(hit.time) * 3 - (3 - 1.75)) < 0.01 && f(hit.normal.z) > 0.99 && hit.user_id == 0);
+	// Ignoring the box: the floor, the traceable, under it.
+	assert(w.trace_solid(hit, ball, down, box) == (world<T>::traceable_hit));
+	assert(std::fabs(f(hit.time) * 3 - (3 - 0.25)) < 0.01 && hit.user_id == 7);
+	// A point beside the box, straight down: the floor.
+	segment<T> ray = down;
+	ray.origin.x = bounce::m<T>(1000);
+	assert(w.trace_segment(hit, ray) == (world<T>::traceable_hit));
+	assert(std::fabs(f(hit.time) - 1) < 0.01 && hit.user_id == 7);
+	// Up from the floor's surface, leaving it: nothing.
+	segment<T> up;
+	up.origin = bounce::mv<T>(1000, 0, 250);
+	up.direction = bounce::mv<T>(0, 0, 1000);
+	assert(w.trace_solid(hit, ball, up) == (world<T>::none));
+	// With no traceable, the floor is gone.
+	w.set_traceable(nullptr);
+	assert(w.trace_solid(hit, ball, down, box) == (world<T>::none));
+	printf("    %-7s queries: bodies, triggers left out, ignore, the traceable\n", name);
+}
+
 int main() {
 	printf("test_lite:\n");
 	test_sweep_matches_brute_force();
@@ -323,6 +490,19 @@ int main() {
 	test_trigger_mid_tick<double>("double");
 	test_trigger_mid_tick<fixed12>("fixed12");
 	test_trigger_mid_tick<fixed8>("fixed8");
+	printf("  traceable:\n");
+	test_traceable_floor<double>("double", 16);
+	test_traceable_floor<double>("double", 100);
+	test_traceable_floor<fixed12>("fixed12", 16);
+	test_traceable_floor<fixed12>("fixed12", 100);
+	test_traceable_floor<fixed16>("fixed16", 50);
+	test_traceable_floor<fixed8>("fixed8", 150);
+	test_traceable_slant<double>("double");
+	test_traceable_slant<fixed12>("fixed12");
+	test_traceable_slant<fixed16>("fixed16");
+	test_queries<double>("double");
+	test_queries<fixed12>("fixed12");
+	test_queries<fixed16>("fixed16");
 	printf("  bounce scene:\n");
 	test_bounce_scene<double>("double", 16, 60);
 	test_bounce_scene<double>("double", 100, 60);
