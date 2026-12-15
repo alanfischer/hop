@@ -86,7 +86,7 @@ template <typename T> struct collider {
 };
 
 enum body_flags : uint8_t {
-	body_static = 1,     // never moves; infinite mass
+	body_static = 1,     // never moved by update; infinite mass (see world::set_velocity)
 	body_trigger = 2,    // never collides; world::touched() and overlaps() say what it touches
 	body_no_gravity = 4, // gravity doesn't act on it
 };
@@ -550,6 +550,8 @@ public:
 		pz_[i] = p.z;
 		refresh_bounds(i);
 	}
+	// A static body's velocity, zero unless set, is what bounces off it see: set it for one the
+	// game moves itself between updates, a player or a lift.
 	void set_velocity(uint8_t i, const vec3<T> & v) {
 		vx_[i] = v.x;
 		vy_[i] = v.y;
@@ -1082,7 +1084,7 @@ private:
 	// The exact sweep of i along d against j, into `hit`. False if it misses, or if i
 	// starts in contact with j but is already leaving: i moves off j, or (if j has yet
 	// to move this tick) the two are separating, j faster than i follows; once j has
-	// moved, i must not follow it in.
+	// moved, or if it is static, i must not follow it in.
 	HOP_LITE_STEP bool narrowphase(uint8_t i, uint8_t j, const vec3<T> & d, sweep_hit<T> & hit) {
 		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
 		// Relative to j's center; the Minkowski sum of the two colliders.
@@ -1094,7 +1096,8 @@ private:
 		detail::sweep_rb(hit, P, D, H, r_[i] + r_[j]);
 		if (!hit.hit)
 			return false;
-		const bool j_moves_later = flip_ ? j < i : j > i;
+		// A static body never moves in update, whatever its velocity.
+		const bool j_moves_later = !(flags_[j] & body_static) && (flip_ ? j < i : j > i);
 		// Spelt out rather than dot(), which fuses its sum in fixed point
 		// (hop/math/fused.h): its wide products would bypass a platform's fast
 		// multiply (the C64's table) where lite's own arithmetic uses it, and a sign

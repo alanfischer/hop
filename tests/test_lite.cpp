@@ -463,6 +463,43 @@ template <typename T> static void test_queries(const char * name) {
 	printf("    %-7s queries: bodies, triggers left out, ignore, the traceable\n", name);
 }
 
+// A static body the game moves itself, as a player or a lift: lite never moves it, but its
+// velocity is what a bounce off it sees, and a body may not follow it in as it would one
+// that moves later in the tick.
+template <typename T> static void test_kinematic(const char * name) {
+	using tr = scalar_traits<T>;
+	const T dt = tr::from_milli(50);
+	const T half = tr::from_milli(500);
+	{ // Touching, and moving away faster than the ball follows: the ball never enters it. (The
+	  // box first: on the first tick, a body that moved later would be the box.)
+		world<T> w;
+		const uint8_t box =
+		    w.add_body(collider<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(750), T {}, T {}), T {});
+		const uint8_t ball =
+		    w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
+		w.set_velocity(ball, vec3<T>(tr::one(), T {}, T {}));
+		w.set_velocity(box, vec3<T>(tr::from_int(2), T {}, T {}));
+		for (int t = 0; t < 20; ++t) {
+			w.update(dt);
+			assert(f(w.get_position(box).x) - f(w.get_position(ball).x) >= 0.75 - 1e-3);
+			const vec3<T> p = w.get_position(box);
+			w.set_position(box, vec3<T>(p.x + tr::from_int(2) * dt, p.y, p.z));
+		}
+	}
+	{ // Coming at the ball: an elastic bounce off it, at their closing speed.
+		world<T> w;
+		const uint8_t ball =
+		    w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
+		const uint8_t box =
+		    w.add_body(collider<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(770), T {}, T {}), T {});
+		w.set_velocity(ball, vec3<T>(tr::one(), T {}, T {}));
+		w.set_velocity(box, vec3<T>(-tr::one(), T {}, T {}));
+		w.update(dt);
+		assert(std::fabs(f(w.get_velocity(ball).x) + 3) < 0.01); // 2·(−1) − 1
+	}
+	printf("    %-7s a static body the game moves: its velocity bounces, no following it in\n", name);
+}
+
 int main() {
 	printf("test_lite:\n");
 	test_sweep_matches_brute_force();
@@ -503,6 +540,10 @@ int main() {
 	test_queries<double>("double");
 	test_queries<fixed12>("fixed12");
 	test_queries<fixed16>("fixed16");
+	printf("  kinematic:\n");
+	test_kinematic<double>("double");
+	test_kinematic<fixed12>("fixed12");
+	test_kinematic<fixed16>("fixed16");
 	printf("  bounce scene:\n");
 	test_bounce_scene<double>("double", 16, 60);
 	test_bounce_scene<double>("double", 100, 60);
