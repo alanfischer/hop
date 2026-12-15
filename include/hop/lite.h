@@ -86,9 +86,7 @@ template <typename T> struct collider {
 };
 
 enum body_flags : uint8_t {
-	body_static = 1,     // never moved by update; infinite mass. Its velocity (zero unless set) is
-	                     // what bounces off it see: set it for one the game moves itself, a player
-	                     // or a lift, and move it between updates
+	body_static = 1,     // never moved by update; infinite mass (see world::set_velocity)
 	body_trigger = 2,    // never collides; world::touched() and overlaps() say what it touches
 	body_no_gravity = 4, // gravity doesn't act on it
 };
@@ -552,6 +550,8 @@ public:
 		pz_[i] = p.z;
 		refresh_bounds(i);
 	}
+	// A static body's velocity, zero unless set, is what bounces off it see: set it for one the
+	// game moves itself between updates, a player or a lift.
 	void set_velocity(uint8_t i, const vec3<T> & v) {
 		vx_[i] = v.x;
 		vy_[i] = v.y;

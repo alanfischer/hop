@@ -475,7 +475,8 @@ template <typename T> static void test_kinematic(const char * name) {
 		world<T> w;
 		const uint8_t box =
 		    w.add_body(collider<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(750), T {}, T {}), T {});
-		const uint8_t ball = w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
+		const uint8_t ball =
+		    w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
 		w.set_velocity(ball, vec3<T>(tr::one(), T {}, T {}));
 		w.set_velocity(box, vec3<T>(tr::from_int(2), T {}, T {}));
 		for (int t = 0; t < 20; ++t) {
@@ -487,7 +488,8 @@ template <typename T> static void test_kinematic(const char * name) {
 	}
 	{ // Coming at the ball: an elastic bounce off it, at their closing speed.
 		world<T> w;
-		const uint8_t ball = w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
+		const uint8_t ball =
+		    w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
 		const uint8_t box =
 		    w.add_body(collider<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(770), T {}, T {}), T {});
 		w.set_velocity(ball, vec3<T>(tr::one(), T {}, T {}));
