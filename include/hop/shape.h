@@ -4,6 +4,7 @@
 #include <hop/math/convex_solid.h>
 #include <hop/math/support.h>
 #include <hop/traceable.h>
+#include <hop/simple_traceable_ref.h>
 #include <cassert>
 #include <memory>
 #include <utility>
@@ -40,6 +41,9 @@ public:
 	// form makes it easy to free the geometry out from under a live shape.
 	explicit shape(std::unique_ptr<traceable<T, Q>> t)
 	    : payload_(std::in_place_index<traceable_i>, traceable_ref { t.get(), std::move(t) }) {}
+	// A simple traceable (hop/simple_traceable.h), non-owning like the raw form above.
+	// get_traceable() is then the full traceable the shape keeps for it.
+	explicit shape(simple_traceable<T> * t) : shape(std::make_unique<simple_traceable_ref<T, Q>>(t)) {}
 
 	// The payload owns heap geometry via unique_ptr — non-copyable, move-only.
 	shape(const shape &) = delete;
@@ -124,6 +128,7 @@ public:
 		payload_.template emplace<traceable_i>(traceable_ref { raw, std::move(t) });
 		changed();
 	}
+	void set_traceable(simple_traceable<T> * t) { set_traceable(std::make_unique<simple_traceable_ref<T, Q>>(t)); }
 	traceable<T, Q> * get_traceable() const { return alt<traceable_i>().ptr; }
 
 	// shape_type values are the variant indices; the static_assert below pins the order.
