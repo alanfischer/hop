@@ -1,5 +1,5 @@
-// hop::lite_traceable: one lite traceable, a floor, given to a hop::lite::world and, through
-// the adapter, to a hop::simulator. Their traces agree, an exact trace that leaves the floor
+// hop::simple_traceable: one simple traceable, a floor, given as is to a hop::lite::world
+// and to a hop::simulator's shape. Their traces agree, an exact trace that leaves the floor
 // isn't blocked, a margin trace meets the inflated floor, and a box dropped in the simulator
 // comes to rest on it. In double and in fixed16.
 #include <cassert>
@@ -10,23 +10,22 @@
 #include <hop/fixed16.h>
 #include <hop/hop.h>
 #include <hop/lite.h>
-#include <hop/traceables/lite_traceable.h>
 
 using namespace hop;
 
 // The ground z <= 0, written against lite's interface only.
-template <typename T> struct floor_traceable : lite::traceable<T> {
+template <typename T> struct floor_traceable : simple_traceable<T> {
 	void get_bound(aa_box<T> & b) override {
 		const T big = scalar_traits<T>::from_int(100);
 		b.mins = vec3<T>(-big, -big, -big);
 		b.maxs = vec3<T>(big, big, T {});
 	}
-	void trace_segment(lite::trace_hit<T> & h, const segment<T> & seg) override { sweep(h, seg.origin.z, seg.direction.z); }
-	void trace_solid(lite::trace_hit<T> & h, const lite::collider<T> & c, const segment<T> & seg) override {
+	void trace_segment(trace_hit<T> & h, const segment<T> & seg) override { sweep(h, seg.origin.z, seg.direction.z); }
+	void trace_solid(trace_hit<T> & h, const rounded_box<T> & c, const segment<T> & seg) override {
 		sweep(h, seg.origin.z - c.half.z - c.radius, seg.direction.z);
 	}
 	// The bottom at z moving dz.
-	static void sweep(lite::trace_hit<T> & h, T z, T dz) {
+	static void sweep(trace_hit<T> & h, T z, T dz) {
 		h.user_id = 7;
 		h.normal = vec3<T>(T {}, T {}, scalar_traits<T>::one());
 		if (z < T {}) {
@@ -62,7 +61,7 @@ template <typename T> static void check(const char * name, double tol) {
 	simulator<T> sim;
 	sim.set_gravity(v<T>(0, 0, -10));
 	auto level = std::make_shared<solid<T>>();
-	level->add_shape(std::make_shared<shape<T>>(std::make_unique<lite_traceable<T>>(&ground)));
+	level->add_shape(std::make_shared<shape<T>>(&ground));
 	level->set_infinite_mass();
 	sim.add_solid(level);
 
@@ -107,8 +106,8 @@ template <typename T> static void check(const char * name, double tol) {
 	collision<T> out[1];
 	seg.origin = v<T>(0, 0, 1.1);
 	seg.direction = v<T>(0, 0, 0);
-	lite_traceable<T> adapter(&ground);
-	const int n = adapter.trace_solid(out, 1, mover.get(), vec3<T>(), mat3<T>(), seg, t<T>(0.25), default_trace_query);
+	shape<T> floor_shape(&ground);
+	const int n = floor_shape.get_traceable()->trace_solid(out, 1, mover.get(), vec3<T>(), mat3<T>(), seg, t<T>(0.25), default_trace_query);
 	assert(n == 1 && out[0].time == T {} && std::fabs(d(out[0].depth) - 0.15) < tol);
 
 	// A box dropped on it, in each contact mode, comes to rest on it.
@@ -119,7 +118,7 @@ template <typename T> static void check(const char * name, double tol) {
 		cfg.default_contact_mode = mode ? contact_mode::speculative : contact_mode::sweep_slide;
 		s2.set_config(cfg);
 		auto ground_solid = std::make_shared<solid<T>>();
-		ground_solid->add_shape(std::make_shared<shape<T>>(std::make_unique<lite_traceable<T>>(&ground)));
+		ground_solid->add_shape(std::make_shared<shape<T>>(&ground));
 		ground_solid->set_infinite_mass();
 		ground_solid->set_coefficient_of_gravity(T {}); // infinite mass still falls
 		s2.add_solid(ground_solid);
@@ -142,6 +141,6 @@ template <typename T> static void check(const char * name, double tol) {
 int main() {
 	check<double>("double", 1e-6);
 	check<fixed16>("fixed16", 1e-3);
-	std::printf("test_lite_traceable: ok\n");
+	std::printf("test_simple_traceable: ok\n");
 	return 0;
 }

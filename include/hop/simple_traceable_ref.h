@@ -1,45 +1,38 @@
 #pragma once
 
-#include <hop/lite.h>
+#include <hop/simple_traceable.h>
 #include <hop/traceable.h>
-#include <hop/solid.h>
 
 namespace hop {
 
-// A hop::lite::traceable as a hop::traceable, so one piece of level geometry serves a
-// hop::lite::world and a hop::simulator alike: write the traceable once, against lite's
-// smaller interface, and give either world the same object.
+// A simple_traceable (hop/simple_traceable.h) as a full traceable: what a shape holds when
+// it is given one, shape(simple_traceable *). Nothing to write or name yourself:
 //
-//   my_level level;                                   // a hop::lite::traceable<T>
-//   lite.set_traceable(&level);                       // a hop::lite::world
-//   auto s = std::make_shared<hop::solid<T, Q>>();    // or a hop::simulator
-//   s->add_shape(std::make_shared<hop::shape<T, Q>>(
-//       std::make_unique<hop::lite_traceable<T, Q>>(&level)));
+//   my_level level;                                   // a hop::simple_traceable<T>
+//   auto s = std::make_shared<hop::solid<T, Q>>();
+//   s->add_shape(std::make_shared<hop::shape<T, Q>>(&level));
 //   s->set_infinite_mass();
 //   sim.add_solid(s);
 //
-// What the simulator gets is what the lite world would get:
-//   - a mover is its bound, as a box: lite's colliders are boxes, spheres and capsules
-//     that don't turn, and a level traceable sweeps a box (a hull) anyway. The box is the
-//     mover's bound about its position, turned with it, so it fits a turned mover too.
-//   - one surface per trace: the earliest hit, or the start overlap. Lite reports no
-//     more, so a body in a corner holds one wall at a time (see SEVERAL SURFACES in
-//     traceable.h); keep crowds on lite's own bodies, or on a traceable written for hop.
-//   - margin grows the box by that much, as lite grows a collider by its radius, so a
-//     speculative contact meets the inflated surface as the contract asks.
-//   - an exact trace that starts touching and moves away from the surface, or along it,
-//     is not blocked by it: lite's rule, and hop's.
-//   - query: the lite traceable doesn't know of features, so the query reaches it as
-//     collide_with_bits only (tested by the simulator). user_id comes through as given.
-//   - the traceable sits where its solid is, unturned: lite has no orientation, so a
-//     turned solid's orientation is ignored. Leave the level solid unturned.
-template <typename T, typename Q = T> class lite_traceable : public traceable<T, Q> {
+// What the simple traceable gives up against a full one:
+//   - a mover is its bound about its position, as a box, turned with it: exact for a box,
+//     looser for a sphere or capsule. A level traceable sweeps a box (a hull) anyway.
+//   - one surface per trace: the earliest hit, or the start overlap. A body in a corner
+//     holds one wall at a time (see SEVERAL SURFACES in traceable.h); keep crowds on a
+//     full traceable.
+//   - margin grows the box's radius by that much, so a speculative contact meets the
+//     inflated surface as the contract asks.
+//   - query: it doesn't know of features, so the query reaches it as collide_with_bits
+//     only (tested by the simulator). user_id comes through as given.
+//   - it sits where its solid is, unturned: the solid's orientation is ignored. Leave the
+//     geometry's solid unturned.
+template <typename T, typename Q = T> class simple_traceable_ref : public traceable<T, Q> {
 public:
 	using tr = scalar_traits<T>;
 
-	explicit lite_traceable(lite::traceable<T> * t) : traceable_(t) {}
+	explicit simple_traceable_ref(simple_traceable<T> * t) : traceable_(t) {}
 
-	lite::traceable<T> * get_lite() const { return traceable_; }
+	simple_traceable<T> * get_simple() const { return traceable_; }
 
 	void get_bound(aa_box<T> & result) override { traceable_->get_bound(result); }
 
@@ -47,7 +40,7 @@ public:
 	                   const trace_query &) override {
 		segment<T> local = seg;
 		sub(local.origin, position);
-		lite::trace_hit<T> hit;
+		trace_hit<T> hit;
 		traceable_->trace_segment(hit, local);
 		if (!hit.hit || hit.time >= result.time)
 			return;
@@ -72,13 +65,13 @@ public:
 		mul(centre, centre, tr::half());
 		sub(half, b.maxs, b.mins);
 		mul(half, half, tr::half());
-		lite::collider<T> c = lite::collider<T>::box(half);
+		rounded_box<T> c = rounded_box<T>::box(half);
 		c.radius = margin;
 
 		segment<T> local = seg;
 		add(local.origin, centre);
 		sub(local.origin, position);
-		lite::trace_hit<T> hit;
+		trace_hit<T> hit;
 		traceable_->trace_solid(hit, c, local);
 		if (!hit.hit)
 			return 0;
@@ -110,7 +103,7 @@ private:
 		add(p, seg.origin);
 	}
 
-	lite::traceable<T> * traceable_;
+	simple_traceable<T> * traceable_;
 };
 
 } // namespace hop

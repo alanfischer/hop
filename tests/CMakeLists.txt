@@ -145,9 +145,9 @@ add_executable(test_heightfield_traceable test_heightfield_traceable.cpp)
 target_link_libraries(test_heightfield_traceable PRIVATE hop)
 add_test(NAME test_heightfield_traceable COMMAND test_heightfield_traceable)
 
-add_executable(test_lite_traceable test_lite_traceable.cpp)
-target_link_libraries(test_lite_traceable PRIVATE hop)
-add_test(NAME test_lite_traceable COMMAND test_lite_traceable)
+add_executable(test_simple_traceable test_simple_traceable.cpp)
+target_link_libraries(test_simple_traceable PRIVATE hop)
+add_test(NAME test_simple_traceable COMMAND test_simple_traceable)
 
 add_executable(test_mesh_sweeps test_mesh_sweeps.cpp)
 target_link_libraries(test_mesh_sweeps PRIVATE hop)

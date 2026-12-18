@@ -24,8 +24,9 @@
 //   - Trigger bodies, which never collide but can be asked what they overlap, and
 //     what touched them anywhere a body stopped during the last update.
 //   - Optionally, one traceable: static geometry beyond the bodies (a BSP's hulls, a
-//     heightfield) that they are swept against too. lite::traceable is hop::traceable
-//     cut to what lite has. A world without one never calls it.
+//     heightfield) that they are swept against too. lite::traceable is hop's
+//     simple_traceable (hop/simple_traceable.h): hop::traceable cut to what lite has,
+//     which a hop::simulator takes as is too. A world without one never calls it.
 //
 // It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
 // as a structure of arrays indexed by uint8_t, no heap, no virtual calls. On a
@@ -39,6 +40,7 @@
 #include <hop/scalar_traits.h>
 #include <hop/math/aa_box.h>
 #include <hop/math/segment.h>
+#include <hop/simple_traceable.h>
 
 // Tells the compiler a body or link index stays within capacity: on the 6502 that
 // lets an array of 4-byte values be read with one indexed load instead of pointer
@@ -68,22 +70,13 @@
 namespace hop {
 namespace lite {
 
-// A rounded axis-aligned box: the points within `radius` of the box with half
-// extents `half` (centered on the body's position).
-template <typename T> struct collider {
-	vec3<T> half;
-	T radius {};
-
-	static collider sphere(T r) { return { vec3<T>(), r }; }
-	static collider box(const vec3<T> & h) { return { h, T {} }; }
-	// A capsule whose spine runs along `axis` (0 = x, 1 = y, 2 = z), `half_length`
-	// either side of the center.
-	static collider capsule(int axis, T half_length, T r) {
-		vec3<T> h;
-		(axis == 0 ? h.x : axis == 1 ? h.y : h.z) = half_length;
-		return { h, r };
-	}
-};
+// A body's shape, the hits sweeps find, and the static geometry they're swept against
+// are hop's simple ones (hop/simple_traceable.h), so a level written for lite serves a
+// hop::simulator unchanged.
+template <typename T> using collider = hop::rounded_box<T>;
+using hop::sweep_hit;
+using hop::trace_hit;
+template <typename T> using traceable = hop::simple_traceable<T>;
 
 enum body_flags : uint8_t {
 	body_static = 1,     // never moved by update; infinite mass (see world::set_velocity)
@@ -94,22 +87,6 @@ enum body_flags : uint8_t {
 enum class link_type : uint8_t {
 	spring, // pulls when stretched, pushes when compressed
 	rope,   // can't be stretched past its length; slack shorter than it
-};
-
-// The first contact found by a sweep: when (fraction of the move), and the surface
-// normal there (pointing out of the obstacle, toward the swept point).
-template <typename T> struct sweep_hit {
-	T time {};
-	vec3<T> normal;
-	T depth {}; // > 0 when the point started inside, by this much
-	bool hit = false;
-};
-
-// A sweep_hit and what it hit, for traces: the traceable's, and the world's queries.
-// (Not in sweep_hit itself, which bodies' sweeps copy about: on the 6502 every byte of
-// it costs.)
-template <typename T> struct trace_hit : sweep_hit<T> {
-	uintptr_t user_id = 0; // on the traceable, whatever it names the feature by; 0 on a body
 };
 
 namespace detail {
@@ -364,33 +341,6 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	detail::sweep_rb(out, P, D, H, r);
 	return out;
 }
-
-// Static geometry the world's bodies are swept against, beside each other: a BSP's
-// hulls, a heightfield. It is hop::traceable (hop/traceable.h) cut to what lite has:
-//   - one hit a trace: no out[] or max_out, and no margin (lite has no speculative
-//     contacts);
-//   - fixed at the world's origin, unrotated: no position or orientation;
-//   - the mover a collider rather than a solid;
-//   - no query: every body meets all of it.
-//   - the result a trace_hit (a sweep_hit and a user_id) rather than a collision.
-// Otherwise its rules are hop::traceable's. time is a fraction of seg, normal points out
-// of the geometry, and hit says whether there was one. A trace that starts inside reports
-// time 0 and sets depth, how far along normal is out. One that starts inside a surface and
-// moves out of it, or along it, is not blocked by it. On a hit, set user_id to whatever
-// names the feature hit (a hull, a cell, a surface); lite never reads it.
-//
-// get_bound is read once, by world::set_traceable: a sweep whose box misses the bound
-// isn't traced.
-template <typename T> class traceable {
-public:
-	virtual ~traceable() = default;
-	virtual void get_bound(aa_box<T> & result) = 0;
-	// A point moving along seg: raycasts. seg.direction is never zero.
-	virtual void trace_segment(trace_hit<T> & result, const segment<T> & seg) = 0;
-	// Collider c, its centre at seg.origin, moving along seg.direction. The direction may
-	// be zero: then only whether c overlaps the geometry there.
-	virtual void trace_solid(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg) = 0;
-};
 
 // Platform steps. A fixed12 or fixed8 world can hand some of its steps to platform
 // routines (on the 6502, assembly: see examples/c64), which must give exactly the
