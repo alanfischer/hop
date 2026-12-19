@@ -4,13 +4,16 @@
 #include <hop/math/convex_solid.h>
 #include <hop/math/support.h>
 #include <hop/traceable.h>
-#include <hop/simple_traceable_ref.h>
+#include <hop/simple_traceable.h>
 #include <cassert>
 #include <memory>
 #include <utility>
 #include <variant>
 
 namespace hop {
+
+// The full traceable a shape keeps for a simple one (simple_traceable_ref.h, included below).
+template <typename T, typename Q> class simple_traceable_ref;
 
 // Values are the shape's variant index (see shape::payload_t), so get_type() is a
 // plain load of the variant's discriminant.
@@ -259,3 +262,5 @@ template <typename T, typename Q> inline void support_in_solid(vec3<T> & result,
 }
 
 } // namespace hop
+
+#include <hop/simple_traceable_ref.h>

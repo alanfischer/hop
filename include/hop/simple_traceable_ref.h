@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/shape.h>
 #include <hop/simple_traceable.h>
 #include <hop/traceable.h>
 
@@ -15,8 +16,9 @@ namespace hop {
 //   sim.add_solid(s);
 //
 // What the simple traceable gives up against a full one:
-//   - a mover is its bound about its position, as a box, turned with it: exact for a box,
-//     looser for a sphere or capsule. A level traceable sweeps a box (a hull) anyway.
+//   - a mover is its shape as a rounded box: exact for an unturned solid of one sphere,
+//     box or axis-aligned capsule (to_rounded_box, hop/math/rounded_box.h). Anything
+//     else, turned or of several shapes, is swept as its bound about its position.
 //   - one surface per trace: the earliest hit, or the start overlap. A body in a corner
 //     holds one wall at a time (see SEVERAL SURFACES in traceable.h); keep crowds on a
 //     full traceable.
@@ -57,16 +59,11 @@ public:
 	                const segment<T> & seg, T margin, const trace_query &) override {
 		if (max_out < 1)
 			return 0;
-		// The mover's bound about its position: a box, and where its centre sits from the origin.
-		aa_box<T> b;
-		s->get_bound_about_position(b);
-		vec3<T> centre, half;
-		add(centre, b.mins, b.maxs);
-		mul(centre, centre, tr::half());
-		sub(half, b.maxs, b.mins);
-		mul(half, half, tr::half());
-		rounded_box<T> c = rounded_box<T>::box(half);
-		c.radius = margin;
+		// The mover as a rounded box, and where its centre sits from its position.
+		rounded_box<T> c;
+		vec3<T> centre;
+		mover_shape(c, centre, s);
+		c.radius += margin;
 
 		segment<T> local = seg;
 		add(local.origin, centre);
@@ -86,10 +83,10 @@ public:
 		col.normal = hit.normal;
 		col.user_id = hit.user_id;
 		point_at(col.point, seg, hit.time);
-		// The witness on the surface: from the box's centre at impact, out along -normal by
-		// the box's reach that way, then back out by however deep it sank.
-		const T reach = tr::abs(hit.normal.x) * (half.x + margin) + tr::abs(hit.normal.y) * (half.y + margin) +
-		                tr::abs(hit.normal.z) * (half.z + margin) - hit.depth;
+		// The witness on the surface: from the mover's centre at impact, out along -normal by
+		// its reach that way (its core's, then its radius), then back by however deep it sank.
+		const T reach = tr::abs(hit.normal.x) * c.half.x + tr::abs(hit.normal.y) * c.half.y +
+		                tr::abs(hit.normal.z) * c.half.z + c.radius - hit.depth;
 		vec3<T> back;
 		mul(back, hit.normal, -reach);
 		add(col.impact, col.point, centre);
@@ -98,6 +95,33 @@ public:
 	}
 
 private:
+	// One unturned sphere, box or axis-aligned capsule exactly; otherwise the bound.
+	static void mover_shape(rounded_box<T> & c, vec3<T> & centre, solid<T, Q> * s) {
+		const auto & shapes = s->get_shapes();
+		if (shapes.size() == 1 && !s->is_oriented() && !shapes[0]->is_rotated()) {
+			const auto & sh = *shapes[0];
+			switch (sh.get_type()) {
+			case shape_type::sphere:
+				if (to_rounded_box(c, centre, sh.get_sphere()))
+					return;
+				break;
+			case shape_type::box:
+				if (to_rounded_box(c, centre, sh.get_box()))
+					return;
+				break;
+			case shape_type::capsule:
+				if (to_rounded_box(c, centre, sh.get_capsule()))
+					return;
+				break;
+			default:
+				break;
+			}
+		}
+		aa_box<T> b;
+		s->get_bound_about_position(b);
+		to_rounded_box(c, centre, b);
+	}
+
 	static void point_at(vec3<T> & p, const segment<T> & seg, T t) {
 		mul(p, seg.direction, t);
 		add(p, seg.origin);

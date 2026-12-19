@@ -96,6 +96,27 @@ template <typename T> static void check(const char * name, double tol) {
 	sim.trace_solid(col, mover.get(), seg);
 	assert(col.time == T {});
 
+	// hop's shapes as rounded boxes: a capsule along an axis fits, a slanted one doesn't.
+	rounded_box<T> rb;
+	vec3<T> centre;
+	assert(to_rounded_box(rb, centre, capsule<T>(v<T>(0, 0, -0.5), v<T>(0, 0, 1), t<T>(0.25))));
+	assert(std::fabs(d(centre.z)) < tol && std::fabs(d(rb.half.z) - 0.5) < tol && rb.half.x == T {});
+	assert(std::fabs(d(rb.radius) - 0.25) < tol);
+	assert(!to_rounded_box(rb, centre, capsule<T>(vec3<T>(), v<T>(0, 1, 1), t<T>(0.25))));
+
+	// A sphere off its solid's centre goes to the traceable as itself, where it sits:
+	// the same hit as lite's sphere there.
+	auto ball = std::make_shared<solid<T>>();
+	ball->add_shape(std::make_shared<shape<T>>(sphere<T>(v<T>(0, 0, 0.25), t<T>(0.5))));
+	seg.origin = v<T>(0, 0, 3);
+	seg.direction = v<T>(0, 0, -4);
+	sim.trace_solid(col, ball.get(), seg);
+	segment<T> at = seg;
+	at.origin = v<T>(0, 0, 3.25);
+	lw.trace_solid(lh, lite::collider<T>::sphere(t<T>(0.5)), at);
+	assert(lh.hit && std::fabs(d(col.time) - d(lh.time)) < tol && std::fabs(d(col.time) - 0.6875) < tol);
+	assert(std::fabs(d(col.impact.z)) < tol); // the bottom of the ball, on the floor
+
 	// A ray down from 2 meets it at 2.
 	seg.origin = v<T>(0, 0, 2);
 	seg.direction = v<T>(0, 0, -4);

@@ -383,6 +383,7 @@ include/hop/
   math/
     vec3.h               # 3D vector
     aa_box.h             # axis-aligned bounding box
+    rounded_box.h        # a box grown by a radius: sphere, box and axis capsule in one; hop::lite's body shape
     sphere.h             # sphere
     capsule.h            # capsule (swept sphere)
     segment.h            # line segment
