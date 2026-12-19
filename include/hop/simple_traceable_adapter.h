@@ -6,8 +6,9 @@
 
 namespace hop {
 
-// A simple_traceable (hop/simple_traceable.h) as a full traceable: what a shape holds when
-// it is given one, shape(simple_traceable *). Nothing to write or name yourself:
+// Internal: a simple_traceable (hop/simple_traceable.h) adapted to the full traceable
+// interface, what a shape holds when it is given one, shape(simple_traceable *). Nothing to
+// write or name yourself:
 //
 //   my_level level;                                   // a hop::simple_traceable<T>
 //   auto s = std::make_shared<hop::solid<T, Q>>();
@@ -28,11 +29,13 @@ namespace hop {
 //     only (tested by the simulator). user_id comes through as given.
 //   - it sits where its solid is, unturned: the solid's orientation is ignored. Leave the
 //     geometry's solid unturned.
-template <typename T, typename Q = T> class simple_traceable_ref : public traceable<T, Q> {
+namespace detail {
+
+template <typename T, typename Q = T> class simple_traceable_adapter : public traceable<T, Q> {
 public:
 	using tr = scalar_traits<T>;
 
-	explicit simple_traceable_ref(simple_traceable<T> * t) : traceable_(t) {}
+	explicit simple_traceable_adapter(simple_traceable<T> * t) : traceable_(t) {}
 
 	simple_traceable<T> * get_simple() const { return traceable_; }
 
@@ -129,5 +132,7 @@ private:
 
 	simple_traceable<T> * traceable_;
 };
+
+} // namespace detail
 
 } // namespace hop

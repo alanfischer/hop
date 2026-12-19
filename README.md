@@ -373,7 +373,6 @@ include/hop/
   trace_query.h          # what one trace meets: scope bits, back-face culling, a per-feature filter
   traceable.h            # custom shape interface
   simple_traceable.h     # its smallest form, which hop::lite takes too
-  simple_traceable_ref.h # a simple_traceable as a full one: what shape(simple_traceable *) keeps
   traceables/            # optional, not in hop.h
     triangle_collision.h # per-triangle sweeps shared by the mesh traceables
     trimesh_traceable.h  # triangle mesh over a BVH

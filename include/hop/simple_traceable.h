@@ -39,7 +39,7 @@ template <typename T> struct trace_hit : sweep_hit<T> {
 //
 // A hop::simulator fills in the rest: a mover is its shape as a rounded box
 // (hop/math/rounded_box.h); a margin grows its radius; point and impact follow from the
-// hit. See simple_traceable_ref.h for what it gives up against a full traceable.
+// hit. See simple_traceable_adapter.h for what it gives up against a full traceable.
 //
 // get_bound may be read once, when the geometry is added: keep it fixed.
 template <typename T> class simple_traceable {

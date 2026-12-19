@@ -12,8 +12,10 @@
 
 namespace hop {
 
-// The full traceable a shape keeps for a simple one (simple_traceable_ref.h, included below).
-template <typename T, typename Q> class simple_traceable_ref;
+// The full traceable a shape keeps for a simple one (simple_traceable_adapter.h, included below).
+namespace detail {
+template <typename T, typename Q> class simple_traceable_adapter;
+}
 
 // Values are the shape's variant index (see shape::payload_t), so get_type() is a
 // plain load of the variant's discriminant.
@@ -46,7 +48,7 @@ public:
 	    : payload_(std::in_place_index<traceable_i>, traceable_ref { t.get(), std::move(t) }) {}
 	// A simple traceable (hop/simple_traceable.h), non-owning like the raw form above.
 	// get_traceable() is then the full traceable the shape keeps for it.
-	explicit shape(simple_traceable<T> * t) : shape(std::make_unique<simple_traceable_ref<T, Q>>(t)) {}
+	explicit shape(simple_traceable<T> * t) : shape(std::make_unique<detail::simple_traceable_adapter<T, Q>>(t)) {}
 
 	// The payload owns heap geometry via unique_ptr — non-copyable, move-only.
 	shape(const shape &) = delete;
@@ -131,7 +133,7 @@ public:
 		payload_.template emplace<traceable_i>(traceable_ref { raw, std::move(t) });
 		changed();
 	}
-	void set_traceable(simple_traceable<T> * t) { set_traceable(std::make_unique<simple_traceable_ref<T, Q>>(t)); }
+	void set_traceable(simple_traceable<T> * t) { set_traceable(std::make_unique<detail::simple_traceable_adapter<T, Q>>(t)); }
 	traceable<T, Q> * get_traceable() const { return alt<traceable_i>().ptr; }
 
 	// shape_type values are the variant indices; the static_assert below pins the order.
@@ -263,4 +265,4 @@ template <typename T, typename Q> inline void support_in_solid(vec3<T> & result,
 
 } // namespace hop
 
-#include <hop/simple_traceable_ref.h>
+#include <hop/simple_traceable_adapter.h>
