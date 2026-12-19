@@ -3,7 +3,7 @@
 // demo_bounce's room, built for hop::lite: shared by the C64 program, its 6502
 // harness and the host tests, so all three run the same scene.
 //
-// The full demo's bodies, as lite colliders (no rotation, so nothing tumbles):
+// The full demo's bodies, as lite rounded boxes (no rotation, so nothing tumbles):
 //   box            1×1×1 box
 //   pendulum       capsule along z on a spring from the ceiling
 //   leash          capsule along x on a rope from the ceiling (lite ropes are hard
@@ -31,7 +31,7 @@ constexpr char demo_scalar_name[] = "fixed8";
 #endif
 
 // The moving bodies' and the pad's sizes in millimetres: half extents and radius, as
-// lite's colliders take them.
+// lite's rounded boxes take them.
 struct size_mm {
 	int16_t hx, hy, hz, r;
 };
@@ -53,7 +53,7 @@ template <typename T> hop::vec3<T> mv(int x, int y, int z) { return { m<T>(x), m
 
 template <typename T> void build(scene<T> & s) {
 	using namespace hop::lite;
-	using C = collider<T>;
+	using C = hop::rounded_box<T>;
 	auto & w = s.world;
 	const T one = hop::scalar_traits<T>::one();
 

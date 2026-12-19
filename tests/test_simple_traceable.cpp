@@ -75,7 +75,7 @@ template <typename T> static void check(const char * name, double tol) {
 	seg.origin = v<T>(0, 0, 3);
 	seg.direction = v<T>(1, 0, -4);
 	lite::trace_hit<T> lh;
-	const uint8_t what = lw.trace_solid(lh, lite::collider<T>::box(half), seg);
+	const uint8_t what = lw.trace_solid(lh, rounded_box<T>::box(half), seg);
 	collision<T> col;
 	sim.trace_solid(col, mover.get(), seg);
 	assert(what == decltype(lw)::traceable_hit);
@@ -113,7 +113,7 @@ template <typename T> static void check(const char * name, double tol) {
 	sim.trace_solid(col, ball.get(), seg);
 	segment<T> at = seg;
 	at.origin = v<T>(0, 0, 3.25);
-	lw.trace_solid(lh, lite::collider<T>::sphere(t<T>(0.5)), at);
+	lw.trace_solid(lh, rounded_box<T>::sphere(t<T>(0.5)), at);
 	assert(lh.hit && std::fabs(d(col.time) - d(lh.time)) < tol && std::fabs(d(col.time) - 0.6875) < tol);
 	assert(std::fabs(d(col.impact.z)) < tol); // the bottom of the ball, on the floor
 
