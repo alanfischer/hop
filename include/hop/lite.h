@@ -7,7 +7,7 @@
 // can't afford:
 //
 //   - No rotation. Bodies translate only.
-//   - One collider shape: a rounded axis-aligned box, i.e. a box "core" of half
+//   - One body shape: a rounded axis-aligned box (hop::rounded_box), i.e. a box "core" of half
 //     extents h ≥ 0 grown by a radius r ≥ 0. A sphere is h = 0; a box is r = 0; a
 //     capsule along an axis is a core with one nonzero half extent. Without rotation
 //     the Minkowski sum of two of these is another one (cores add, radii add), so
@@ -24,8 +24,10 @@
 //   - Trigger bodies, which never collide but can be asked what they overlap, and
 //     what touched them anywhere a body stopped during the last update.
 //   - Optionally, one traceable: static geometry beyond the bodies (a BSP's hulls, a
-//     heightfield) that they are swept against too. lite::traceable is hop::traceable
-//     cut to what lite has. A world without one never calls it.
+//     heightfield) that they are swept against too. lite::traceable is hop's
+//     simple_traceable (hop/traceables/simple_traceable.h): hop::traceable cut to what
+//     lite has, which a hop::simulator takes too (make_traceable). A world without one
+//     never calls it.
 //
 // It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
 // as a structure of arrays indexed by uint8_t, no heap, no virtual calls. On a
@@ -39,6 +41,7 @@
 #include <hop/scalar_traits.h>
 #include <hop/math/aa_box.h>
 #include <hop/math/segment.h>
+#include <hop/traceables/simple_traceable.h>
 
 // Tells the compiler a body or link index stays within capacity: on the 6502 that
 // lets an array of 4-byte values be read with one indexed load instead of pointer
@@ -68,22 +71,14 @@
 namespace hop {
 namespace lite {
 
-// A rounded axis-aligned box: the points within `radius` of the box with half
-// extents `half` (centered on the body's position).
-template <typename T> struct collider {
-	vec3<T> half;
-	T radius {};
-
-	static collider sphere(T r) { return { vec3<T>(), r }; }
-	static collider box(const vec3<T> & h) { return { h, T {} }; }
-	// A capsule whose spine runs along `axis` (0 = x, 1 = y, 2 = z), `half_length`
-	// either side of the center.
-	static collider capsule(int axis, T half_length, T r) {
-		vec3<T> h;
-		(axis == 0 ? h.x : axis == 1 ? h.y : h.z) = half_length;
-		return { h, r };
-	}
-};
+// A body's shape, the hits sweeps find, and the static geometry they're swept against
+// are hop's simple ones (hop/traceables/simple_traceable.h), so a level written for lite
+// serves a hop::simulator unchanged.
+// (A body's shape was called a collider; in hop a collider is the solid a collision met.)
+template <typename T> using collider [[deprecated("use hop::rounded_box")]] = hop::rounded_box<T>;
+template <typename T> using sweep_hit = hop::simple_sweep_hit<T>;
+template <typename T> using trace_hit = hop::simple_trace_hit<T>;
+template <typename T> using traceable = hop::simple_traceable<T>;
 
 enum body_flags : uint8_t {
 	body_static = 1,     // never moved by update; infinite mass (see world::set_velocity)
@@ -94,22 +89,6 @@ enum body_flags : uint8_t {
 enum class link_type : uint8_t {
 	spring, // pulls when stretched, pushes when compressed
 	rope,   // can't be stretched past its length; slack shorter than it
-};
-
-// The first contact found by a sweep: when (fraction of the move), and the surface
-// normal there (pointing out of the obstacle, toward the swept point).
-template <typename T> struct sweep_hit {
-	T time {};
-	vec3<T> normal;
-	T depth {}; // > 0 when the point started inside, by this much
-	bool hit = false;
-};
-
-// A sweep_hit and what it hit, for traces: the traceable's, and the world's queries.
-// (Not in sweep_hit itself, which bodies' sweeps copy about: on the 6502 every byte of
-// it costs.)
-template <typename T> struct trace_hit : sweep_hit<T> {
-	uintptr_t user_id = 0; // on the traceable, whatever it names the feature by; 0 on a body
 };
 
 namespace detail {
@@ -365,33 +344,6 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	return out;
 }
 
-// Static geometry the world's bodies are swept against, beside each other: a BSP's
-// hulls, a heightfield. It is hop::traceable (hop/traceable.h) cut to what lite has:
-//   - one hit a trace: no out[] or max_out, and no margin (lite has no speculative
-//     contacts);
-//   - fixed at the world's origin, unrotated: no position or orientation;
-//   - the mover a collider rather than a solid;
-//   - no query: every body meets all of it.
-//   - the result a trace_hit (a sweep_hit and a user_id) rather than a collision.
-// Otherwise its rules are hop::traceable's. time is a fraction of seg, normal points out
-// of the geometry, and hit says whether there was one. A trace that starts inside reports
-// time 0 and sets depth, how far along normal is out. One that starts inside a surface and
-// moves out of it, or along it, is not blocked by it. On a hit, set user_id to whatever
-// names the feature hit (a hull, a cell, a surface); lite never reads it.
-//
-// get_bound is read once, by world::set_traceable: a sweep whose box misses the bound
-// isn't traced.
-template <typename T> class traceable {
-public:
-	virtual ~traceable() = default;
-	virtual void get_bound(aa_box<T> & result) = 0;
-	// A point moving along seg: raycasts. seg.direction is never zero.
-	virtual void trace_segment(trace_hit<T> & result, const segment<T> & seg) = 0;
-	// Collider c, its centre at seg.origin, moving along seg.direction. The direction may
-	// be zero: then only whether c overlaps the geometry there.
-	virtual void trace_solid(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg) = 0;
-};
-
 // Platform steps. A fixed12 or fixed8 world can hand some of its steps to platform
 // routines (on the 6502, assembly: see examples/c64), which must give exactly the
 // results of the C++ they replace. Define the hook macros to their names, all four:
@@ -502,7 +454,7 @@ public:
 	// Bodies -------------------------------------------------------------------------
 
 	// mass ≤ 0 (or body_static) makes the body immovable.
-	uint8_t add_body(const collider<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
+	uint8_t add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
 		if (count_ >= MaxBodies)
 			return none;
 		const uint8_t i = count_++;
@@ -536,13 +488,14 @@ public:
 		mul(c, tr::half());
 		sub(h, maxs, mins);
 		mul(h, tr::half());
-		return add_body(collider<T>::box(h), c, T {}, body_static);
+		return add_body(rounded_box<T>::box(h), c, T {}, body_static);
 	}
 
 	int body_count() const { return count_; }
 	vec3<T> get_position(uint8_t i) const { return { px_[i], py_[i], pz_[i] }; }
 	vec3<T> get_velocity(uint8_t i) const { return { vx_[i], vy_[i], vz_[i] }; }
-	collider<T> get_collider(uint8_t i) const { return { vec3<T>(hx_[i], hy_[i], hz_[i]), r_[i] }; }
+	rounded_box<T> get_shape(uint8_t i) const { return { vec3<T>(hx_[i], hy_[i], hz_[i]), r_[i] }; }
+	[[deprecated("use get_shape")]] rounded_box<T> get_collider(uint8_t i) const { return get_shape(i); }
 	void set_position(uint8_t i, const vec3<T> & p) {
 		accel_valid_ = false;
 		px_[i] = p.x;
@@ -607,20 +560,20 @@ public:
 
 	// Queries ------------------------------------------------------------------------
 
-	// What collider c meets moving from seg.origin along seg.direction, as a body's own
+	// What a body of shape c meets moving from seg.origin along seg.direction, as a body's own
 	// sweep would: the nearest body's index, traceable_hit, or none; the hit into result.
 	// Triggers and `ignore` are left out, so a body can trace its own move. As in a body's
 	// sweep, something it starts in contact with and moves away from doesn't stop it.
 	// hop::simulator::trace_solid's counterpart.
 	HOP_LITE_COLD uint8_t trace_solid(trace_hit<T> & result,
-	                                  const collider<T> & c,
+	                                  const rounded_box<T> & c,
 	                                  const segment<T> & seg,
 	                                  uint8_t ignore = none) {
 		return trace<false>(result, c, seg, ignore);
 	}
 	// The same for a point: hop::simulator::trace_segment's counterpart.
 	HOP_LITE_COLD uint8_t trace_segment(trace_hit<T> & result, const segment<T> & seg, uint8_t ignore = none) {
-		return trace<true>(result, collider<T> {}, seg, ignore);
+		return trace<true>(result, rounded_box<T> {}, seg, ignore);
 	}
 
 	// Simulation ---------------------------------------------------------------------
@@ -989,7 +942,7 @@ private:
 	// trace_solid's and trace_segment's: the bodies, then the traceable, the nearer. A point
 	// asks the traceable's trace_segment.
 	template <bool Point>
-	uint8_t trace(trace_hit<T> & result, const collider<T> & c, const segment<T> & seg, uint8_t ignore) {
+	uint8_t trace(trace_hit<T> & result, const rounded_box<T> & c, const segment<T> & seg, uint8_t ignore) {
 		const aa_box<T> box = swept(seg, c.half.x + c.radius, c.half.y + c.radius, c.half.z + c.radius);
 		result.user_id = 0;
 		uint8_t best = trace_bodies(result, c, seg, box, ignore);
@@ -1025,7 +978,7 @@ private:
 		if (!meets_traceable(swept(seg, ex_[i], ey_[i], ez_[i])))
 			return false;
 		trace_hit<T> traced;
-		this->traceable_->trace_solid(traced, get_collider(i), seg);
+		this->traceable_->trace_solid(traced, get_shape(i), seg);
 		hit = traced;
 		if (!hit.hit)
 			return false;
@@ -1046,12 +999,12 @@ private:
 		return true;
 	}
 
-	// The bodies collider c meets moving along seg, for the queries: the nearest's index
+	// The bodies a shape c meets moving along seg, for the queries: the nearest's index
 	// (or none), its hit into `best`. Leaves out triggers, `ignore`, and those it starts
 	// against and leaves.
 	// box: the box c sweeps through, swept().
 	uint8_t trace_bodies(sweep_hit<T> & best,
-	                     const collider<T> & c,
+	                     const rounded_box<T> & c,
 	                     const segment<T> & seg,
 	                     const aa_box<T> & box,
 	                     uint8_t ignore) const {
@@ -1087,7 +1040,7 @@ private:
 	// moved, or if it is static, i must not follow it in.
 	HOP_LITE_STEP bool narrowphase(uint8_t i, uint8_t j, const vec3<T> & d, sweep_hit<T> & hit) {
 		HOP_LITE_ASSUME(i < MaxBodies && j < MaxBodies);
-		// Relative to j's center; the Minkowski sum of the two colliders.
+		// Relative to j's center; the Minkowski sum of the two shapes.
 		const T P[3] = { px_[i] - px_[j], py_[i] - py_[j], pz_[i] - pz_[j] };
 		const T D[3] = { d.x, d.y, d.z };
 		const T H[3] = { hx_[i] + hx_[j], hy_[i] + hy_[j], hz_[i] + hz_[j] };

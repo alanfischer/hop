@@ -120,7 +120,7 @@ template <typename T> static world<T> floor_world() {
 template <typename T> static void test_elastic_drop(const char * name, int dt_milli) {
 	using tr = scalar_traits<T>;
 	world<T> w = floor_world<T>();
-	const uint8_t b = w.add_body(collider<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 2000), tr::one());
+	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 2000), tr::one());
 	double prev = 2, lo = 1e9, hi = 0;
 	bool rising = false;
 	int apexes = 0;
@@ -149,7 +149,7 @@ template <typename T> static void test_elastic_drop(const char * name, int dt_mi
 template <typename T> static void test_resting(const char * name) {
 	using tr = scalar_traits<T>;
 	world<T> w = floor_world<T>();
-	const uint8_t b = w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 500), tr::one());
+	const uint8_t b = w.add_body(rounded_box<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 500), tr::one());
 	for (int t = 0; t < 600; ++t)
 		w.update(tr::from_milli(16));
 	const auto p = w.get_position(b);
@@ -163,9 +163,9 @@ template <typename T> static void test_resting(const char * name) {
 template <typename T> static void test_links(const char * name) {
 	using tr = scalar_traits<T>;
 	world<T> w;
-	const uint8_t a = w.add_body(collider<T>::sphere(tr::from_milli(100)), bounce::mv<T>(0, 0, 4000), tr::one());
+	const uint8_t a = w.add_body(rounded_box<T>::sphere(tr::from_milli(100)), bounce::mv<T>(0, 0, 4000), tr::one());
 	w.add_anchor_spring(a, bounce::mv<T>(0, 0, 6000), tr::one(), tr::from_int(10));
-	const uint8_t b = w.add_body(collider<T>::sphere(tr::from_milli(100)), bounce::mv<T>(3000, 0, 5500), tr::one());
+	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(100)), bounce::mv<T>(3000, 0, 5500), tr::one());
 	w.add_anchor_rope(b, bounce::mv<T>(3000, 0, 6000), tr::one());
 	double sum = 0, lowest_b = 1e9;
 	bool rope_free_fall = true;
@@ -192,8 +192,8 @@ template <typename T> static void test_links(const char * name) {
 template <typename T> static void test_trigger(const char * name) {
 	using tr = scalar_traits<T>;
 	world<T> w = floor_world<T>();
-	const uint8_t pad = w.add_body(collider<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
-	const uint8_t b = w.add_body(collider<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1000), tr::one());
+	const uint8_t pad = w.add_body(rounded_box<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
+	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1000), tr::one());
 	w.set_restitution(b, T {}); // lands and stays
 	assert(!w.overlaps(pad, b));
 	bool touched = false;
@@ -215,8 +215,8 @@ template <typename T> static void test_trigger(const char * name) {
 template <typename T> static void test_trigger_mid_tick(const char * name) {
 	using tr = scalar_traits<T>;
 	world<T> w = floor_world<T>();
-	const uint8_t pad = w.add_body(collider<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
-	const uint8_t b = w.add_body(collider<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1500), tr::one());
+	const uint8_t pad = w.add_body(rounded_box<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
+	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1500), tr::one());
 	static bool hit_floor;
 	w.set_hit_callback([](void *, uint8_t, uint8_t, T, const vec3<T> &) { hit_floor = true; }, nullptr);
 	int bounces = 0, mid_tick_only = 0;
@@ -271,7 +271,7 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 		for (int k = 0; k < 7; ++k) {
 			const uint8_t i = dyn[k];
 			const auto p = w.get_position(i), v = w.get_velocity(i);
-			const auto c = w.get_collider(i);
+			const auto c = w.get_shape(i);
 			const double tol = 0.02;
 			if (std::fabs(f(p.x)) + f(c.half.x) + f(c.radius) > 3 + tol || std::fabs(f(p.y)) + f(c.half.y) + f(c.radius) > 3 + tol ||
 			    f(p.z) - f(c.half.z) - f(c.radius) < -tol || f(p.z) + f(c.half.z) + f(c.radius) > 6 + tol)
@@ -312,8 +312,8 @@ template <typename T> struct box_traceable : lite::traceable<T> {
 		b.mins = vec3<T>(center.x - half.x, center.y - half.y, center.z - half.z);
 		b.maxs = vec3<T>(center.x + half.x, center.y + half.y, center.z + half.z);
 	}
-	void trace_segment(trace_hit<T> & r, const segment<T> & s) override { trace_solid(r, collider<T> {}, s); }
-	void trace_solid(trace_hit<T> & r, const collider<T> & c, const segment<T> & s) override {
+	void trace_segment(trace_hit<T> & r, const segment<T> & s) override { trace_solid(r, rounded_box<T> {}, s); }
+	void trace_solid(trace_hit<T> & r, const rounded_box<T> & c, const segment<T> & s) override {
 		const vec3<T> p(s.origin.x - center.x, s.origin.y - center.y, s.origin.z - center.z);
 		const vec3<T> h(half.x + c.half.x, half.y + c.half.y, half.z + c.half.z);
 		static_cast<sweep_hit<T> &>(r) = sweep_point_rounded_box(p, s.direction, h, c.radius);
@@ -342,14 +342,14 @@ template <typename T> static void test_traceable_floor(const char * name, int dt
 	a.set_hit_callback(&hit_log<T>::cb, &log_a);
 	b.set_hit_callback(&hit_log<T>::cb, &log_b);
 	auto add = [](auto * w) {
-		const uint8_t s = w->add_body(collider<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 2000), tr::one());
+		const uint8_t s = w->add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 2000), tr::one());
 		w->set_velocity(s, bounce::mv<T>(400, 0, 0));
 		w->set_restitution(s, tr::from_milli(700));
 		const uint8_t c =
-		    w->add_body(collider<T>::box(bounce::mv<T>(250, 250, 250)), bounce::mv<T>(1200, 100, 1000), tr::one());
+		    w->add_body(rounded_box<T>::box(bounce::mv<T>(250, 250, 250)), bounce::mv<T>(1200, 100, 1000), tr::one());
 		w->set_restitution(c, tr::from_milli(500));
 		w->add_body(
-		    collider<T>::capsule(2, tr::from_milli(200), tr::from_milli(200)), bounce::mv<T>(-800, 0, 3000), tr::one());
+		    rounded_box<T>::capsule(2, tr::from_milli(200), tr::from_milli(200)), bounce::mv<T>(-800, 0, 3000), tr::one());
 	};
 	add(&a);
 	add(&b);
@@ -382,8 +382,8 @@ template <typename T> struct slant_traceable : lite::traceable<T> {
 		b.mins = vec3<T>(-big, -big, -big);
 		b.maxs = vec3<T>(big, big, big);
 	}
-	void trace_segment(trace_hit<T> & r, const segment<T> & s) override { trace_solid(r, collider<T> {}, s); }
-	void trace_solid(trace_hit<T> & r, const collider<T> & c, const segment<T> & s) override {
+	void trace_segment(trace_hit<T> & r, const segment<T> & s) override { trace_solid(r, rounded_box<T> {}, s); }
+	void trace_solid(trace_hit<T> & r, const rounded_box<T> & c, const segment<T> & s) override {
 		r = trace_hit<T> {};
 		const T dist = s.origin.x * n.x + s.origin.y * n.y + s.origin.z * n.z - c.radius;
 		const T dn = s.direction.x * n.x + s.direction.y * n.y + s.direction.z * n.z;
@@ -412,7 +412,7 @@ template <typename T> static void test_traceable_slant(const char * name) {
 		w.set_traceable(&wall);
 		const T r = tr::from_milli(250);
 		const uint8_t b =
-		    w.add_body(collider<T>::sphere(r), vec3<T>(wall.n.x * r, wall.n.y * r, tr::from_int(5)), tr::one());
+		    w.add_body(rounded_box<T>::sphere(r), vec3<T>(wall.n.x * r, wall.n.y * r, tr::from_int(5)), tr::one());
 		w.set_restitution(b, T {});
 		// Into the wall a little, and along it k·0.13 m/s.
 		const T along = tr::from_milli(130 * k);
@@ -427,19 +427,19 @@ template <typename T> static void test_traceable_slant(const char * name) {
 	printf("    %-7s a ball slides down a slanted wall at 40 speeds along it\n", name);
 }
 
-// The queries: what a collider or a point meets, the nearest first, leaving out triggers
+// The queries: what a shape or a point meets, the nearest first, leaving out triggers
 // and the body asked to be ignored, and the traceable where nothing is nearer.
 template <typename T> static void test_queries(const char * name) {
 	using tr = scalar_traits<T>;
 	traced_world<T> w;
 	box_traceable<T> floor(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
 	w.set_traceable(&floor);
-	const uint8_t box = w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 1000), T {});
-	w.add_body(collider<T>::box(bounce::mv<T>(500, 500, 100)), bounce::mv<T>(0, 0, 2500), T {}, body_trigger);
+	const uint8_t box = w.add_body(rounded_box<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 1000), T {});
+	w.add_body(rounded_box<T>::box(bounce::mv<T>(500, 500, 100)), bounce::mv<T>(0, 0, 2500), T {}, body_trigger);
 	segment<T> down;
 	down.origin = bounce::mv<T>(0, 0, 3000);
 	down.direction = bounce::mv<T>(0, 0, -3000);
-	const collider<T> ball = collider<T>::sphere(tr::from_milli(250));
+	const rounded_box<T> ball = rounded_box<T>::sphere(tr::from_milli(250));
 	trace_hit<T> hit;
 	// A ball falling onto the box, through the trigger: stops 0.25 above the box's top.
 	assert(w.trace_solid(hit, ball, down) == box);
@@ -474,9 +474,9 @@ template <typename T> static void test_kinematic(const char * name) {
 	  // box first: on the first tick, a body that moved later would be the box.)
 		world<T> w;
 		const uint8_t box =
-		    w.add_body(collider<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(750), T {}, T {}), T {});
+		    w.add_body(rounded_box<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(750), T {}, T {}), T {});
 		const uint8_t ball =
-		    w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
+		    w.add_body(rounded_box<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
 		w.set_velocity(ball, vec3<T>(tr::one(), T {}, T {}));
 		w.set_velocity(box, vec3<T>(tr::from_int(2), T {}, T {}));
 		for (int t = 0; t < 20; ++t) {
@@ -489,9 +489,9 @@ template <typename T> static void test_kinematic(const char * name) {
 	{ // Coming at the ball: an elastic bounce off it, at their closing speed.
 		world<T> w;
 		const uint8_t ball =
-		    w.add_body(collider<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
+		    w.add_body(rounded_box<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
 		const uint8_t box =
-		    w.add_body(collider<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(770), T {}, T {}), T {});
+		    w.add_body(rounded_box<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(770), T {}, T {}), T {});
 		w.set_velocity(ball, vec3<T>(tr::one(), T {}, T {}));
 		w.set_velocity(box, vec3<T>(-tr::one(), T {}, T {}));
 		w.update(dt);
