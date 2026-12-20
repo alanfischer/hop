@@ -1,20 +1,28 @@
 #pragma once
 
+#include <cassert>
+#include <memory>
+#include <type_traits>
+
 #include <hop/shape.h>
-#include <hop/simple_traceable.h>
+#include <hop/solid.h>
 #include <hop/traceable.h>
+#include <hop/traceables/simple_traceable.h>
+
+// Optional, not in hop.h.
 
 namespace hop {
 
-// Internal: a simple_traceable (hop/simple_traceable.h) adapted to the full traceable
-// interface, what a shape holds when it is given one, shape(simple_traceable *). Nothing to
-// write or name yourself:
+// make_traceable: a simple_traceable (simple_traceable.h) as a full traceable, for a
+// hop::shape. It doesn't own the simple traceable, which must outlive the shape:
 //
 //   my_level level;                                   // a hop::simple_traceable<T>
 //   auto s = std::make_shared<hop::solid<T, Q>>();
-//   s->add_shape(std::make_shared<hop::shape<T, Q>>(&level));
+//   s->add_shape(std::make_shared<hop::shape<T, Q>>(hop::make_traceable<Q>(&level)));
 //   s->set_infinite_mass();
 //   sim.add_solid(s);
+//
+// (make_traceable(&level) when Q is T.)
 //
 // What the simple traceable gives up against a full one:
 //   - a mover is its shape as a rounded box: exact for an unturned solid of one sphere,
@@ -27,8 +35,8 @@ namespace hop {
 //     inflated surface as the contract asks.
 //   - query: it doesn't know of features, so the query reaches it as collide_with_bits
 //     only (tested by the simulator). user_id comes through as given.
-//   - it sits where its solid is, unturned: the solid's orientation is ignored. Leave the
-//     geometry's solid unturned.
+//   - it sits where its solid is, unturned. A turned solid or shape asserts: leave the
+//     geometry unturned.
 namespace detail {
 
 template <typename T, typename Q = T> class simple_traceable_adapter : public traceable<T, Q> {
@@ -41,11 +49,13 @@ public:
 
 	void get_bound(aa_box<T> & result) override { traceable_->get_bound(result); }
 
-	void trace_segment(collision<T, Q> & result, const vec3<T> & position, const mat3<Q> &, const segment<T> & seg,
-	                   const trace_query &) override {
+	void trace_segment(collision<T, Q> & result, const vec3<T> & position, const mat3<Q> & orientation,
+	                   const segment<T> & seg, const trace_query &) override {
+		assert(orientation == mat3<Q>() && "a simple_traceable can't be turned");
+		(void)orientation;
 		segment<T> local = seg;
 		sub(local.origin, position);
-		trace_hit<T> hit;
+		simple_trace_hit<T> hit;
 		traceable_->trace_segment(hit, local);
 		if (!hit.hit || hit.time >= result.time)
 			return;
@@ -58,8 +68,10 @@ public:
 		result.impact.set(result.point);
 	}
 
-	int trace_solid(collision<T, Q> out[], int max_out, solid<T, Q> * s, const vec3<T> & position, const mat3<Q> &,
-	                const segment<T> & seg, T margin, const trace_query &) override {
+	int trace_solid(collision<T, Q> out[], int max_out, solid<T, Q> * s, const vec3<T> & position,
+	                const mat3<Q> & orientation, const segment<T> & seg, T margin, const trace_query &) override {
+		assert(orientation == mat3<Q>() && "a simple_traceable can't be turned");
+		(void)orientation;
 		if (max_out < 1)
 			return 0;
 		// The mover as a rounded box, and where its centre sits from its position.
@@ -71,7 +83,7 @@ public:
 		segment<T> local = seg;
 		add(local.origin, centre);
 		sub(local.origin, position);
-		trace_hit<T> hit;
+		simple_trace_hit<T> hit;
 		traceable_->trace_solid(hit, c, local);
 		if (!hit.hit)
 			return 0;
@@ -134,5 +146,12 @@ private:
 };
 
 } // namespace detail
+
+// A simple traceable as a full one, for shape(std::unique_ptr<traceable<T, Q>>). Q, the
+// simulator's rotation scalar, defaults to T.
+template <typename Q = void, typename T>
+std::unique_ptr<traceable<T, std::conditional_t<std::is_void<Q>::value, T, Q>>> make_traceable(simple_traceable<T> * t) {
+	return std::make_unique<detail::simple_traceable_adapter<T, std::conditional_t<std::is_void<Q>::value, T, Q>>>(t);
+}
 
 } // namespace hop

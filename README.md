@@ -52,7 +52,7 @@ The design notes are in `docs/rotation_plan.md`.
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
 - **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits) and `fixed8` (Q8.8 in 16 bits, for small scenes) for 8-bit targets, each wrapping identically on every platform, with sums of products fused (rounded once) and hooks to swap in a platform's own multiply, fused multiply-add, divide and square root
-- **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one body shape (`hop::rounded_box`, a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). A world made with `HasTraceable` also sweeps its bodies against one `lite::traceable`: static geometry such as a BSP's hulls or a heightfield. That is hop's `simple_traceable` (`include/hop/simple_traceable.h`), `hop::traceable` cut down to what lite has. `world::trace_solid` and `trace_segment` ask what a shape or a point would meet. A `hop::shape` takes a `simple_traceable` as is too (`shape(simple_traceable *)`), so one piece of level geometry serves both simulators, and a game can swap one for the other. Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
+- **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one body shape (`hop::rounded_box`, a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). A world made with `HasTraceable` also sweeps its bodies against one `lite::traceable`: static geometry such as a BSP's hulls or a heightfield. That is hop's `simple_traceable` (`include/hop/traceables/simple_traceable.h`), `hop::traceable` cut down to what lite has. `world::trace_solid` and `trace_segment` ask what a shape or a point would meet. A `hop::shape` takes a `simple_traceable` too, through `make_traceable` (`traceables/simple_traceable_adapter.h`), so one piece of level geometry serves both simulators, and a game can swap one for the other. Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
 - **Web playground** — the example scenes in WebAssembly, to play with in a browser at [alan.fish/hop](https://alan.fish/hop/)
 - **Zero external dependencies** — only the C++ standard library
 
@@ -100,7 +100,7 @@ hit. See the contract in `traceable.h`.
 
 ### Writing a custom traceable
 
-A traceable of your own (a mesh, heightfield or voxel grid) implements `traceable::trace_solid`. `traceable.h` has the full contract, and `trimesh_traceable::trace_solid` is a reference implementation.
+A traceable of your own (a mesh, heightfield or voxel grid) implements `traceable::trace_solid`. `traceable.h` has the full contract, and `trimesh_traceable::trace_solid` is a reference implementation. Level geometry that `hop::lite` should take too can implement the much smaller `simple_traceable` instead (`traceables/simple_traceable.h`, which lists what it gives up) and reach a shape through `make_traceable`.
 
 ```cpp
 int trace_solid(collision<T> out[], int max_out, solid<T> * s, const vec3<T> & position,
@@ -372,12 +372,13 @@ include/hop/
   bvh_manager.h          # BVH-based manager implementation
   trace_query.h          # what one trace meets: scope bits, back-face culling, a per-feature filter
   traceable.h            # custom shape interface
-  simple_traceable.h     # its smallest form, which hop::lite takes too
   traceables/            # optional, not in hop.h
     triangle_collision.h # per-triangle sweeps shared by the mesh traceables
     trimesh_traceable.h  # triangle mesh over a BVH
     heightfield_traceable.h # regular height grid
     plane_traceable.h    # infinite half-space
+    simple_traceable.h   # the smallest traceable: one hit, unturned, no query; hop::lite's level geometry
+    simple_traceable_adapter.h # make_traceable: a simple_traceable for a hop::shape
   fwd.h                  # forward declarations
   math/
     vec3.h               # 3D vector

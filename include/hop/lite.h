@@ -25,8 +25,9 @@
 //     what touched them anywhere a body stopped during the last update.
 //   - Optionally, one traceable: static geometry beyond the bodies (a BSP's hulls, a
 //     heightfield) that they are swept against too. lite::traceable is hop's
-//     simple_traceable (hop/simple_traceable.h): hop::traceable cut to what lite has,
-//     which a hop::simulator takes as is too. A world without one never calls it.
+//     simple_traceable (hop/traceables/simple_traceable.h): hop::traceable cut to what
+//     lite has, which a hop::simulator takes too (make_traceable). A world without one
+//     never calls it.
 //
 // It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
 // as a structure of arrays indexed by uint8_t, no heap, no virtual calls. On a
@@ -40,7 +41,7 @@
 #include <hop/scalar_traits.h>
 #include <hop/math/aa_box.h>
 #include <hop/math/segment.h>
-#include <hop/simple_traceable.h>
+#include <hop/traceables/simple_traceable.h>
 
 // Tells the compiler a body or link index stays within capacity: on the 6502 that
 // lets an array of 4-byte values be read with one indexed load instead of pointer
@@ -71,12 +72,12 @@ namespace hop {
 namespace lite {
 
 // A body's shape, the hits sweeps find, and the static geometry they're swept against
-// are hop's simple ones (hop/simple_traceable.h), so a level written for lite serves a
-// hop::simulator unchanged.
+// are hop's simple ones (hop/traceables/simple_traceable.h), so a level written for lite
+// serves a hop::simulator unchanged.
 // (A body's shape was called a collider; in hop a collider is the solid a collision met.)
 template <typename T> using collider [[deprecated("use hop::rounded_box")]] = hop::rounded_box<T>;
-using hop::sweep_hit;
-using hop::trace_hit;
+template <typename T> using sweep_hit = hop::simple_sweep_hit<T>;
+template <typename T> using trace_hit = hop::simple_trace_hit<T>;
 template <typename T> using traceable = hop::simple_traceable<T>;
 
 enum body_flags : uint8_t {
