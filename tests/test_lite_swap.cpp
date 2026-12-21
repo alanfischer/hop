@@ -1,11 +1,12 @@
 // One game, two engines: code written against hop::lite::world's add_body, its solids, its
-// links and set_gravity builds unchanged against a hop::simulator, and the scene comes out
+// links, set_gravity, its level and its traces builds unchanged against a hop::simulator, and the scene comes out
 // the same in both.
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <hop/hop.h>
 #include <hop/lite.h>
+#include <hop/traceables/simple_traceable.h>
 
 using namespace hop;
 using V = vec3<double>;
@@ -98,6 +99,55 @@ template <typename World> static void check_links(World & w, const char * name) 
 	CHECK(std::fabs(t2 - 8) < 0.06 && std::fabs(l2 - 6) < 0.12);
 }
 
+// The level and traces: one simple_traceable, a floor at z = 0, given and traced alike.
+struct floor_level : simple_traceable<double> {
+	void get_bound(aa_box<double> & b) override { b = aa_box<double>(V(-100, -100, -10), V(100, 100, 0)); }
+	void trace_segment(simple_trace_hit<double> & r, const segment<double> & s) override { sweep(r, s, 0); }
+	void trace_solid(simple_trace_hit<double> & r, const rounded_box<double> & c, const segment<double> & s) override {
+		sweep(r, s, c.half.z + c.radius);
+	}
+	static void sweep(simple_trace_hit<double> & r, const segment<double> & s, double reach) {
+		r = {};
+		const double z0 = s.origin.z - reach;
+		if (s.direction.z >= 0 || z0 < 0 || z0 > -s.direction.z)
+			return;
+		r.hit = true;
+		r.time = z0 / -s.direction.z;
+		r.normal = V(0, 0, 1);
+		r.user_id = 7;
+	}
+};
+
+template <typename World> static void check_traces(World & w) {
+	floor_level level;
+	w.set_traceable(&level);
+	w.traceable_solid()->set_restitution(0.5);
+	const auto mover = w.add_body(RB::box(V(0.5, 0.5, 0.5)), V(0, 0, 3), 1, body_no_gravity);
+	const auto ball = w.add_body(RB::sphere(0.5), V(5, 0, 2), 1, body_no_gravity);
+	segment<double> seg;
+	simple_trace_hit<double> hit;
+
+	// The mover down onto the floor, leaving itself out: the level, halfway.
+	seg.origin = V(0, 0, 3);
+	seg.direction = V(0, 0, -5);
+	auto what = w.trace_solid(hit, mover, seg);
+	CHECK(what && what == w.traceable_solid());
+	CHECK(std::fabs(hit.time - 0.5) < 1e-6 && hit.normal.z == 1 && hit.user_id == 7);
+	// A point down onto the ball: the ball, a quarter of the way.
+	seg.origin = V(5, 0, 5);
+	seg.direction = V(0, 0, -10);
+	what = w.trace_segment(hit, seg);
+	CHECK(what && what == ball && !(what == w.traceable_solid()));
+	CHECK(std::fabs(hit.time - 0.25) < 1e-6);
+	// The same, leaving the ball out: the floor.
+	what = w.trace_segment(hit, seg, ball);
+	CHECK(what && what == w.traceable_solid() && std::fabs(hit.time - 0.5) < 1e-6);
+	// Up into nothing: none.
+	seg.direction = V(0, 0, 10);
+	CHECK(!w.trace_segment(hit, seg));
+	w.set_traceable(nullptr);
+}
+
 int main() {
 	std::printf("one game in both engines:\n");
 	lite::world<double, 8, 4> lw;
@@ -110,6 +160,12 @@ int main() {
 	check_links(lw2, "lite");
 	simulator<double, double> sim2;
 	check_links(sim2, "simulator");
+
+	std::printf("the level and traces in both engines\n");
+	lite::world<double, 8, 4, true> lw3;
+	check_traces(lw3);
+	simulator<double, double> sim3;
+	check_traces(sim3);
 
 	// A rope's default stiffness fits in the type: fixed8 can't hold 400.
 	{

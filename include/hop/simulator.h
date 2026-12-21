@@ -14,6 +14,7 @@
 #include <hop/math/project.h>
 #include <hop/math/wide.h>
 #include <hop/solid.h>
+#include <hop/traceables/simple_traceable_adapter.h>
 #include <type_traits>
 #include <vector>
 
@@ -269,7 +270,64 @@ public:
 
 	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
 
+	// The level, as hop::lite::world::set_traceable gives it: static geometry, here a static solid
+	// holding it (make_traceable), with a lite body's surface. Traces name it traceable_solid().
+	// nullptr takes it away. The simulator keeps the pointer: t must outlive it, or be cleared.
+	void set_traceable(simple_traceable<T> * t) {
+		if (traceable_solid_)
+			remove_solid(traceable_solid_);
+		traceable_solid_ = nullptr;
+		if (!t)
+			return;
+		auto s = std::make_shared<solid<T, Q>>();
+		s->add_shape(std::make_shared<shape<T, Q>>(make_traceable<Q>(t)));
+		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T {});
+		s->set_material(lite_material());
+		add_solid(s);
+		traceable_solid_ = std::move(s);
+	}
+	// The solid set_traceable made, or none: what a trace that met the level gives.
+	const solid_ptr & traceable_solid() const { return traceable_solid_; }
+
+	// Traces as hop::lite::world's, so a game's build against either. What mover, a solid of the
+	// simulator, would meet moving from seg.origin along seg.direction, leaving itself out; or a
+	// point, leaving out ignore. The solid met (traceable_solid() for the level), or none; the
+	// hit into hit. (A hit on geometry a manager gives, which has no solid, gives none.)
+	solid_ptr trace_solid(simple_trace_hit<T> & hit, const solid_ptr & mover, const segment<T> & seg) {
+		collision<T, Q> c;
+		trace_solid(c, mover.get(), seg);
+		return to_trace_hit(hit, c);
+	}
+	solid_ptr trace_segment(simple_trace_hit<T> & hit, const segment<T> & seg, const solid_ptr & ignore = nullptr) {
+		collision<T, Q> c;
+		trace_segment(c, seg, default_trace_query, ignore.get());
+		return to_trace_hit(hit, c);
+	}
+
 private:
+	// A hop::lite body's surface: restitution 1, combined by the minimum, and no friction.
+	static material<T> lite_material() {
+		material<T> m;
+		m.restitution = tr::one();
+		m.combine = restitution_combine::minimum;
+		m.static_friction = m.dynamic_friction = T {};
+		return m;
+	}
+	// A collision as a lite trace's hit, and the solid it met. weak_from_this, as lock() doesn't
+	// throw: a build without exceptions needn't bring bad_weak_ptr.
+	static solid_ptr to_trace_hit(simple_trace_hit<T> & hit, const collision<T, Q> & c) {
+		hit = simple_trace_hit<T> {};
+		if (c.time >= tr::one())
+			return nullptr;
+		hit.hit = true;
+		hit.time = c.time;
+		hit.normal = c.normal;
+		hit.depth = c.depth;
+		hit.user_id = c.user_id;
+		return c.collider ? c.collider->weak_from_this().lock() : nullptr;
+	}
+
 	constraint_ptr add_link(constraint_ptr c, constraint_type type, T rest_length, T stiffness, T damping) {
 		if (type == constraint_type::rope && stiffness <= T {})
 			rope_defaults(stiffness, damping, c->get_start_solid(), c->get_end_solid());
@@ -339,11 +397,7 @@ public:
 			s->set_infinite_mass();
 		else
 			s->set_mass(mass);
-		material<T> m;
-		m.restitution = tr::one();
-		m.combine = restitution_combine::minimum;
-		m.static_friction = m.dynamic_friction = zero;
-		s->set_material(m);
+		s->set_material(lite_material());
 		if (immovable || (flags & body_no_gravity))
 			s->set_coefficient_of_gravity(zero);
 		if (flags & body_trigger) {
@@ -907,6 +961,7 @@ private:
 	std::vector<collision<T, Q>> collisions_;
 	int num_collisions_ = 0;
 	std::vector<std::shared_ptr<solid<T, Q>>> solids_;
+	solid_ptr traceable_solid_; // set_traceable's
 	std::vector<typename constraint<T, Q>::ptr> constraints_;
 	std::vector<solid<T, Q> *> spacial_collection_;
 	int num_spacial_collection_ = 0;

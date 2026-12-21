@@ -656,20 +656,29 @@ public:
 	// Queries ------------------------------------------------------------------------
 
 	// What a body of shape c meets moving from seg.origin along seg.direction, as a body's own
-	// sweep would: the nearest body's index, traceable_hit, or none; the hit into result.
-	// Triggers and `ignore` are left out, so a body can trace its own move. As in a body's
-	// sweep, something it starts in contact with and moves away from doesn't stop it.
+	// sweep would: the nearest body (its index is traceable_hit for the traceable), or none; the
+	// hit into result, which is left as it was when there is none. Triggers and `ignore` are
+	// left out, so a body can trace its own move. As in a body's sweep, something it starts in
+	// contact with and moves away from doesn't stop it.
+	HOP_LITE_COLD solid_ptr trace_solid(trace_hit<T> & result,
+	                                    const rounded_box<T> & c,
+	                                    const segment<T> & seg,
+	                                    uint8_t ignore = none) {
+		return get_solid(trace<false>(result, c, seg, ignore));
+	}
+	// The same for a body of the world as the mover, its shape, leaving itself out:
 	// hop::simulator::trace_solid's counterpart.
-	HOP_LITE_COLD uint8_t trace_solid(trace_hit<T> & result,
-	                                  const rounded_box<T> & c,
-	                                  const segment<T> & seg,
-	                                  uint8_t ignore = none) {
-		return trace<false>(result, c, seg, ignore);
+	solid_ptr trace_solid(trace_hit<T> & result, solid_ptr mover, const segment<T> & seg) {
+		return trace_solid(result, get_shape(mover), seg, mover);
 	}
 	// The same for a point: hop::simulator::trace_segment's counterpart.
-	HOP_LITE_COLD uint8_t trace_segment(trace_hit<T> & result, const segment<T> & seg, uint8_t ignore = none) {
-		return trace<true>(result, rounded_box<T> {}, seg, ignore);
+	HOP_LITE_COLD solid_ptr trace_segment(trace_hit<T> & result, const segment<T> & seg, uint8_t ignore = none) {
+		return get_solid(trace<true>(result, rounded_box<T> {}, seg, ignore));
 	}
+	// What a trace that met the traceable gives (hop::simulator::traceable_solid's counterpart):
+	// a solid of index traceable_hit, which has a velocity, restitution and flags, but no
+	// position or shape.
+	solid_ptr traceable_solid() { return { this, traceable_hit }; }
 
 	// Simulation ---------------------------------------------------------------------
 
