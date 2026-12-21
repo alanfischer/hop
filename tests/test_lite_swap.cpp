@@ -111,6 +111,20 @@ int main() {
 	simulator<double, double> sim2;
 	check_links(sim2, "simulator");
 
+	// A rope's default stiffness fits in the type: fixed8 can't hold 400.
+	{
+		using F = fixed8;
+		using FV = vec3<F>;
+		simulator<F, F> s8;
+		const auto bob = s8.add_body(rounded_box<F>::sphere(F::from_milli(250)), FV(F {}, F {}, F::from_int(8)), F::from_int(1));
+		const auto r = s8.add_anchor_rope(bob, FV(F {}, F {}, F::from_int(10)), F::from_int(2));
+		CHECK(r->get_spring_constant() > F {} && r->get_spring_constant() <= scalar_traits<F>::default_max_position_component());
+		CHECK(r->get_damping_constant() > F {});
+		simulator<double, double> heavy;
+		const auto anvil = heavy.add_body(RB::sphere(0.25), V(0, 0, 8), 4);
+		CHECK(std::fabs(heavy.add_anchor_rope(anvil, V(0, 0, 10), 2)->get_spring_constant() - 1600) < 1e-9);
+	}
+
 	// A rounded box with two or more half extents is a lite body but no hop shape.
 	CHECK(lw.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
 	CHECK(!sim.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));

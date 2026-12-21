@@ -279,10 +279,16 @@ private:
 		return c;
 	}
 	// See add_rope: with m the reduced mass of its ends and ω = 20 rad/s, stiffness ω²·m and
-	// damping 2·ζ·ω·m, ζ = 0.1: so the damping is a hundredth of the stiffness.
+	// damping 2·ζ·ω·m, ζ = 0.1: so the damping is a hundredth of the stiffness. The stiffness
+	// is held to what T holds (fixed8's ~127: ω² alone doesn't fit), worked out so that no
+	// step overflows: ω²/w fits when w·(cap/ω²) ≥ 1, and then ω/w does too.
 	static void rope_defaults(T & stiffness, T & damping, const solid<T, Q> * a, const solid<T, Q> * b) {
-		const T w = (a ? a->inv_mass_ : T {}) + (b ? b->inv_mass_ : T {});
-		stiffness = w > T {} ? tr::from_int(400) / w : tr::from_int(400);
+		const T omega = tr::from_int(20);
+		const T cap = tr::default_max_position_component();
+		T w = (a ? a->inv_mass_ : T {}) + (b ? b->inv_mass_ : T {});
+		if (w <= T {})
+			w = tr::one(); // both ends immovable: nothing for it to do
+		stiffness = w * (cap / omega / omega) >= tr::one() ? (omega / w) * omega : cap;
 		damping = stiffness / tr::from_int(100);
 	}
 
