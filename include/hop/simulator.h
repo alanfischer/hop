@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <hop/body_flags.h>
 #include <hop/collide.h>
 #include <hop/collision.h>
 #include <hop/constraint.h>
@@ -144,6 +145,7 @@ public:
 	using scalar_type = T;   // positions, velocities, masses: needs range
 	using rotation_type = Q; // orientation (quat, matrix) and angular velocity: needs fraction bits
 	using solid_class = solid<T, Q>;
+	using solid_ptr = std::shared_ptr<solid<T, Q>>; // what add_body gives
 	using shape_class = shape<T, Q>;
 	using constraint_class = constraint<T, Q>;
 
@@ -264,6 +266,71 @@ public:
 	}
 
 	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
+
+	// A body made and added in one call, as hop::lite::world::add_body makes one, so a game
+	// written for lite builds against a simulator: shape c centred on position, mass ≤ 0 or
+	// body_static for an immovable body, body_no_gravity for one gravity doesn't pull, and
+	// body_trigger for one that collides with nothing (nor moves). It gets lite's surface
+	// too: restitution 1 (set_restitution), combined by the minimum, and no friction.
+	//
+	// A sphere, a box or a capsule along an axis is a shape hop has; a rounded box with more
+	// than one half extent (a rounded cube, say) isn't, and gives no body (nullptr).
+	//
+	// What differs from a lite body: an immovable body given a velocity is moved by it here
+	// (a lift); in lite the game moves it, and the velocity is only what bounces off it see.
+	// A trigger here is only a body that collides with nothing: lite's touched() and
+	// overlaps() have no counterpart yet.
+	solid_ptr add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		using shape_ptr = typename shape<T, Q>::ptr;
+		const T zero {};
+		const int axes = (c.half.x != zero) + (c.half.y != zero) + (c.half.z != zero);
+		shape_ptr sh;
+		if (axes == 0) {
+			sh = std::make_shared<shape<T, Q>>(sphere<T>(c.radius));
+		} else if (c.radius == zero) {
+			vec3<T> lo;
+			neg(lo, c.half);
+			sh = std::make_shared<shape<T, Q>>(aa_box<T>(lo, c.half));
+		} else if (axes == 1) {
+			vec3<T> origin, direction;
+			neg(origin, c.half);
+			add(direction, c.half, c.half);
+			sh = std::make_shared<shape<T, Q>>(capsule<T>(origin, direction, c.radius));
+		} else {
+			return nullptr;
+		}
+		auto s = std::make_shared<solid<T, Q>>();
+		s->add_shape(sh);
+		s->set_position(position);
+		// Immovable is infinite mass and no gravity: gravity would move it (as a lift's velocity).
+		const bool immovable = mass <= zero || (flags & (body_static | body_trigger));
+		if (immovable)
+			s->set_infinite_mass();
+		else
+			s->set_mass(mass);
+		material<T> m;
+		m.restitution = tr::one();
+		m.combine = restitution_combine::minimum;
+		m.static_friction = m.dynamic_friction = zero;
+		s->set_material(m);
+		if (immovable || (flags & body_no_gravity))
+			s->set_coefficient_of_gravity(zero);
+		if (flags & body_trigger) {
+			s->set_collision_scope(0);
+			s->set_collide_with_scope(0);
+		}
+		add_solid(s);
+		return s;
+	}
+	// An immovable box spanning [mins, maxs], as hop::lite::world::add_static_box.
+	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
+		vec3<T> c, h;
+		add(c, mins, maxs);
+		mul(c, tr::half());
+		sub(h, maxs, mins);
+		mul(h, tr::half());
+		return add_body(rounded_box<T>::box(h), c, T {}, body_static);
+	}
 
 	// Constraint management
 	//

@@ -1,0 +1,94 @@
+// One game, two engines: code written against hop::lite::world's add_body and its solids
+// builds unchanged against a hop::simulator, and the scene comes out the same in both.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <hop/hop.h>
+#include <hop/lite.h>
+
+using namespace hop;
+using V = vec3<double>;
+using RB = rounded_box<double>;
+
+static int failures = 0;
+#define CHECK(c)                                                       \
+	do {                                                               \
+		if (!(c)) {                                                    \
+			std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #c); \
+			++failures;                                                \
+		}                                                              \
+	} while (0)
+
+// The game: only what the two share. World is a lite::world or a hop::simulator.
+template <typename World> struct game {
+	typename World::solid_ptr floor, ball, crate, pill, ghost;
+
+	void setup(World & w) {
+		floor = w.add_static_box(V(-20, -20, -1), V(20, 20, 0));
+		ball = w.add_body(RB::sphere(0.5), V(0, 0, 3), 1);
+		crate = w.add_body(RB::box(V(0.5, 0.5, 0.5)), V(4, 0, 2), 2);
+		pill = w.add_body(RB::capsule(2, 0.5, 0.25), V(-4, 0, 2), 1, body_no_gravity);
+		ghost = w.add_body(RB::sphere(1), V(0, 0, 0.5), 0, body_trigger);
+		ball->set_restitution(0.5);
+		crate->set_restitution(0);
+		pill->set_velocity(V(1, 0, 0));
+	}
+	void run(World & w, double seconds) {
+		for (int i = 0; i < int(seconds / 0.05 + 0.5); ++i)
+			w.update(0.05);
+	}
+};
+
+template <typename World> static void check_scene(World & w, const char * name) {
+	game<World> g;
+	g.setup(w);
+	// Every body exists, the floor too: in lite it is index 0, which must still be a body.
+	CHECK(g.floor && g.ball && g.crate && g.pill && g.ghost);
+	CHECK(!!g.floor);
+	g.run(w, 5);
+	const V b = g.ball->get_position(), c = g.crate->get_position(), p = g.pill->get_position();
+	std::printf("  %-9s ball (%.3f %.3f %.3f)  crate (%.3f %.3f %.3f)  pill (%.3f %.3f %.3f)\n", name, b.x, b.y, b.z, c.x, c.y, c.z, p.x,
+	            p.y, p.z);
+	// The ball fell through the trigger and settled on the floor; so did the crate. The pill,
+	// without gravity, coasted 5 m.
+	CHECK(std::fabs(b.z - 0.5) < 0.02 && std::fabs(b.x) < 1e-6);
+	CHECK(std::fabs(c.z - 0.5) < 0.02);
+	CHECK(std::fabs(p.x - 1) < 0.01 && std::fabs(p.z - 2) < 1e-6);
+	CHECK(std::fabs(g.ghost->get_position().z - 0.5) < 1e-9); // a trigger doesn't move
+	// The shapes read back as made.
+	const RB pr = g.pill->get_rounded_box();
+	CHECK(pr.half.x == 0 && pr.half.y == 0 && std::fabs(pr.half.z - 0.5) < 1e-12 && std::fabs(pr.radius - 0.25) < 1e-12);
+	const RB fr = g.floor->get_rounded_box();
+	CHECK(std::fabs(fr.half.x - 20) < 1e-12 && std::fabs(fr.half.z - 0.5) < 1e-12 && fr.radius == 0);
+}
+
+int main() {
+	std::printf("one game in both engines:\n");
+	lite::world<double, 8, 4> lw;
+	check_scene(lw, "lite");
+	simulator<double, double> sim;
+	check_scene(sim, "simulator");
+
+	// A rounded box with two or more half extents is a lite body but no hop shape.
+	CHECK(lw.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
+	CHECK(!sim.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
+
+	// A lite solid is its index wherever one is taken, and none when the world is full.
+	lite::world<double, 2, 1> small;
+	const auto a = small.add_body(RB::sphere(1), V(0, 0, 0), 1);
+	const auto b = small.add_body(RB::sphere(1), V(3, 0, 0), 1);
+	CHECK(a.index() == 0 && b.index() == 1 && a && b);
+	CHECK(small.add_spring(a, b, 3, 10) == 0);
+	CHECK(small.get_position(b).x == 3);
+	const uint8_t kept = b;
+	CHECK(small.get_solid(kept)->get_position().x == 3);
+	const auto full = small.add_body(RB::sphere(1), V(6, 0, 0), 1);
+	CHECK(!full && full == small.none);
+
+	if (failures) {
+		std::printf("%d check(s) failed.\n", failures);
+		return 1;
+	}
+	std::printf("All lite swap tests passed.\n");
+	return 0;
+}

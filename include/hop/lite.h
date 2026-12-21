@@ -42,6 +42,7 @@
 #include <hop/math/aa_box.h>
 #include <hop/math/segment.h>
 #include <hop/traceables/simple_traceable.h>
+#include <hop/body_flags.h>
 
 // Tells the compiler a body or link index stays within capacity: on the 6502 that
 // lets an array of 4-byte values be read with one indexed load instead of pointer
@@ -80,11 +81,14 @@ template <typename T> using sweep_hit = hop::simple_sweep_hit<T>;
 template <typename T> using trace_hit = hop::simple_trace_hit<T>;
 template <typename T> using traceable = hop::simple_traceable<T>;
 
-enum body_flags : uint8_t {
-	body_static = 1,     // never moved by update; infinite mass (see world::set_velocity)
-	body_trigger = 2,    // never collides; world::touched() and overlaps() say what it touches
-	body_no_gravity = 4, // gravity doesn't act on it
-};
+// A body's flags are hop's (hop/body_flags.h), which a hop::simulator's add_body takes too.
+//   body_static:     never moved by update; infinite mass (see world::set_velocity)
+//   body_trigger:    never collides; world::touched() and overlaps() say what it touches
+//   body_no_gravity: gravity doesn't act on it
+using hop::body_flags;
+using hop::body_static;
+using hop::body_trigger;
+using hop::body_no_gravity;
 
 enum class link_type : uint8_t {
 	spring, // pulls when stretched, pushes when compressed
@@ -418,12 +422,57 @@ protected:
 };
 } // namespace detail
 
+// A body of a world, as add_body gives it: the world and the body's index, whose methods
+// read and write the body's slots in the world's arrays. It stands where a hop::simulator
+// hands out a solid (a std::shared_ptr<hop::solid>), with the methods of hop::solid's that
+// lite has, under the same names, and an operator-> to itself; so `b->set_velocity(v)` and
+// `if (!b)` read the same in a game written for either.
+//
+// Where they differ: the getters return a copy (lite keeps a body's x, y and z in three
+// arrays, so there is nothing to refer to), so a body's position read before an update is
+// where it was, not where it is. A body is never removed, so a solid stays good as long as
+// its world. It converts to the body's index, so it goes wherever one does: the world's
+// own get_position(i) and the like, add_spring, a game's uint8_t.
+//
+// Copied about, it is a pointer and a byte; it compiles away where it is only passed to
+// something inlined. On the 6502, keep a body as its index, and make a solid of it
+// (world::get_solid) where its methods are wanted.
+template <typename World> class solid {
+public:
+	using scalar_type = typename World::scalar_type;
+
+	// No body: as a null std::shared_ptr. Its index is World::none.
+	solid() = default;
+	solid(World * w, uint8_t i) : w_(w), i_(i) {}
+
+	explicit operator bool() const { return i_ != World::none; }
+	operator uint8_t() const { return i_; }
+	uint8_t index() const { return i_; }
+	World * get_world() const { return w_; }
+	// A solid is its own pointer: b->get_position() as for a hop::solid's shared_ptr.
+	const solid * operator->() const { return this; }
+
+	vec3<scalar_type> get_position() const { return w_->get_position(i_); }
+	void set_position(const vec3<scalar_type> & p) const { w_->set_position(i_, p); }
+	vec3<scalar_type> get_velocity() const { return w_->get_velocity(i_); }
+	void set_velocity(const vec3<scalar_type> & v) const { w_->set_velocity(i_, v); }
+	void set_restitution(scalar_type e) const { w_->set_restitution(i_, e); }
+	rounded_box<scalar_type> get_rounded_box() const { return w_->get_shape(i_); }
+
+private:
+	World * w_ = nullptr;
+	uint8_t i_ = World::none;
+};
+
 // HasTraceable: the world can be given a traceable (set_traceable). Without one a world
 // has no trace of it, so a 6502 build pays nothing for it.
 template <typename T, int MaxBodies = 16, int MaxLinks = 8, bool HasTraceable = false>
 class world : public detail::traceable_slot<T, HasTraceable> {
 public:
 	using tr = scalar_traits<T>;
+	using scalar_type = T;
+	// What add_body gives: a body (see lite::solid). hop::simulator::solid_ptr's counterpart.
+	using solid_ptr = lite::solid<world>;
 	static constexpr uint8_t none = 0xFF;
 	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
 	// and as the hit callback's b. It has a body's slot past the last, a static one, so a
@@ -453,10 +502,11 @@ public:
 
 	// Bodies -------------------------------------------------------------------------
 
-	// mass ≤ 0 (or body_static) makes the body immovable.
-	uint8_t add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
+	// mass ≤ 0 (or body_static) makes the body immovable. No body (an empty solid, whose
+	// index is none) when the world is full.
+	solid_ptr add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
 		if (count_ >= MaxBodies)
-			return none;
+			return {};
 		const uint8_t i = count_++;
 		accel_valid_ = false;
 		px_[i] = position.x;
@@ -479,10 +529,10 @@ public:
 		touched_[i] = 0;
 		if (flags & body_trigger)
 			++trigger_count_;
-		return i;
+		return { this, i };
 	}
 	// An immovable box spanning [mins, maxs].
-	uint8_t add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
+	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
 		vec3<T> c, h;
 		add(c, mins, maxs);
 		mul(c, tr::half());
@@ -492,6 +542,8 @@ public:
 	}
 
 	int body_count() const { return count_; }
+	// Body i, as add_body gave it.
+	solid_ptr get_solid(uint8_t i) { return { this, i }; }
 	vec3<T> get_position(uint8_t i) const { return { px_[i], py_[i], pz_[i] }; }
 	vec3<T> get_velocity(uint8_t i) const { return { vx_[i], vy_[i], vz_[i] }; }
 	rounded_box<T> get_shape(uint8_t i) const { return { vec3<T>(hx_[i], hy_[i], hz_[i]), r_[i] }; }

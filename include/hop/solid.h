@@ -4,6 +4,7 @@
 #include <functional>
 #include <hop/collision.h>
 #include <hop/math/quat.h>
+#include <hop/math/rounded_box.h>
 #include <hop/math/support.h>
 #include <hop/shape.h>
 #include <memory>
@@ -373,6 +374,8 @@ public:
 	// Surface response: restitution and friction (see hop::material).
 	void set_material(const material<T> & m) { material_ = m; }
 	const material<T> & get_material() const { return material_; }
+	// The material's restitution alone: a hop::lite body's one surface setting, under its name.
+	void set_restitution(T e) { material_.restitution = e; }
 	void set_coefficient_of_effective_drag(T c) { coefficient_of_effective_drag_ = c; }
 	T get_coefficient_of_effective_drag() const { return coefficient_of_effective_drag_; }
 	// How fast free spin bleeds away, as the fraction of ω removed per second: ω is
@@ -406,6 +409,35 @@ public:
 		activate();
 	}
 	const std::vector<typename shape<T, Q>::ptr> & get_shapes() const { return shapes_; }
+	// The body as a hop::lite body is, a rounded box about its position: exactly, when it has
+	// one shape, a sphere, a box or an axis-aligned capsule, centred and unturned (as
+	// simulator::add_body makes it); otherwise the box of its local bound about its position.
+	rounded_box<T> get_rounded_box() const {
+		if (shapes_.size() == 1 && !oriented_) {
+			const shape<T, Q> & sh = *shapes_[0];
+			rounded_box<T> out;
+			vec3<T> centre;
+			bool exact = false;
+			if (!sh.is_rotated()) {
+				switch (sh.get_type()) {
+				case shape_type::sphere: exact = to_rounded_box(out, centre, sh.get_sphere()); break;
+				case shape_type::box: exact = to_rounded_box(out, centre, sh.get_box()); break;
+				case shape_type::capsule: exact = to_rounded_box(out, centre, sh.get_capsule()); break;
+				default: break;
+				}
+			}
+			add(centre, sh.get_local_position());
+			if (exact && is_zero(centre))
+				return out;
+		}
+		rounded_box<T> out;
+		const aa_box<T> b = world_bound_;
+		vec3<T> lo, hi;
+		sub(lo, position_, b.mins);
+		sub(hi, b.maxs, position_);
+		out.half.set(std::max(lo.x, hi.x), std::max(lo.y, hi.y), std::max(lo.z, hi.z));
+		return out;
+	}
 
 	// The pair-ordering key (see solve_id_); the manifold generator orders its two
 	// solids by it so the manifold is a function of the pair, not of who asked.

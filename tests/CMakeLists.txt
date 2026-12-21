@@ -50,6 +50,10 @@ add_executable(test_lite test_lite.cpp)
 target_link_libraries(test_lite PRIVATE hop)
 add_test(NAME test_lite COMMAND test_lite)
 
+add_executable(test_lite_swap test_lite_swap.cpp)
+target_link_libraries(test_lite_swap PRIVATE hop)
+add_test(NAME test_lite_swap COMMAND test_lite_swap)
+
 add_executable(test_fixed32 test_fixed32.cpp)
 target_link_libraries(test_fixed32 PRIVATE hop)
 add_test(NAME test_fixed32 COMMAND test_fixed32)
