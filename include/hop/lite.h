@@ -464,6 +464,43 @@ private:
 	uint8_t i_ = World::none;
 };
 
+// A link of a world, as add_spring and the rest give it: the world and the link's index, as
+// a lite::solid is a body's. It stands where a hop::simulator hands out a constraint (a
+// std::shared_ptr<hop::constraint>), with the methods of hop::constraint's that lite has,
+// under the same names, and an operator-> to itself. It converts to the link's index.
+template <typename World> class constraint {
+public:
+	using scalar_type = typename World::scalar_type;
+	using type = link_type; // hop::constraint::type's counterpart: spring or rope
+
+	// No link: as a null std::shared_ptr. Its index is World::none.
+	constraint() = default;
+	constraint(World * w, uint8_t l) : w_(w), l_(l) {}
+
+	explicit operator bool() const { return l_ != World::none; }
+	operator uint8_t() const { return l_; }
+	uint8_t index() const { return l_; }
+	World * get_world() const { return w_; }
+	const constraint * operator->() const { return this; }
+
+	type get_type() const { return w_->get_link_type(l_); }
+	lite::solid<World> get_start_solid() const { return w_->get_solid(w_->link_body_a(l_)); }
+	// No body (an empty solid) for a link to a fixed point, as hop's nullptr.
+	lite::solid<World> get_end_solid() const {
+		const uint8_t b = w_->link_body_b(l_);
+		return b == World::none ? lite::solid<World>() : w_->get_solid(b);
+	}
+	// The fixed point a link to one ends at; zero for a link between bodies, as in hop.
+	vec3<scalar_type> get_end_point() const { return w_->link_anchor(l_); }
+	scalar_type get_rest_length() const { return w_->link_rest_length(l_); }
+	scalar_type get_spring_constant() const { return w_->link_stiffness(l_); }
+	scalar_type get_damping_constant() const { return w_->link_damping(l_); }
+
+private:
+	World * w_ = nullptr;
+	uint8_t l_ = World::none;
+};
+
 // HasTraceable: the world can be given a traceable (set_traceable). Without one a world
 // has no trace of it, so a 6502 build pays nothing for it.
 template <typename T, int MaxBodies = 16, int MaxLinks = 8, bool HasTraceable = false>
@@ -473,6 +510,10 @@ public:
 	using scalar_type = T;
 	// What add_body gives: a body (see lite::solid). hop::simulator::solid_ptr's counterpart.
 	using solid_ptr = lite::solid<world>;
+	// What add_spring and the rest give: a link (see lite::constraint). hop::simulator::
+	// constraint_ptr's counterpart.
+	using constraint_ptr = lite::constraint<world>;
+	using constraint_type = link_type; // hop::simulator::constraint_type's counterpart
 	static constexpr uint8_t none = 0xFF;
 	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
 	// and as the hit callback's b. It has a body's slot past the last, a static one, so a
@@ -492,8 +533,14 @@ public:
 		}
 	}
 
-	// Settings, all public: set them before the first update.
+	// Settings, all public: set them before the first update, or gravity through set_gravity.
 	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
+	// Gravity, at any time: from the next update. hop::simulator's set_gravity.
+	void set_gravity(const vec3<T> & g) {
+		gravity = g;
+		accel_valid_ = false;
+	}
+	const vec3<T> & get_gravity() const { return gravity; }
 	// Closing speeds at or below this get no restitution bounce (as hop's
 	// micro_collision_threshold): a resting body settles instead of chattering.
 	T micro_collision_threshold = tr::one();
@@ -569,26 +616,34 @@ public:
 
 	// A spring between two bodies' centers: force stiffness·(length − rest_length)
 	// along it, plus damping times the ends' relative velocity.
-	uint8_t add_spring(uint8_t a, uint8_t b, T rest_length, T stiffness, T damping = T {}) {
-		return add_link_impl(link_type::spring, a, b, vec3<T>(), rest_length, stiffness, damping);
+	// Each gives the link (a lite::constraint), or none when the world has no room for it.
+	constraint_ptr add_spring(uint8_t a, uint8_t b, T rest_length, T stiffness, T damping = T {}) {
+		return get_constraint(add_link_impl(link_type::spring, a, b, vec3<T>(), rest_length, stiffness, damping));
 	}
 	// A spring from a body's center to a fixed world point.
-	uint8_t add_anchor_spring(uint8_t a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
-		return add_link_impl(link_type::spring, a, none, anchor, rest_length, stiffness, damping);
+	constraint_ptr add_anchor_spring(uint8_t a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
+		return get_constraint(add_link_impl(link_type::spring, a, none, anchor, rest_length, stiffness, damping));
 	}
 	// A rope between two bodies' centers. Pulled taut faster than the micro collision
 	// threshold it snaps back elastically; slower, it just holds.
-	uint8_t add_rope(uint8_t a, uint8_t b, T length) { return add_link_impl(link_type::rope, a, b, vec3<T>(), length, T {}, T {}); }
-	// A rope from a body's center to a fixed world point.
-	uint8_t add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length) {
-		return add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {});
+	constraint_ptr add_rope(uint8_t a, uint8_t b, T length) {
+		return get_constraint(add_link_impl(link_type::rope, a, b, vec3<T>(), length, T {}, T {}));
 	}
+	// A rope from a body's center to a fixed world point.
+	constraint_ptr add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length) {
+		return get_constraint(add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {}));
+	}
+	// Link l, as add_spring or the rest gave it; none gives none.
+	constraint_ptr get_constraint(uint8_t l) { return l == none ? constraint_ptr() : constraint_ptr(this, l); }
 	int link_count() const { return link_count_; }
 	uint8_t link_body_a(uint8_t l) const { return la_[l]; }
 	uint8_t link_body_b(uint8_t l) const { return lb_[l]; }
 	link_type get_link_type(uint8_t l) const { return ltype_[l]; }
 	T link_rest_length(uint8_t l) const { return lrest_[l]; }
 	T link_stiffness(uint8_t l) const { return lk_[l]; }
+	T link_damping(uint8_t l) const { return ldamp_[l]; }
+	// The fixed point a link to one ends at; zero for a link between bodies.
+	vec3<T> link_anchor(uint8_t l) const { return { lax_[l], lay_[l], laz_[l] }; }
 	// The link's far end: body b's center, or the anchor point.
 	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? vec3<T>(lax_[l], lay_[l], laz_[l]) : get_position(lb_[l]); }
 

@@ -146,6 +146,8 @@ public:
 	using rotation_type = Q; // orientation (quat, matrix) and angular velocity: needs fraction bits
 	using solid_class = solid<T, Q>;
 	using solid_ptr = std::shared_ptr<solid<T, Q>>; // what add_body gives
+	using constraint_ptr = typename constraint<T, Q>::ptr; // what add_spring and the rest give
+	using constraint_type = typename constraint<T, Q>::type; // spring, rope or rigid
 	using shape_class = shape<T, Q>;
 	using constraint_class = constraint<T, Q>;
 
@@ -267,6 +269,25 @@ public:
 
 	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
 
+private:
+	constraint_ptr add_link(constraint_ptr c, typename constraint<T, Q>::type type, T rest_length, T stiffness, T damping) {
+		c->set_type(type);
+		c->set_rest_length(rest_length);
+		c->set_spring_constant(stiffness);
+		c->set_damping_constant(damping);
+		add_constraint(c);
+		return c;
+	}
+	// See add_rope: with m the reduced mass of its ends and ω = 20 rad/s, stiffness ω²·m and
+	// damping 2·ζ·ω·m, ζ = 0.1: so the damping is a hundredth of the stiffness.
+	static void rope_defaults(T & stiffness, T & damping, const solid<T, Q> * a, const solid<T, Q> * b) {
+		const T w = (a ? a->inv_mass_ : T {}) + (b ? b->inv_mass_ : T {});
+		stiffness = w > T {} ? tr::from_int(400) / w : tr::from_int(400);
+		damping = stiffness / tr::from_int(100);
+	}
+
+public:
+
 	// A body made and added in one call, as hop::lite::world::add_body makes one, so a game
 	// written for lite builds against a simulator: shape c centred on position, mass ≤ 0 or
 	// body_static for an immovable body, body_no_gravity for one gravity doesn't pull, and
@@ -330,6 +351,34 @@ public:
 		sub(h, maxs, mins);
 		mul(h, tr::half());
 		return add_body(rounded_box<T>::box(h), c, T {}, body_static);
+	}
+
+	// Links made and added in one call, as hop::lite::world makes them: between two bodies'
+	// centres, or from one's centre to a fixed point. A spring is the same law in both
+	// (stiffness·stretch, plus damping times the ends' relative speed, along the link).
+	//
+	// A rope is not: lite's is a hard length limit, and hop's a stiff spring that pulls only
+	// when stretched. Unless a stiffness is given, it gets the one that sets its ends bouncing
+	// on it at 20 rad/s (so a body hanging still on one stretches it g/400, 2.5 cm, and a tick
+	// of 1/60 s is a sixth of the swing's period), and a tenth of critical damping: without it
+	// a chain of them sways on for good where lite's holds still; with it a fast snap taut
+	// still comes back at 3/4 of its speed. Worked out from the masses now: one changed later
+	// keeps them. A stiffness given comes with the damping given, none unless one is.
+	constraint_ptr add_spring(const solid_ptr & a, const solid_ptr & b, T rest_length, T stiffness, T damping = T {}) {
+		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint<T, Q>::type::spring, rest_length, stiffness, damping);
+	}
+	constraint_ptr add_anchor_spring(const solid_ptr & a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
+		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint<T, Q>::type::spring, rest_length, stiffness, damping);
+	}
+	constraint_ptr add_rope(const solid_ptr & a, const solid_ptr & b, T length, T stiffness = T {}, T damping = T {}) {
+		if (stiffness <= T {})
+			rope_defaults(stiffness, damping, a.get(), b.get());
+		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint<T, Q>::type::rope, length, stiffness, damping);
+	}
+	constraint_ptr add_anchor_rope(const solid_ptr & a, const vec3<T> & anchor, T length, T stiffness = T {}, T damping = T {}) {
+		if (stiffness <= T {})
+			rope_defaults(stiffness, damping, a.get(), nullptr);
+		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint<T, Q>::type::rope, length, stiffness, damping);
 	}
 
 	// Constraint management

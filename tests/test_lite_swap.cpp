@@ -1,5 +1,6 @@
-// One game, two engines: code written against hop::lite::world's add_body and its solids
-// builds unchanged against a hop::simulator, and the scene comes out the same in both.
+// One game, two engines: code written against hop::lite::world's add_body, its solids, its
+// links and set_gravity builds unchanged against a hop::simulator, and the scene comes out
+// the same in both.
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -62,12 +63,53 @@ template <typename World> static void check_scene(World & w, const char * name) 
 	CHECK(std::fabs(fr.half.x - 20) < 1e-12 && std::fabs(fr.half.z - 0.5) < 1e-12 && fr.radius == 0);
 }
 
+// Links and gravity: the same calls, and the same rest positions (a rope a little longer in
+// hop, whose rope is a stiff spring and lite's a hard limit).
+template <typename World> static void check_links(World & w, const char * name) {
+	const auto bob = w.add_body(RB::sphere(0.25), V(0, 0, 8), 1);
+	const auto top = w.add_body(RB::sphere(0.25), V(5, 0, 8), 1);
+	const auto low = w.add_body(RB::sphere(0.25), V(5, 0, 6), 1);
+	const auto spring = w.add_anchor_spring(bob, V(0, 0, 10), 1, 50, 4);
+	const auto rope = w.add_anchor_rope(top, V(5, 0, 10), 2);
+	const auto tie = w.add_rope(top, low, 2);
+	CHECK(spring && rope && tie);
+	CHECK(spring->get_type() == World::constraint_type::spring && rope->get_type() == World::constraint_type::rope);
+	CHECK(spring->get_start_solid()->get_position().x == 0 && !spring->get_end_solid());
+	CHECK(spring->get_end_point().z == 10 && tie->get_end_solid()->get_position().z == 6);
+	CHECK(spring->get_rest_length() == 1 && spring->get_spring_constant() == 50 && spring->get_damping_constant() == 4);
+	CHECK(rope->get_rest_length() == 2);
+
+	auto run = [&](double seconds) {
+		for (int i = 0; i < int(seconds * 60 + 0.5); ++i)
+			w.update(1.0 / 60);
+	};
+	run(10);
+	const double b1 = bob->get_position().z, t1 = top->get_position().z, l1 = low->get_position().z;
+	w.set_gravity(V(0, 0, -4.905)); // half
+	CHECK(w.get_gravity().z == -4.905);
+	run(10);
+	const double b2 = bob->get_position().z, t2 = top->get_position().z, l2 = low->get_position().z;
+	std::printf("  %-9s spring bob %.3f -> %.3f   rope top %.3f -> %.3f, low %.3f -> %.3f\n", name, b1, b2, t1, t2, l1, l2);
+	// The spring hangs its rest length and mg/k below the anchor, at either gravity.
+	CHECK(std::fabs(b1 - (9 - 9.81 / 50)) < 0.01);
+	CHECK(std::fabs(b2 - (9 - 4.905 / 50)) < 0.01);
+	// The ropes hang their lengths below, give or take hop's stretch.
+	CHECK(std::fabs(t1 - 8) < 0.06 && std::fabs(l1 - 6) < 0.12);
+	CHECK(std::fabs(t2 - 8) < 0.06 && std::fabs(l2 - 6) < 0.12);
+}
+
 int main() {
 	std::printf("one game in both engines:\n");
 	lite::world<double, 8, 4> lw;
 	check_scene(lw, "lite");
 	simulator<double, double> sim;
 	check_scene(sim, "simulator");
+
+	std::printf("links and gravity in both engines:\n");
+	lite::world<double, 8, 4> lw2;
+	check_links(lw2, "lite");
+	simulator<double, double> sim2;
+	check_links(sim2, "simulator");
 
 	// A rounded box with two or more half extents is a lite body but no hop shape.
 	CHECK(lw.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
@@ -78,7 +120,9 @@ int main() {
 	const auto a = small.add_body(RB::sphere(1), V(0, 0, 0), 1);
 	const auto b = small.add_body(RB::sphere(1), V(3, 0, 0), 1);
 	CHECK(a.index() == 0 && b.index() == 1 && a && b);
-	CHECK(small.add_spring(a, b, 3, 10) == 0);
+	const auto ab = small.add_spring(a, b, 3, 10);
+	CHECK(ab == 0 && ab.index() == 0 && ab && small.get_constraint(0)->get_rest_length() == 3);
+	CHECK(!small.add_rope(a, b, 3)); // one link only
 	CHECK(small.get_position(b).x == 3);
 	const uint8_t kept = b;
 	CHECK(small.get_solid(kept)->get_position().x == 3);
