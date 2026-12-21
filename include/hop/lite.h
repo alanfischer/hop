@@ -82,9 +82,6 @@ template <typename T> using trace_hit = hop::simple_trace_hit<T>;
 template <typename T> using traceable = hop::simple_traceable<T>;
 
 // A body's flags are hop's (hop/body_flags.h), which a hop::simulator's add_body takes too.
-//   body_static:     never moved by update; infinite mass (see world::set_velocity)
-//   body_trigger:    never collides; world::touched() and overlaps() say what it touches
-//   body_no_gravity: gravity doesn't act on it
 using hop::body_flags;
 using hop::body_static;
 using hop::body_trigger;
@@ -447,8 +444,6 @@ public:
 
 	explicit operator bool() const { return i_ != World::none; }
 	operator uint8_t() const { return i_; }
-	uint8_t index() const { return i_; }
-	World * get_world() const { return w_; }
 	// A solid is its own pointer: b->get_position() as for a hop::solid's shared_ptr.
 	const solid * operator->() const { return this; }
 
@@ -479,17 +474,12 @@ public:
 
 	explicit operator bool() const { return l_ != World::none; }
 	operator uint8_t() const { return l_; }
-	uint8_t index() const { return l_; }
-	World * get_world() const { return w_; }
 	const constraint * operator->() const { return this; }
 
 	type get_type() const { return w_->get_link_type(l_); }
 	lite::solid<World> get_start_solid() const { return w_->get_solid(w_->link_body_a(l_)); }
 	// No body (an empty solid) for a link to a fixed point, as hop's nullptr.
-	lite::solid<World> get_end_solid() const {
-		const uint8_t b = w_->link_body_b(l_);
-		return b == World::none ? lite::solid<World>() : w_->get_solid(b);
-	}
+	lite::solid<World> get_end_solid() const { return w_->get_solid(w_->link_body_b(l_)); }
 	// The fixed point a link to one ends at; zero for a link between bodies, as in hop.
 	vec3<scalar_type> get_end_point() const { return w_->link_anchor(l_); }
 	scalar_type get_rest_length() const { return w_->link_rest_length(l_); }
@@ -580,12 +570,10 @@ public:
 	}
 	// An immovable box spanning [mins, maxs].
 	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
-		vec3<T> c, h;
-		add(c, mins, maxs);
-		mul(c, tr::half());
-		sub(h, maxs, mins);
-		mul(h, tr::half());
-		return add_body(rounded_box<T>::box(h), c, T {}, body_static);
+		rounded_box<T> c;
+		vec3<T> centre;
+		to_rounded_box(c, centre, aa_box<T>(mins, maxs));
+		return add_body(c, centre, T {}, body_static);
 	}
 
 	int body_count() const { return count_; }
@@ -634,7 +622,7 @@ public:
 		return get_constraint(add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {}));
 	}
 	// Link l, as add_spring or the rest gave it; none gives none.
-	constraint_ptr get_constraint(uint8_t l) { return l == none ? constraint_ptr() : constraint_ptr(this, l); }
+	constraint_ptr get_constraint(uint8_t l) { return { this, l }; }
 	int link_count() const { return link_count_; }
 	uint8_t link_body_a(uint8_t l) const { return la_[l]; }
 	uint8_t link_body_b(uint8_t l) const { return lb_[l]; }
@@ -645,7 +633,7 @@ public:
 	// The fixed point a link to one ends at; zero for a link between bodies.
 	vec3<T> link_anchor(uint8_t l) const { return { lax_[l], lay_[l], laz_[l] }; }
 	// The link's far end: body b's center, or the anchor point.
-	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? vec3<T>(lax_[l], lay_[l], laz_[l]) : get_position(lb_[l]); }
+	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? link_anchor(l) : get_position(lb_[l]); }
 
 	void set_hit_callback(hit_callback<T> cb, void * user) {
 		hit_cb_ = cb;

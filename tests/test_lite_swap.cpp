@@ -133,9 +133,9 @@ int main() {
 	lite::world<double, 2, 1> small;
 	const auto a = small.add_body(RB::sphere(1), V(0, 0, 0), 1);
 	const auto b = small.add_body(RB::sphere(1), V(3, 0, 0), 1);
-	CHECK(a.index() == 0 && b.index() == 1 && a && b);
+	CHECK(a == 0 && b == 1 && a && b);
 	const auto ab = small.add_spring(a, b, 3, 10);
-	CHECK(ab == 0 && ab.index() == 0 && ab && small.get_constraint(0)->get_rest_length() == 3);
+	CHECK(ab == 0 && ab && small.get_constraint(0)->get_rest_length() == 3);
 	CHECK(!small.add_rope(a, b, 3)); // one link only
 	CHECK(small.get_position(b).x == 3);
 	const uint8_t kept = b;

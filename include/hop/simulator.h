@@ -270,7 +270,9 @@ public:
 	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
 
 private:
-	constraint_ptr add_link(constraint_ptr c, typename constraint<T, Q>::type type, T rest_length, T stiffness, T damping) {
+	constraint_ptr add_link(constraint_ptr c, constraint_type type, T rest_length, T stiffness, T damping) {
+		if (type == constraint_type::rope && stiffness <= T {})
+			rope_defaults(stiffness, damping, c->get_start_solid(), c->get_end_solid());
 		c->set_type(type);
 		c->set_rest_length(rest_length);
 		c->set_spring_constant(stiffness);
@@ -279,16 +281,18 @@ private:
 		return c;
 	}
 	// See add_rope: with m the reduced mass of its ends and ω = 20 rad/s, stiffness ω²·m and
-	// damping 2·ζ·ω·m, ζ = 0.1: so the damping is a hundredth of the stiffness. The stiffness
-	// is held to what T holds (fixed8's ~127: ω² alone doesn't fit), worked out so that no
-	// step overflows: ω²/w fits when w·(cap/ω²) ≥ 1, and then ω/w does too.
+	// damping 2·ζ·ω·m, ζ = 0.1: so the damping is a hundredth of the stiffness. In fixed point
+	// the stiffness is held to what T holds (fixed8's ~127: ω² alone doesn't fit), worked out
+	// so that no step overflows: ω²/w fits when w·(cap/ω²) ≥ 1, and then ω/w does too.
 	static void rope_defaults(T & stiffness, T & damping, const solid<T, Q> * a, const solid<T, Q> * b) {
 		const T omega = tr::from_int(20);
-		const T cap = tr::default_max_position_component();
 		T w = (a ? a->inv_mass_ : T {}) + (b ? b->inv_mass_ : T {});
 		if (w <= T {})
 			w = tr::one(); // both ends immovable: nothing for it to do
-		stiffness = w * (cap / omega / omega) >= tr::one() ? (omega / w) * omega : cap;
+		bool fits = true;
+		if constexpr (is_fixed_scalar_v<T>)
+			fits = w * (tr::default_max_position_component() / omega / omega) >= tr::one();
+		stiffness = fits ? (omega / w) * omega : tr::default_max_position_component();
 		damping = stiffness / tr::from_int(100);
 	}
 
@@ -327,7 +331,7 @@ public:
 			return nullptr;
 		}
 		auto s = std::make_shared<solid<T, Q>>();
-		s->add_shape(sh);
+		s->add_shape(std::move(sh));
 		s->set_position(position);
 		// Immovable is infinite mass and no gravity: gravity would move it (as a lift's velocity).
 		const bool immovable = mass <= zero || (flags & (body_static | body_trigger));
@@ -351,12 +355,10 @@ public:
 	}
 	// An immovable box spanning [mins, maxs], as hop::lite::world::add_static_box.
 	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
-		vec3<T> c, h;
-		add(c, mins, maxs);
-		mul(c, tr::half());
-		sub(h, maxs, mins);
-		mul(h, tr::half());
-		return add_body(rounded_box<T>::box(h), c, T {}, body_static);
+		rounded_box<T> c;
+		vec3<T> centre;
+		to_rounded_box(c, centre, aa_box<T>(mins, maxs));
+		return add_body(c, centre, T {}, body_static);
 	}
 
 	// Links made and added in one call, as hop::lite::world makes them: between two bodies'
@@ -371,20 +373,16 @@ public:
 	// still comes back at 3/4 of its speed. Worked out from the masses now: one changed later
 	// keeps them. A stiffness given comes with the damping given, none unless one is.
 	constraint_ptr add_spring(const solid_ptr & a, const solid_ptr & b, T rest_length, T stiffness, T damping = T {}) {
-		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint<T, Q>::type::spring, rest_length, stiffness, damping);
+		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint_type::spring, rest_length, stiffness, damping);
 	}
 	constraint_ptr add_anchor_spring(const solid_ptr & a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
-		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint<T, Q>::type::spring, rest_length, stiffness, damping);
+		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint_type::spring, rest_length, stiffness, damping);
 	}
 	constraint_ptr add_rope(const solid_ptr & a, const solid_ptr & b, T length, T stiffness = T {}, T damping = T {}) {
-		if (stiffness <= T {})
-			rope_defaults(stiffness, damping, a.get(), b.get());
-		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint<T, Q>::type::rope, length, stiffness, damping);
+		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint_type::rope, length, stiffness, damping);
 	}
 	constraint_ptr add_anchor_rope(const solid_ptr & a, const vec3<T> & anchor, T length, T stiffness = T {}, T damping = T {}) {
-		if (stiffness <= T {})
-			rope_defaults(stiffness, damping, a.get(), nullptr);
-		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint<T, Q>::type::rope, length, stiffness, damping);
+		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint_type::rope, length, stiffness, damping);
 	}
 
 	// Constraint management

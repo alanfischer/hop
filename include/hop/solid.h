@@ -409,34 +409,33 @@ public:
 		activate();
 	}
 	const std::vector<typename shape<T, Q>::ptr> & get_shapes() const { return shapes_; }
-	// The body as a hop::lite body is, a rounded box about its position: exactly, when it has
-	// one shape, a sphere, a box or an axis-aligned capsule, centred and unturned (as
-	// simulator::add_body makes it); otherwise the box of its local bound about its position.
-	rounded_box<T> get_rounded_box() const {
-		if (shapes_.size() == 1 && !oriented_) {
+	// The body as a rounded box, and where its centre sits from the body's position: exactly
+	// for one unturned sphere, box or axis-aligned capsule (as simulator::add_body makes),
+	// otherwise the box of its bound. What a simple_traceable sweeps it as.
+	void get_rounded_box(rounded_box<T> & c, vec3<T> & centre) const {
+		if (shapes_.size() == 1 && !oriented_ && !shapes_[0]->is_rotated()) {
 			const shape<T, Q> & sh = *shapes_[0];
-			rounded_box<T> out;
-			vec3<T> centre;
-			bool exact = false;
-			if (!sh.is_rotated()) {
-				switch (sh.get_type()) {
-				case shape_type::sphere: exact = to_rounded_box(out, centre, sh.get_sphere()); break;
-				case shape_type::box: exact = to_rounded_box(out, centre, sh.get_box()); break;
-				case shape_type::capsule: exact = to_rounded_box(out, centre, sh.get_capsule()); break;
-				default: break;
-				}
+			switch (sh.get_type()) {
+			case shape_type::sphere: to_rounded_box(c, centre, sh.get_sphere()); return;
+			case shape_type::box: to_rounded_box(c, centre, sh.get_box()); return;
+			case shape_type::capsule:
+				if (to_rounded_box(c, centre, sh.get_capsule()))
+					return;
+				break;
+			default: break;
 			}
-			add(centre, sh.get_local_position());
-			if (exact && is_zero(centre))
-				return out;
 		}
-		rounded_box<T> out;
-		const aa_box<T> b = world_bound_;
-		vec3<T> lo, hi;
-		sub(lo, position_, b.mins);
-		sub(hi, b.maxs, position_);
-		out.half.set(std::max(lo.x, hi.x), std::max(lo.y, hi.y), std::max(lo.z, hi.z));
-		return out;
+		aa_box<T> b;
+		get_bound_about_position(b);
+		to_rounded_box(c, centre, b);
+	}
+	// The same, for a body centred on its position, as a hop::lite body is (and under the name
+	// of lite::solid's).
+	rounded_box<T> get_rounded_box() const {
+		rounded_box<T> c;
+		vec3<T> centre;
+		get_rounded_box(c, centre);
+		return c;
 	}
 
 	// The pair-ordering key (see solve_id_); the manifold generator orders its two
