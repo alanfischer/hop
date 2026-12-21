@@ -52,7 +52,7 @@ The design notes are in `docs/rotation_plan.md`.
 - **Collision scopes** — bitmask filtering for selective collision groups, plus `trigger_scope` for damage-zone / sensor-volume tagging
 - **Per-solid collision filters** — custom `std::function` callback for fine-grained collision filtering
 - **Fixed-point arithmetic** — `fixed16` & `fixed32` types with polynomial sin/cos/atan2, Newton-Raphson sqrt, and branchless min/max/abs; `fixed12` (Q12.12 in 24 bits) and `fixed8` (Q8.8 in 16 bits, for small scenes) for 8-bit targets, each wrapping identically on every platform, with sums of products fused (rounded once) and hooks to swap in a platform's own multiply, fused multiply-add, divide and square root
-- **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one body shape (`hop::rounded_box`, a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). A world made with `HasTraceable` also sweeps its bodies against one `lite::traceable`: static geometry such as a BSP's hulls or a heightfield. That is hop's `simple_traceable` (`include/hop/traceables/simple_traceable.h`), `hop::traceable` cut down to what lite has. `world::trace_solid` and `trace_segment` ask what a shape or a point would meet. A `hop::shape` takes a `simple_traceable` too, through `make_traceable` (`traceables/simple_traceable_adapter.h`), so one piece of level geometry serves both simulators, and a game can swap one for the other. Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
+- **`hop::lite`** (`include/hop/lite.h`) — a translation-only simulator for 8-bit targets: one body shape (`hop::rounded_box`, a rounded axis-aligned box, so spheres, boxes and capsules), sequential sweep-and-bounce, springs, ropes as hard limits, and trigger bodies (`world::touched` reports a trigger touched anywhere a body stopped during the update, as at an impact mid-tick). A world made with `HasTraceable` also sweeps its bodies against one `lite::traceable`: static geometry such as a BSP's hulls or a heightfield. That is hop's `simple_traceable` (`include/hop/traceables/simple_traceable.h`), `hop::traceable` cut down to what lite has. `world::trace_solid` and `trace_segment` ask what a shape or a point would meet. A `hop::shape` takes a `simple_traceable` too, through `make_traceable` (`traceables/simple_traceable_adapter.h`), so one piece of level geometry serves both simulators. Bodies, links and gravity are made with the same calls in both, so a game can be written once for either (see [Swapping hop::lite and hop::simulator](#swapping-hoplite-and-hopsimulator), which also lists what still differs). Fixed capacity, no heap; its hot steps can be handed to platform code (6502 assembly in `examples/c64`)
 - **Web playground** — the example scenes in WebAssembly, to play with in a browser at [alan.fish/hop](https://alan.fish/hop/)
 - **Zero external dependencies** — only the C++ standard library
 
@@ -291,6 +291,62 @@ auto body = std::make_shared<solid<fixed16, fixed32>>();
 body->set_angular_velocity({fixed32{}, fixed32{}, fixed32::from_int(3)});
 ```
 
+## Swapping hop::lite and hop::simulator
+
+A game written against `hop::lite::world` can be built against a `hop::simulator` by changing the world's type, as long as it keeps to the calls the two share. `tests/test_lite_swap.cpp` runs one game on both and checks they agree:
+
+```cpp
+template <typename World> struct game {
+	typename World::solid_ptr floor, ball;
+	typename World::constraint_ptr leash;
+
+	void setup(World & w) {
+		floor = w.add_static_box(V(-20, -20, -1), V(20, 20, 0));
+		ball = w.add_body(rounded_box<double>::sphere(0.5), V(0, 0, 3), 1);
+		ball->set_restitution(0.5);
+		leash = w.add_anchor_rope(ball, V(0, 0, 6), 4);
+		w.set_gravity(V(0, 0, -4.9));
+	}
+	void tick(World & w) { w.update(1.0 / 60); }
+};
+
+game<hop::lite::world<double, 8, 4>> on_lite;
+game<hop::simulator<double, double>> on_hop;
+```
+
+### What the two share
+
+- **Bodies.** `add_body(rounded_box, position, mass, flags)` and `add_static_box(mins, maxs)`, with the flags `body_static`, `body_trigger` and `body_no_gravity` (`hop/body_flags.h`). lite gives a `lite::solid`, the world and the body's index; the simulator gives a `std::shared_ptr<hop::solid>`. Both are `World::solid_ptr`, both test false for no body, and both take `->get_position()`, `set_position`, `get_velocity`, `set_velocity`, `set_restitution` and `get_rounded_box`. The simulator gives a body lite's surface: restitution 1 combined by the minimum, and no friction. Its bodies have no inertia, so they don't spin, as in lite.
+- **Links.** `add_spring(a, b, rest, stiffness, damping)`, `add_anchor_spring(a, point, ...)`, `add_rope(a, b, length)` and `add_anchor_rope(a, point, length)`. lite gives a `lite::constraint`; the simulator a `std::shared_ptr<hop::constraint>`. Both are `World::constraint_ptr` and take `->get_type()` (compare with `World::constraint_type::rope`), `get_start_solid`, `get_end_solid` (none for a link to a fixed point), `get_end_point`, `get_rest_length`, `get_spring_constant` and `get_damping_constant`.
+- **Gravity and stepping.** `set_gravity`, `get_gravity` and `update(dt)`. Both default to 9.81 m/s² down z.
+- **Level geometry.** `set_traceable(&level)`: one `simple_traceable` serves both. The simulator makes a static solid of it, with lite's surface; `traceable_solid()` names it in both (`->set_restitution(e)` sets the level's).
+- **Traces.** `trace_solid(hit, mover, seg)`, with a body of the world as the mover, leaving itself out, and `trace_segment(hit, seg, ignore)` for a point: each fills a `simple_trace_hit` and gives the solid it met, `traceable_solid()` for the level, or none. Test what it gives for none, not `hit.hit`: lite leaves `hit` as it was when it meets nothing.
+
+### What doesn't build against a simulator yet
+
+| lite | simulator |
+|---|---|
+| `w.gravity = g`, `micro_collision_threshold`, `max_sweeps` (public fields) | `set_gravity`; `simulator_config::micro_collision_threshold`, `max_collision_iterations` through `set_config` |
+| `set_hit_callback(fn, user)`: one function pointer for the world, called with the two bodies' indices, the closing speed and the normal | `solid::set_collision_callback`: a `std::function` on each solid, called with a `collision` (`collider`, `collidee`, `normal`, `velocity`, ...), on an impact and not again while that contact lasts |
+| `touched(t, b)` and `overlaps(a, b)`: what a trigger touched | Nothing yet. A `body_trigger` body only collides with nothing. hop's own way to tag zones is `trigger_scope`, which marks the collisions of a body that does collide |
+| `trace_solid(hit, shape, seg, ignore)`: a bare `rounded_box` as the mover, not a body | A body as the mover, `trace_solid(hit, mover, seg)`, or hop's own `trace_solid(collision, solid *, seg, query)` |
+| Bodies and links by index: `body_count`, `get_position(i)`, `set_velocity(i, v)`, `get_shape(i)`, `get_solid(i)`, `link_count`, `link_body_a(l)`, `link_end(l)`, `get_constraint(l)` ... and `none` and `traceable_hit` | `get_solids()` and `get_constraints()`, and the solids and constraints themselves |
+| A `lite::solid` or `lite::constraint` converts to its `uint8_t` index, so a game can keep bodies as bytes | A `shared_ptr` doesn't: keep it as the `solid_ptr` |
+| `lite::world<T, MaxBodies, MaxLinks, HasTraceable>` | `simulator<T, Q>` |
+| A rounded box with two or more half extents and a radius (a rounded cube) | No such shape: `add_body` gives no body (nullptr) for one. A sphere, a box and a capsule along an axis are made exactly |
+
+### What builds but behaves differently
+
+- **The solver.** lite moves each body in turn, sweeping and bouncing (leapfrog); hop solves contacts together, with manifolds, and lets still bodies sleep. Scenes come out close, not bit for bit: in the test a crate settles at 0.500 in lite and 0.501 in hop.
+- **Ropes.** lite's is a hard length limit; hop's is a stiff spring that pulls only when stretched. Without a stiffness of its own, `add_rope` gets 400 times the reduced mass of its ends (20 rad/s) and a tenth of critical damping: a body hanging still on one sits 2.5 cm lower than in lite, a two-body chain's lower body about 10 cm lower, and a rope snapped taut fast comes back at about 3/4 of its speed. So the ball in the example above, dropped a metre onto the end of its rope, comes to rest on hop's within seconds, where on lite's (which snaps back elastically, whatever the body's restitution) it is still bouncing between 2.0 and 3.0 after 25 s. Without the damping a chain swayed on in hop where lite's holds still. These are tuned for small ticks: at 1/60 s and 1/20 s a chain settles, at lite's 100 ms ticks the default rope blows up. There, pass a lower stiffness or tick hop more often. In `fixed8` the default is held to what the type can hold, about 127. Both are worked out from the masses when the rope is made.
+- **A static body's velocity.** In lite it is only what bounces off the body see, and the game moves the body itself; hop moves an infinite-mass body by its velocity, so a lift the game moves too would move twice.
+- **When the world is full.** lite's `add_body` and links give none past the world's capacity; the simulator's never run out.
+- **Reading a body.** lite's getters return a copy (x, y and z are in three arrays), hop's a reference into the solid. `const auto & p = b->get_position()` works with both, but in lite `p` is where the body was, not where it is after the next update.
+
+### The other way
+
+lite is the subset. A game that uses what only the simulator has (rotation, friction and materials, other shapes and compounds, local anchors, rigid joints and the constraints' setters, `remove_solid`, scopes, managers) won't build against lite.
+
 ## Web Playground
 
 **Try it in your browser: [alan.fish/hop](https://alan.fish/hop/).** Pull planks out of a tower, throw balls into a pile, and run any scene in floating or fixed point. The scenes are those in `examples/scenes.h`, run by hop compiled to WebAssembly and drawn with three.js.
@@ -361,6 +417,7 @@ include/hop/
   fixed32.h              # 32.32 fixed-point type
   scalar_traits.h        # scalar_traits for float, double and each fixed-point type
   lite.h                 # hop::lite, the translation-only simulator for 8-bit targets (not in hop.h)
+  body_flags.h           # body_static, body_trigger, body_no_gravity: add_body's flags, lite's and the simulator's
   simulator.h            # physics simulation loop
   solid.h                # dynamic/static physics body
   shape.h                # collision geometry (box, sphere, capsule, convex)

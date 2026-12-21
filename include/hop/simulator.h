@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <hop/body_flags.h>
 #include <hop/collide.h>
 #include <hop/collision.h>
 #include <hop/constraint.h>
@@ -13,6 +14,7 @@
 #include <hop/math/project.h>
 #include <hop/math/wide.h>
 #include <hop/solid.h>
+#include <hop/traceables/simple_traceable_adapter.h>
 #include <type_traits>
 #include <vector>
 
@@ -144,6 +146,9 @@ public:
 	using scalar_type = T;   // positions, velocities, masses: needs range
 	using rotation_type = Q; // orientation (quat, matrix) and angular velocity: needs fraction bits
 	using solid_class = solid<T, Q>;
+	using solid_ptr = std::shared_ptr<solid<T, Q>>; // what add_body gives
+	using constraint_ptr = typename constraint<T, Q>::ptr; // what add_spring and the rest give
+	using constraint_type = typename constraint<T, Q>::type; // spring, rope or rigid
 	using shape_class = shape<T, Q>;
 	using constraint_class = constraint<T, Q>;
 
@@ -264,6 +269,175 @@ public:
 	}
 
 	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
+
+	// The level, as hop::lite::world::set_traceable gives it: static geometry, here a static solid
+	// holding it (make_traceable), with a lite body's surface. Traces name it traceable_solid().
+	// nullptr takes it away. The simulator keeps the pointer: t must outlive it, or be cleared.
+	void set_traceable(simple_traceable<T> * t) {
+		if (traceable_solid_)
+			remove_solid(traceable_solid_);
+		traceable_solid_ = nullptr;
+		if (!t)
+			return;
+		auto s = std::make_shared<solid<T, Q>>();
+		s->add_shape(std::make_shared<shape<T, Q>>(make_traceable<Q>(t)));
+		s->set_infinite_mass();
+		s->set_coefficient_of_gravity(T {});
+		s->set_material(lite_material());
+		add_solid(s);
+		traceable_solid_ = std::move(s);
+	}
+	// The solid set_traceable made, or none: what a trace that met the level gives.
+	const solid_ptr & traceable_solid() const { return traceable_solid_; }
+
+	// Traces as hop::lite::world's, so a game's build against either. What mover, a solid of the
+	// simulator, would meet moving from seg.origin along seg.direction, leaving itself out; or a
+	// point, leaving out ignore. The solid met (traceable_solid() for the level), or none; the
+	// hit into hit. (A hit on geometry a manager gives, which has no solid, gives none.)
+	solid_ptr trace_solid(simple_trace_hit<T> & hit, const solid_ptr & mover, const segment<T> & seg) {
+		collision<T, Q> c;
+		trace_solid(c, mover.get(), seg);
+		return to_trace_hit(hit, c);
+	}
+	solid_ptr trace_segment(simple_trace_hit<T> & hit, const segment<T> & seg, const solid_ptr & ignore = nullptr) {
+		collision<T, Q> c;
+		trace_segment(c, seg, default_trace_query, ignore.get());
+		return to_trace_hit(hit, c);
+	}
+
+private:
+	// A hop::lite body's surface: restitution 1, combined by the minimum, and no friction.
+	static material<T> lite_material() {
+		material<T> m;
+		m.restitution = tr::one();
+		m.combine = restitution_combine::minimum;
+		m.static_friction = m.dynamic_friction = T {};
+		return m;
+	}
+	// A collision as a lite trace's hit, and the solid it met. weak_from_this, as lock() doesn't
+	// throw: a build without exceptions needn't bring bad_weak_ptr.
+	static solid_ptr to_trace_hit(simple_trace_hit<T> & hit, const collision<T, Q> & c) {
+		hit = simple_trace_hit<T> {};
+		if (c.time >= tr::one())
+			return nullptr;
+		hit.hit = true;
+		hit.time = c.time;
+		hit.normal = c.normal;
+		hit.depth = c.depth;
+		hit.user_id = c.user_id;
+		return c.collider ? c.collider->weak_from_this().lock() : nullptr;
+	}
+
+	constraint_ptr add_link(constraint_ptr c, constraint_type type, T rest_length, T stiffness, T damping) {
+		if (type == constraint_type::rope && stiffness <= T {})
+			rope_defaults(stiffness, damping, c->get_start_solid(), c->get_end_solid());
+		c->set_type(type);
+		c->set_rest_length(rest_length);
+		c->set_spring_constant(stiffness);
+		c->set_damping_constant(damping);
+		add_constraint(c);
+		return c;
+	}
+	// See add_rope: with m the reduced mass of its ends and ω = 20 rad/s, stiffness ω²·m and
+	// damping 2·ζ·ω·m, ζ = 0.1: so the damping is a hundredth of the stiffness. In fixed point
+	// the stiffness is held to what T holds (fixed8's ~127: ω² alone doesn't fit), worked out
+	// so that no step overflows: ω²/w fits when w·(cap/ω²) ≥ 1, and then ω/w does too.
+	static void rope_defaults(T & stiffness, T & damping, const solid<T, Q> * a, const solid<T, Q> * b) {
+		const T omega = tr::from_int(20);
+		T w = (a ? a->inv_mass_ : T {}) + (b ? b->inv_mass_ : T {});
+		if (w <= T {})
+			w = tr::one(); // both ends immovable: nothing for it to do
+		bool fits = true;
+		if constexpr (is_fixed_scalar_v<T>)
+			fits = w * (tr::default_max_position_component() / omega / omega) >= tr::one();
+		stiffness = fits ? (omega / w) * omega : tr::default_max_position_component();
+		damping = stiffness / tr::from_int(100);
+	}
+
+public:
+
+	// A body made and added in one call, as hop::lite::world::add_body makes one, so a game
+	// written for lite builds against a simulator: shape c centred on position, mass ≤ 0 or
+	// body_static for an immovable body, body_no_gravity for one gravity doesn't pull, and
+	// body_trigger for one that collides with nothing (nor moves). It gets lite's surface
+	// too: restitution 1 (set_restitution), combined by the minimum, and no friction.
+	//
+	// A sphere, a box or a capsule along an axis is a shape hop has; a rounded box with more
+	// than one half extent (a rounded cube, say) isn't, and gives no body (nullptr).
+	//
+	// What differs from a lite body: an immovable body given a velocity is moved by it here
+	// (a lift); in lite the game moves it, and the velocity is only what bounces off it see.
+	// A trigger here is only a body that collides with nothing: lite's touched() and
+	// overlaps() have no counterpart yet.
+	solid_ptr add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		using shape_ptr = typename shape<T, Q>::ptr;
+		const T zero {};
+		const int axes = (c.half.x != zero) + (c.half.y != zero) + (c.half.z != zero);
+		shape_ptr sh;
+		if (axes == 0) {
+			sh = std::make_shared<shape<T, Q>>(sphere<T>(c.radius));
+		} else if (c.radius == zero) {
+			vec3<T> lo;
+			neg(lo, c.half);
+			sh = std::make_shared<shape<T, Q>>(aa_box<T>(lo, c.half));
+		} else if (axes == 1) {
+			vec3<T> origin, direction;
+			neg(origin, c.half);
+			add(direction, c.half, c.half);
+			sh = std::make_shared<shape<T, Q>>(capsule<T>(origin, direction, c.radius));
+		} else {
+			return nullptr;
+		}
+		auto s = std::make_shared<solid<T, Q>>();
+		s->add_shape(std::move(sh));
+		s->set_position(position);
+		// Immovable is infinite mass and no gravity: gravity would move it (as a lift's velocity).
+		const bool immovable = mass <= zero || (flags & (body_static | body_trigger));
+		if (immovable)
+			s->set_infinite_mass();
+		else
+			s->set_mass(mass);
+		s->set_material(lite_material());
+		if (immovable || (flags & body_no_gravity))
+			s->set_coefficient_of_gravity(zero);
+		if (flags & body_trigger) {
+			s->set_collision_scope(0);
+			s->set_collide_with_scope(0);
+		}
+		add_solid(s);
+		return s;
+	}
+	// An immovable box spanning [mins, maxs], as hop::lite::world::add_static_box.
+	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
+		rounded_box<T> c;
+		vec3<T> centre;
+		to_rounded_box(c, centre, aa_box<T>(mins, maxs));
+		return add_body(c, centre, T {}, body_static);
+	}
+
+	// Links made and added in one call, as hop::lite::world makes them: between two bodies'
+	// centres, or from one's centre to a fixed point. A spring is the same law in both
+	// (stiffness·stretch, plus damping times the ends' relative speed, along the link).
+	//
+	// A rope is not: lite's is a hard length limit, and hop's a stiff spring that pulls only
+	// when stretched. Unless a stiffness is given, it gets the one that sets its ends bouncing
+	// on it at 20 rad/s (so a body hanging still on one stretches it g/400, 2.5 cm, and a tick
+	// of 1/60 s is a sixth of the swing's period), and a tenth of critical damping: without it
+	// a chain of them sways on for good where lite's holds still; with it a fast snap taut
+	// still comes back at 3/4 of its speed. Worked out from the masses now: one changed later
+	// keeps them. A stiffness given comes with the damping given, none unless one is.
+	constraint_ptr add_spring(const solid_ptr & a, const solid_ptr & b, T rest_length, T stiffness, T damping = T {}) {
+		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint_type::spring, rest_length, stiffness, damping);
+	}
+	constraint_ptr add_anchor_spring(const solid_ptr & a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
+		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint_type::spring, rest_length, stiffness, damping);
+	}
+	constraint_ptr add_rope(const solid_ptr & a, const solid_ptr & b, T length, T stiffness = T {}, T damping = T {}) {
+		return add_link(std::make_shared<constraint<T, Q>>(a, b), constraint_type::rope, length, stiffness, damping);
+	}
+	constraint_ptr add_anchor_rope(const solid_ptr & a, const vec3<T> & anchor, T length, T stiffness = T {}, T damping = T {}) {
+		return add_link(std::make_shared<constraint<T, Q>>(a, anchor), constraint_type::rope, length, stiffness, damping);
+	}
 
 	// Constraint management
 	//
@@ -787,6 +961,7 @@ private:
 	std::vector<collision<T, Q>> collisions_;
 	int num_collisions_ = 0;
 	std::vector<std::shared_ptr<solid<T, Q>>> solids_;
+	solid_ptr traceable_solid_; // set_traceable's
 	std::vector<typename constraint<T, Q>::ptr> constraints_;
 	std::vector<solid<T, Q> *> spacial_collection_;
 	int num_spacial_collection_ = 0;

@@ -111,31 +111,7 @@ public:
 
 private:
 	// One unturned sphere, box or axis-aligned capsule exactly; otherwise the bound.
-	static void mover_shape(rounded_box<T> & c, vec3<T> & centre, solid<T, Q> * s) {
-		const auto & shapes = s->get_shapes();
-		if (shapes.size() == 1 && !s->is_oriented() && !shapes[0]->is_rotated()) {
-			const auto & sh = *shapes[0];
-			switch (sh.get_type()) {
-			case shape_type::sphere:
-				if (to_rounded_box(c, centre, sh.get_sphere()))
-					return;
-				break;
-			case shape_type::box:
-				if (to_rounded_box(c, centre, sh.get_box()))
-					return;
-				break;
-			case shape_type::capsule:
-				if (to_rounded_box(c, centre, sh.get_capsule()))
-					return;
-				break;
-			default:
-				break;
-			}
-		}
-		aa_box<T> b;
-		s->get_bound_about_position(b);
-		to_rounded_box(c, centre, b);
-	}
+	static void mover_shape(rounded_box<T> & c, vec3<T> & centre, solid<T, Q> * s) { s->get_rounded_box(c, centre); }
 
 	static void point_at(vec3<T> & p, const segment<T> & seg, T t) {
 		mul(p, seg.direction, t);

@@ -42,6 +42,7 @@
 #include <hop/math/aa_box.h>
 #include <hop/math/segment.h>
 #include <hop/traceables/simple_traceable.h>
+#include <hop/body_flags.h>
 
 // Tells the compiler a body or link index stays within capacity: on the 6502 that
 // lets an array of 4-byte values be read with one indexed load instead of pointer
@@ -80,11 +81,11 @@ template <typename T> using sweep_hit = hop::simple_sweep_hit<T>;
 template <typename T> using trace_hit = hop::simple_trace_hit<T>;
 template <typename T> using traceable = hop::simple_traceable<T>;
 
-enum body_flags : uint8_t {
-	body_static = 1,     // never moved by update; infinite mass (see world::set_velocity)
-	body_trigger = 2,    // never collides; world::touched() and overlaps() say what it touches
-	body_no_gravity = 4, // gravity doesn't act on it
-};
+// A body's flags are hop's (hop/body_flags.h), which a hop::simulator's add_body takes too.
+using hop::body_flags;
+using hop::body_static;
+using hop::body_trigger;
+using hop::body_no_gravity;
 
 enum class link_type : uint8_t {
 	spring, // pulls when stretched, pushes when compressed
@@ -418,12 +419,91 @@ protected:
 };
 } // namespace detail
 
+// A body of a world, as add_body gives it: the world and the body's index, whose methods
+// read and write the body's slots in the world's arrays. It stands where a hop::simulator
+// hands out a solid (a std::shared_ptr<hop::solid>), with the methods of hop::solid's that
+// lite has, under the same names, and an operator-> to itself; so `b->set_velocity(v)` and
+// `if (!b)` read the same in a game written for either.
+//
+// Where they differ: the getters return a copy (lite keeps a body's x, y and z in three
+// arrays, so there is nothing to refer to), so a body's position read before an update is
+// where it was, not where it is. A body is never removed, so a solid stays good as long as
+// its world. It converts to the body's index, so it goes wherever one does: the world's
+// own get_position(i) and the like, add_spring, a game's uint8_t.
+//
+// Copied about, it is a pointer and a byte; it compiles away where it is only passed to
+// something inlined. On the 6502, keep a body as its index, and make a solid of it
+// (world::get_solid) where its methods are wanted.
+template <typename World> class solid {
+public:
+	using scalar_type = typename World::scalar_type;
+
+	// No body: as a null std::shared_ptr. Its index is World::none.
+	solid() = default;
+	solid(World * w, uint8_t i) : w_(w), i_(i) {}
+
+	explicit operator bool() const { return i_ != World::none; }
+	operator uint8_t() const { return i_; }
+	// A solid is its own pointer: b->get_position() as for a hop::solid's shared_ptr.
+	const solid * operator->() const { return this; }
+
+	vec3<scalar_type> get_position() const { return w_->get_position(i_); }
+	void set_position(const vec3<scalar_type> & p) const { w_->set_position(i_, p); }
+	vec3<scalar_type> get_velocity() const { return w_->get_velocity(i_); }
+	void set_velocity(const vec3<scalar_type> & v) const { w_->set_velocity(i_, v); }
+	void set_restitution(scalar_type e) const { w_->set_restitution(i_, e); }
+	rounded_box<scalar_type> get_rounded_box() const { return w_->get_shape(i_); }
+
+private:
+	World * w_ = nullptr;
+	uint8_t i_ = World::none;
+};
+
+// A link of a world, as add_spring and the rest give it: the world and the link's index, as
+// a lite::solid is a body's. It stands where a hop::simulator hands out a constraint (a
+// std::shared_ptr<hop::constraint>), with the methods of hop::constraint's that lite has,
+// under the same names, and an operator-> to itself. It converts to the link's index.
+template <typename World> class constraint {
+public:
+	using scalar_type = typename World::scalar_type;
+	using type = link_type; // hop::constraint::type's counterpart: spring or rope
+
+	// No link: as a null std::shared_ptr. Its index is World::none.
+	constraint() = default;
+	constraint(World * w, uint8_t l) : w_(w), l_(l) {}
+
+	explicit operator bool() const { return l_ != World::none; }
+	operator uint8_t() const { return l_; }
+	const constraint * operator->() const { return this; }
+
+	type get_type() const { return w_->get_link_type(l_); }
+	lite::solid<World> get_start_solid() const { return w_->get_solid(w_->link_body_a(l_)); }
+	// No body (an empty solid) for a link to a fixed point, as hop's nullptr.
+	lite::solid<World> get_end_solid() const { return w_->get_solid(w_->link_body_b(l_)); }
+	// The fixed point a link to one ends at; zero for a link between bodies, as in hop.
+	vec3<scalar_type> get_end_point() const { return w_->link_anchor(l_); }
+	scalar_type get_rest_length() const { return w_->link_rest_length(l_); }
+	scalar_type get_spring_constant() const { return w_->link_stiffness(l_); }
+	scalar_type get_damping_constant() const { return w_->link_damping(l_); }
+
+private:
+	World * w_ = nullptr;
+	uint8_t l_ = World::none;
+};
+
 // HasTraceable: the world can be given a traceable (set_traceable). Without one a world
 // has no trace of it, so a 6502 build pays nothing for it.
 template <typename T, int MaxBodies = 16, int MaxLinks = 8, bool HasTraceable = false>
 class world : public detail::traceable_slot<T, HasTraceable> {
 public:
 	using tr = scalar_traits<T>;
+	using scalar_type = T;
+	// What add_body gives: a body (see lite::solid). hop::simulator::solid_ptr's counterpart.
+	using solid_ptr = lite::solid<world>;
+	// What add_spring and the rest give: a link (see lite::constraint). hop::simulator::
+	// constraint_ptr's counterpart.
+	using constraint_ptr = lite::constraint<world>;
+	using constraint_type = link_type; // hop::simulator::constraint_type's counterpart
 	static constexpr uint8_t none = 0xFF;
 	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
 	// and as the hit callback's b. It has a body's slot past the last, a static one, so a
@@ -443,8 +523,14 @@ public:
 		}
 	}
 
-	// Settings, all public: set them before the first update.
+	// Settings, all public: set them before the first update, or gravity through set_gravity.
 	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
+	// Gravity, at any time: from the next update. hop::simulator's set_gravity.
+	void set_gravity(const vec3<T> & g) {
+		gravity = g;
+		accel_valid_ = false;
+	}
+	const vec3<T> & get_gravity() const { return gravity; }
 	// Closing speeds at or below this get no restitution bounce (as hop's
 	// micro_collision_threshold): a resting body settles instead of chattering.
 	T micro_collision_threshold = tr::one();
@@ -453,10 +539,11 @@ public:
 
 	// Bodies -------------------------------------------------------------------------
 
-	// mass ≤ 0 (or body_static) makes the body immovable.
-	uint8_t add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
+	// mass ≤ 0 (or body_static) makes the body immovable. No body (an empty solid, whose
+	// index is none) when the world is full.
+	solid_ptr add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
 		if (count_ >= MaxBodies)
-			return none;
+			return {};
 		const uint8_t i = count_++;
 		accel_valid_ = false;
 		px_[i] = position.x;
@@ -479,19 +566,19 @@ public:
 		touched_[i] = 0;
 		if (flags & body_trigger)
 			++trigger_count_;
-		return i;
+		return { this, i };
 	}
 	// An immovable box spanning [mins, maxs].
-	uint8_t add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
-		vec3<T> c, h;
-		add(c, mins, maxs);
-		mul(c, tr::half());
-		sub(h, maxs, mins);
-		mul(h, tr::half());
-		return add_body(rounded_box<T>::box(h), c, T {}, body_static);
+	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
+		rounded_box<T> c;
+		vec3<T> centre;
+		to_rounded_box(c, centre, aa_box<T>(mins, maxs));
+		return add_body(c, centre, T {}, body_static);
 	}
 
 	int body_count() const { return count_; }
+	// Body i, as add_body gave it.
+	solid_ptr get_solid(uint8_t i) { return { this, i }; }
 	vec3<T> get_position(uint8_t i) const { return { px_[i], py_[i], pz_[i] }; }
 	vec3<T> get_velocity(uint8_t i) const { return { vx_[i], vy_[i], vz_[i] }; }
 	rounded_box<T> get_shape(uint8_t i) const { return { vec3<T>(hx_[i], hy_[i], hz_[i]), r_[i] }; }
@@ -517,28 +604,36 @@ public:
 
 	// A spring between two bodies' centers: force stiffness·(length − rest_length)
 	// along it, plus damping times the ends' relative velocity.
-	uint8_t add_spring(uint8_t a, uint8_t b, T rest_length, T stiffness, T damping = T {}) {
-		return add_link_impl(link_type::spring, a, b, vec3<T>(), rest_length, stiffness, damping);
+	// Each gives the link (a lite::constraint), or none when the world has no room for it.
+	constraint_ptr add_spring(uint8_t a, uint8_t b, T rest_length, T stiffness, T damping = T {}) {
+		return get_constraint(add_link_impl(link_type::spring, a, b, vec3<T>(), rest_length, stiffness, damping));
 	}
 	// A spring from a body's center to a fixed world point.
-	uint8_t add_anchor_spring(uint8_t a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
-		return add_link_impl(link_type::spring, a, none, anchor, rest_length, stiffness, damping);
+	constraint_ptr add_anchor_spring(uint8_t a, const vec3<T> & anchor, T rest_length, T stiffness, T damping = T {}) {
+		return get_constraint(add_link_impl(link_type::spring, a, none, anchor, rest_length, stiffness, damping));
 	}
 	// A rope between two bodies' centers. Pulled taut faster than the micro collision
 	// threshold it snaps back elastically; slower, it just holds.
-	uint8_t add_rope(uint8_t a, uint8_t b, T length) { return add_link_impl(link_type::rope, a, b, vec3<T>(), length, T {}, T {}); }
-	// A rope from a body's center to a fixed world point.
-	uint8_t add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length) {
-		return add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {});
+	constraint_ptr add_rope(uint8_t a, uint8_t b, T length) {
+		return get_constraint(add_link_impl(link_type::rope, a, b, vec3<T>(), length, T {}, T {}));
 	}
+	// A rope from a body's center to a fixed world point.
+	constraint_ptr add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length) {
+		return get_constraint(add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {}));
+	}
+	// Link l, as add_spring or the rest gave it; none gives none.
+	constraint_ptr get_constraint(uint8_t l) { return { this, l }; }
 	int link_count() const { return link_count_; }
 	uint8_t link_body_a(uint8_t l) const { return la_[l]; }
 	uint8_t link_body_b(uint8_t l) const { return lb_[l]; }
 	link_type get_link_type(uint8_t l) const { return ltype_[l]; }
 	T link_rest_length(uint8_t l) const { return lrest_[l]; }
 	T link_stiffness(uint8_t l) const { return lk_[l]; }
+	T link_damping(uint8_t l) const { return ldamp_[l]; }
+	// The fixed point a link to one ends at; zero for a link between bodies.
+	vec3<T> link_anchor(uint8_t l) const { return { lax_[l], lay_[l], laz_[l] }; }
 	// The link's far end: body b's center, or the anchor point.
-	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? vec3<T>(lax_[l], lay_[l], laz_[l]) : get_position(lb_[l]); }
+	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? link_anchor(l) : get_position(lb_[l]); }
 
 	void set_hit_callback(hit_callback<T> cb, void * user) {
 		hit_cb_ = cb;
@@ -561,20 +656,29 @@ public:
 	// Queries ------------------------------------------------------------------------
 
 	// What a body of shape c meets moving from seg.origin along seg.direction, as a body's own
-	// sweep would: the nearest body's index, traceable_hit, or none; the hit into result.
-	// Triggers and `ignore` are left out, so a body can trace its own move. As in a body's
-	// sweep, something it starts in contact with and moves away from doesn't stop it.
+	// sweep would: the nearest body (its index is traceable_hit for the traceable), or none; the
+	// hit into result, which is left as it was when there is none. Triggers and `ignore` are
+	// left out, so a body can trace its own move. As in a body's sweep, something it starts in
+	// contact with and moves away from doesn't stop it.
+	HOP_LITE_COLD solid_ptr trace_solid(trace_hit<T> & result,
+	                                    const rounded_box<T> & c,
+	                                    const segment<T> & seg,
+	                                    uint8_t ignore = none) {
+		return get_solid(trace<false>(result, c, seg, ignore));
+	}
+	// The same for a body of the world as the mover, its shape, leaving itself out:
 	// hop::simulator::trace_solid's counterpart.
-	HOP_LITE_COLD uint8_t trace_solid(trace_hit<T> & result,
-	                                  const rounded_box<T> & c,
-	                                  const segment<T> & seg,
-	                                  uint8_t ignore = none) {
-		return trace<false>(result, c, seg, ignore);
+	solid_ptr trace_solid(trace_hit<T> & result, solid_ptr mover, const segment<T> & seg) {
+		return trace_solid(result, get_shape(mover), seg, mover);
 	}
 	// The same for a point: hop::simulator::trace_segment's counterpart.
-	HOP_LITE_COLD uint8_t trace_segment(trace_hit<T> & result, const segment<T> & seg, uint8_t ignore = none) {
-		return trace<true>(result, rounded_box<T> {}, seg, ignore);
+	HOP_LITE_COLD solid_ptr trace_segment(trace_hit<T> & result, const segment<T> & seg, uint8_t ignore = none) {
+		return get_solid(trace<true>(result, rounded_box<T> {}, seg, ignore));
 	}
+	// What a trace that met the traceable gives (hop::simulator::traceable_solid's counterpart):
+	// a solid of index traceable_hit, which has a velocity, restitution and flags, but no
+	// position or shape.
+	solid_ptr traceable_solid() { return { this, traceable_hit }; }
 
 	// Simulation ---------------------------------------------------------------------
 

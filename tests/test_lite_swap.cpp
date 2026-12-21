@@ -1,0 +1,208 @@
+// One game, two engines: code written against hop::lite::world's add_body, its solids, its
+// links, set_gravity, its level and its traces builds unchanged against a hop::simulator, and the scene comes out
+// the same in both.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <hop/hop.h>
+#include <hop/lite.h>
+#include <hop/traceables/simple_traceable.h>
+
+using namespace hop;
+using V = vec3<double>;
+using RB = rounded_box<double>;
+
+static int failures = 0;
+#define CHECK(c)                                                       \
+	do {                                                               \
+		if (!(c)) {                                                    \
+			std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #c); \
+			++failures;                                                \
+		}                                                              \
+	} while (0)
+
+// The game: only what the two share. World is a lite::world or a hop::simulator.
+template <typename World> struct game {
+	typename World::solid_ptr floor, ball, crate, pill, ghost;
+
+	void setup(World & w) {
+		floor = w.add_static_box(V(-20, -20, -1), V(20, 20, 0));
+		ball = w.add_body(RB::sphere(0.5), V(0, 0, 3), 1);
+		crate = w.add_body(RB::box(V(0.5, 0.5, 0.5)), V(4, 0, 2), 2);
+		pill = w.add_body(RB::capsule(2, 0.5, 0.25), V(-4, 0, 2), 1, body_no_gravity);
+		ghost = w.add_body(RB::sphere(1), V(0, 0, 0.5), 0, body_trigger);
+		ball->set_restitution(0.5);
+		crate->set_restitution(0);
+		pill->set_velocity(V(1, 0, 0));
+	}
+	void run(World & w, double seconds) {
+		for (int i = 0; i < int(seconds / 0.05 + 0.5); ++i)
+			w.update(0.05);
+	}
+};
+
+template <typename World> static void check_scene(World & w, const char * name) {
+	game<World> g;
+	g.setup(w);
+	// Every body exists, the floor too: in lite it is index 0, which must still be a body.
+	CHECK(g.floor && g.ball && g.crate && g.pill && g.ghost);
+	CHECK(!!g.floor);
+	g.run(w, 5);
+	const V b = g.ball->get_position(), c = g.crate->get_position(), p = g.pill->get_position();
+	std::printf("  %-9s ball (%.3f %.3f %.3f)  crate (%.3f %.3f %.3f)  pill (%.3f %.3f %.3f)\n", name, b.x, b.y, b.z, c.x, c.y, c.z, p.x,
+	            p.y, p.z);
+	// The ball fell through the trigger and settled on the floor; so did the crate. The pill,
+	// without gravity, coasted 5 m.
+	CHECK(std::fabs(b.z - 0.5) < 0.02 && std::fabs(b.x) < 1e-6);
+	CHECK(std::fabs(c.z - 0.5) < 0.02);
+	CHECK(std::fabs(p.x - 1) < 0.01 && std::fabs(p.z - 2) < 1e-6);
+	CHECK(std::fabs(g.ghost->get_position().z - 0.5) < 1e-9); // a trigger doesn't move
+	// The shapes read back as made.
+	const RB pr = g.pill->get_rounded_box();
+	CHECK(pr.half.x == 0 && pr.half.y == 0 && std::fabs(pr.half.z - 0.5) < 1e-12 && std::fabs(pr.radius - 0.25) < 1e-12);
+	const RB fr = g.floor->get_rounded_box();
+	CHECK(std::fabs(fr.half.x - 20) < 1e-12 && std::fabs(fr.half.z - 0.5) < 1e-12 && fr.radius == 0);
+}
+
+// Links and gravity: the same calls, and the same rest positions (a rope a little longer in
+// hop, whose rope is a stiff spring and lite's a hard limit).
+template <typename World> static void check_links(World & w, const char * name) {
+	const auto bob = w.add_body(RB::sphere(0.25), V(0, 0, 8), 1);
+	const auto top = w.add_body(RB::sphere(0.25), V(5, 0, 8), 1);
+	const auto low = w.add_body(RB::sphere(0.25), V(5, 0, 6), 1);
+	const auto spring = w.add_anchor_spring(bob, V(0, 0, 10), 1, 50, 4);
+	const auto rope = w.add_anchor_rope(top, V(5, 0, 10), 2);
+	const auto tie = w.add_rope(top, low, 2);
+	CHECK(spring && rope && tie);
+	CHECK(spring->get_type() == World::constraint_type::spring && rope->get_type() == World::constraint_type::rope);
+	CHECK(spring->get_start_solid()->get_position().x == 0 && !spring->get_end_solid());
+	CHECK(spring->get_end_point().z == 10 && tie->get_end_solid()->get_position().z == 6);
+	CHECK(spring->get_rest_length() == 1 && spring->get_spring_constant() == 50 && spring->get_damping_constant() == 4);
+	CHECK(rope->get_rest_length() == 2);
+
+	auto run = [&](double seconds) {
+		for (int i = 0; i < int(seconds * 60 + 0.5); ++i)
+			w.update(1.0 / 60);
+	};
+	run(10);
+	const double b1 = bob->get_position().z, t1 = top->get_position().z, l1 = low->get_position().z;
+	w.set_gravity(V(0, 0, -4.905)); // half
+	CHECK(w.get_gravity().z == -4.905);
+	run(10);
+	const double b2 = bob->get_position().z, t2 = top->get_position().z, l2 = low->get_position().z;
+	std::printf("  %-9s spring bob %.3f -> %.3f   rope top %.3f -> %.3f, low %.3f -> %.3f\n", name, b1, b2, t1, t2, l1, l2);
+	// The spring hangs its rest length and mg/k below the anchor, at either gravity.
+	CHECK(std::fabs(b1 - (9 - 9.81 / 50)) < 0.01);
+	CHECK(std::fabs(b2 - (9 - 4.905 / 50)) < 0.01);
+	// The ropes hang their lengths below, give or take hop's stretch.
+	CHECK(std::fabs(t1 - 8) < 0.06 && std::fabs(l1 - 6) < 0.12);
+	CHECK(std::fabs(t2 - 8) < 0.06 && std::fabs(l2 - 6) < 0.12);
+}
+
+// The level and traces: one simple_traceable, a floor at z = 0, given and traced alike.
+struct floor_level : simple_traceable<double> {
+	void get_bound(aa_box<double> & b) override { b = aa_box<double>(V(-100, -100, -10), V(100, 100, 0)); }
+	void trace_segment(simple_trace_hit<double> & r, const segment<double> & s) override { sweep(r, s, 0); }
+	void trace_solid(simple_trace_hit<double> & r, const rounded_box<double> & c, const segment<double> & s) override {
+		sweep(r, s, c.half.z + c.radius);
+	}
+	static void sweep(simple_trace_hit<double> & r, const segment<double> & s, double reach) {
+		r = {};
+		const double z0 = s.origin.z - reach;
+		if (s.direction.z >= 0 || z0 < 0 || z0 > -s.direction.z)
+			return;
+		r.hit = true;
+		r.time = z0 / -s.direction.z;
+		r.normal = V(0, 0, 1);
+		r.user_id = 7;
+	}
+};
+
+template <typename World> static void check_traces(World & w) {
+	floor_level level;
+	w.set_traceable(&level);
+	w.traceable_solid()->set_restitution(0.5);
+	const auto mover = w.add_body(RB::box(V(0.5, 0.5, 0.5)), V(0, 0, 3), 1, body_no_gravity);
+	const auto ball = w.add_body(RB::sphere(0.5), V(5, 0, 2), 1, body_no_gravity);
+	segment<double> seg;
+	simple_trace_hit<double> hit;
+
+	// The mover down onto the floor, leaving itself out: the level, halfway.
+	seg.origin = V(0, 0, 3);
+	seg.direction = V(0, 0, -5);
+	auto what = w.trace_solid(hit, mover, seg);
+	CHECK(what && what == w.traceable_solid());
+	CHECK(std::fabs(hit.time - 0.5) < 1e-6 && hit.normal.z == 1 && hit.user_id == 7);
+	// A point down onto the ball: the ball, a quarter of the way.
+	seg.origin = V(5, 0, 5);
+	seg.direction = V(0, 0, -10);
+	what = w.trace_segment(hit, seg);
+	CHECK(what && what == ball && !(what == w.traceable_solid()));
+	CHECK(std::fabs(hit.time - 0.25) < 1e-6);
+	// The same, leaving the ball out: the floor.
+	what = w.trace_segment(hit, seg, ball);
+	CHECK(what && what == w.traceable_solid() && std::fabs(hit.time - 0.5) < 1e-6);
+	// Up into nothing: none.
+	seg.direction = V(0, 0, 10);
+	CHECK(!w.trace_segment(hit, seg));
+	w.set_traceable(nullptr);
+}
+
+int main() {
+	std::printf("one game in both engines:\n");
+	lite::world<double, 8, 4> lw;
+	check_scene(lw, "lite");
+	simulator<double, double> sim;
+	check_scene(sim, "simulator");
+
+	std::printf("links and gravity in both engines:\n");
+	lite::world<double, 8, 4> lw2;
+	check_links(lw2, "lite");
+	simulator<double, double> sim2;
+	check_links(sim2, "simulator");
+
+	std::printf("the level and traces in both engines\n");
+	lite::world<double, 8, 4, true> lw3;
+	check_traces(lw3);
+	simulator<double, double> sim3;
+	check_traces(sim3);
+
+	// A rope's default stiffness fits in the type: fixed8 can't hold 400.
+	{
+		using F = fixed8;
+		using FV = vec3<F>;
+		simulator<F, F> s8;
+		const auto bob = s8.add_body(rounded_box<F>::sphere(F::from_milli(250)), FV(F {}, F {}, F::from_int(8)), F::from_int(1));
+		const auto r = s8.add_anchor_rope(bob, FV(F {}, F {}, F::from_int(10)), F::from_int(2));
+		CHECK(r->get_spring_constant() > F {} && r->get_spring_constant() <= scalar_traits<F>::default_max_position_component());
+		CHECK(r->get_damping_constant() > F {});
+		simulator<double, double> heavy;
+		const auto anvil = heavy.add_body(RB::sphere(0.25), V(0, 0, 8), 4);
+		CHECK(std::fabs(heavy.add_anchor_rope(anvil, V(0, 0, 10), 2)->get_spring_constant() - 1600) < 1e-9);
+	}
+
+	// A rounded box with two or more half extents is a lite body but no hop shape.
+	CHECK(lw.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
+	CHECK(!sim.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
+
+	// A lite solid is its index wherever one is taken, and none when the world is full.
+	lite::world<double, 2, 1> small;
+	const auto a = small.add_body(RB::sphere(1), V(0, 0, 0), 1);
+	const auto b = small.add_body(RB::sphere(1), V(3, 0, 0), 1);
+	CHECK(a == 0 && b == 1 && a && b);
+	const auto ab = small.add_spring(a, b, 3, 10);
+	CHECK(ab == 0 && ab && small.get_constraint(0)->get_rest_length() == 3);
+	CHECK(!small.add_rope(a, b, 3)); // one link only
+	CHECK(small.get_position(b).x == 3);
+	const uint8_t kept = b;
+	CHECK(small.get_solid(kept)->get_position().x == 3);
+	const auto full = small.add_body(RB::sphere(1), V(6, 0, 0), 1);
+	CHECK(!full && full == small.none);
+
+	if (failures) {
+		std::printf("%d check(s) failed.\n", failures);
+		return 1;
+	}
+	std::printf("All lite swap tests passed.\n");
+	return 0;
+}

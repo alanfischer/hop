@@ -4,6 +4,7 @@
 #include <functional>
 #include <hop/collision.h>
 #include <hop/math/quat.h>
+#include <hop/math/rounded_box.h>
 #include <hop/math/support.h>
 #include <hop/shape.h>
 #include <memory>
@@ -373,6 +374,8 @@ public:
 	// Surface response: restitution and friction (see hop::material).
 	void set_material(const material<T> & m) { material_ = m; }
 	const material<T> & get_material() const { return material_; }
+	// The material's restitution alone: a hop::lite body's one surface setting, under its name.
+	void set_restitution(T e) { material_.restitution = e; }
 	void set_coefficient_of_effective_drag(T c) { coefficient_of_effective_drag_ = c; }
 	T get_coefficient_of_effective_drag() const { return coefficient_of_effective_drag_; }
 	// How fast free spin bleeds away, as the fraction of ω removed per second: ω is
@@ -406,6 +409,34 @@ public:
 		activate();
 	}
 	const std::vector<typename shape<T, Q>::ptr> & get_shapes() const { return shapes_; }
+	// The body as a rounded box, and where its centre sits from the body's position: exactly
+	// for one unturned sphere, box or axis-aligned capsule (as simulator::add_body makes),
+	// otherwise the box of its bound. What a simple_traceable sweeps it as.
+	void get_rounded_box(rounded_box<T> & c, vec3<T> & centre) const {
+		if (shapes_.size() == 1 && !oriented_ && !shapes_[0]->is_rotated()) {
+			const shape<T, Q> & sh = *shapes_[0];
+			switch (sh.get_type()) {
+			case shape_type::sphere: to_rounded_box(c, centre, sh.get_sphere()); return;
+			case shape_type::box: to_rounded_box(c, centre, sh.get_box()); return;
+			case shape_type::capsule:
+				if (to_rounded_box(c, centre, sh.get_capsule()))
+					return;
+				break;
+			default: break;
+			}
+		}
+		aa_box<T> b;
+		get_bound_about_position(b);
+		to_rounded_box(c, centre, b);
+	}
+	// The same, for a body centred on its position, as a hop::lite body is (and under the name
+	// of lite::solid's).
+	rounded_box<T> get_rounded_box() const {
+		rounded_box<T> c;
+		vec3<T> centre;
+		get_rounded_box(c, centre);
+		return c;
+	}
 
 	// The pair-ordering key (see solve_id_); the manifold generator orders its two
 	// solids by it so the manifold is a function of the pair, not of who asked.
