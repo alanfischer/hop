@@ -293,7 +293,7 @@ body->set_angular_velocity({fixed32{}, fixed32{}, fixed32::from_int(3)});
 
 ## Swapping hop::lite and hop::simulator
 
-A game written against `hop::lite::simulator` can be built against a `hop::simulator` by changing the simulator's type, `hop::lite::simulator<T, MaxBodies, MaxLinks, HasTraceable>` to `hop::simulator<T, Q>`, as long as it keeps to the calls the two share. (lite's simulator was called `world`, which still works as a deprecated alias.) `tests/test_lite_swap.cpp` runs one game on both and checks they agree:
+A game written against `hop::lite::simulator` can be built against a `hop::simulator` by changing the simulator's type, `hop::lite::simulator<T, MaxBodies, MaxLinks, HasTraceable>` to `hop::simulator<T, Q>`, as long as it keeps to the calls the two share. `tests/test_lite_swap.cpp` runs one game on both and checks they agree:
 
 ```cpp
 template <typename Simulator> struct game {

@@ -4,7 +4,6 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include <type_traits>
 #include <hop/hop.h>
 #include <hop/lite.h>
 #include <hop/traceables/simple_traceable.h>
@@ -21,24 +20,6 @@ static int failures = 0;
 			++failures;                                                \
 		}                                                              \
 	} while (0)
-
-// lite's simulator was called world, and its arrays world_arrays: the old names still work,
-// deprecated.
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4996)
-#else
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-static_assert(std::is_same<lite::world<double, 8, 4, true>, lite::simulator<double, 8, 4, true>>::value, "world is simulator");
-static_assert(std::is_same<lite::world<double>, lite::simulator<double, 16, 8, false>>::value, "with its defaults");
-static_assert(std::is_same<lite::world_arrays, lite::simulator_arrays>::value, "world_arrays is simulator_arrays");
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#else
-#pragma GCC diagnostic pop
-#endif
 
 // The game: only what the two share. Simulator is a lite::simulator or a hop::simulator.
 template <typename Simulator> struct game {

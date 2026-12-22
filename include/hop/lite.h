@@ -382,10 +382,6 @@ using kick_job = basic_kick_job<int32_t>;
 using simulator_arrays8 = basic_simulator_arrays<int16_t>;
 using broadphase_job8 = basic_broadphase_job<int16_t>;
 using kick_job8 = basic_kick_job<int16_t>;
-// (The simulator was called world; hop's is a simulator, and the arrays were named for it.)
-template <typename R> using basic_world_arrays [[deprecated("use hop::lite::basic_simulator_arrays")]] = basic_simulator_arrays<R>;
-using world_arrays [[deprecated("use hop::lite::simulator_arrays")]] = simulator_arrays;
-using world_arrays8 [[deprecated("use hop::lite::simulator_arrays8")]] = simulator_arrays8;
 
 // The hooks a simulator of T calls, if any were defined for it.
 template <typename T> struct platform_steps {
@@ -1279,10 +1275,6 @@ private:
 	hit_callback<T> hit_cb_ = nullptr;
 	void * hit_user_ = nullptr;
 };
-
-// (It was called world. hop's is hop::simulator, so a game swaps one for the other by the type.)
-template <typename T, int MaxBodies = 16, int MaxLinks = 8, bool HasTraceable = false>
-using world [[deprecated("use hop::lite::simulator")]] = simulator<T, MaxBodies, MaxLinks, HasTraceable>;
 
 } // namespace lite
 } // namespace hop
