@@ -314,6 +314,7 @@ template <typename T> static void test_bounce_sizes() {
 	check(s.bola_a, bounce::bola_size);
 	check(s.bola_b, bounce::bola_size);
 	check(s.pad, bounce::pad_size);
+	assert(s.sim.get_position(s.pad) == bounce::mv<T>(bounce::pad_x, bounce::pad_y, bounce::pad_z));
 }
 
 // Links removed, their indices used again, and a link's fixed point moved.

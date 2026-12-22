@@ -15,6 +15,8 @@ const PALETTE = [0x5b8def, 0xe8615a, 0xf2c14e, 0x5bc98c, 0xb77fe0, 0x4fc3d9];
 const WOOD = [0xc89f6a, 0xb98a55, 0xd4ac78, 0xa97d4b];
 const BALL = 0xff8a3d;
 const ASLEEP = new THREE.Color(0x76767f);
+const ON_PAD = new THREE.Color(0xffe14d);
+const STRIDE = 10; // floats a body in world.state()
 
 // Per scene, by playground::scene_names: the camera's target height and distance,
 // what to say about it, its colours, and whether balls start inside it (a closed room).
@@ -22,7 +24,7 @@ const SCENES = {
 	tower: { z: 2, dist: 10, palette: WOOD, note: 'Thirty-nine planks with friction, resting asleep. Pull one out of the top half, or knock it over.' },
 	pile: { z: 1.2, dist: 17, note: '216 boxes and spheres settle into a pile and fall asleep (greyer). Throw something in to wake them.' },
 	tumble: { z: 0, dist: 16, note: 'Boxes, spheres and capsules tumble down a tilted floor with friction, and roll into the trough.' },
-	bounce: { z: 3, dist: 13, throwInside: true, note: 'Every shape hop has, on springs and ropes, in an elastic room. Balls thrown in start inside it.' },
+	bounce: { z: 3, dist: 13, throwInside: true, note: 'Every shape hop has, on springs and ropes, in an elastic room. Balls thrown in start inside it. Whatever touches the pad in the corner turns yellow.' },
 	turntable: { z: -0.5, dist: 16, note: 'A spinning table carries its riders round by friction alone; the outer ones slide off.' },
 	spinners: { z: 3, dist: 9, note: 'No gravity and nothing to hit: a cube turning steadily, a flat box spun about its middle axis that keeps flipping over (the Dzhanibekov effect), and a precessing rod. Grab one to spin it yourself.' },
 };
@@ -32,7 +34,7 @@ const LITE_NOTES = {
 	tower: 'With no friction to hold them and no solver to stack them, the planks slide off one another and the tower comes down.',
 	pile: 'The same 216 boxes and spheres. Nothing grips, piles up or falls asleep: they spread out over the floor and go on jostling.',
 	tumble: 'The floor can\'t tilt and nothing tumbles: the bodies drop onto the flat and slide.',
-	bounce: 'What lite is for: springs, ropes and elastic bounces. This room, with a sphere for the octahedron, is the one it runs on a Commodore 64.',
+	bounce: 'What lite is for: springs, ropes and elastic bounces. This room, with a sphere for the octahedron, is the one it runs on a Commodore 64, pressure pad and all.',
 	turntable: 'The table can\'t turn, so its riders just sit there.',
 	spinners: 'Nothing spins and there is no gravity, so nothing happens until you throw something.',
 };
@@ -84,7 +86,7 @@ window.addEventListener('resize', () => {
 
 let world = null;
 let sceneName = sceneOrder[0];
-let bodies = [];          // per hop body: { group, meshes, color, fixed, awake }
+let bodies = [];          // per hop body: { group, meshes, color, fixed, look }
 const pickables = [];     // the meshes of moving bodies
 let changed = true;       // the world moved, or bodies came or went, since the last frame
 const posSel = document.getElementById('pos'), rotSel = document.getElementById('rot');
@@ -150,17 +152,35 @@ function addBodies(from, color) {
 	for (const s of world.shapes(from)) {
 		let b = bodies[s.body];
 		if (!b) {
-			b = bodies[s.body] = { group: new THREE.Group(), meshes: [], fixed: s.fixed, awake: null,
+			b = bodies[s.body] = { group: new THREE.Group(), meshes: [], fixed: s.fixed, look: null,
 				color: new THREE.Color(color ?? palette[s.body % palette.length]) };
 			root.add(b.group);
 		}
-		const mesh = meshFor(s, b.color, st[s.body * 9 + 2]);
+		const mesh = meshFor(s, b.color, st[s.body * STRIDE + 2]);
 		mesh.userData.body = s.body;
 		b.group.add(mesh);
 		b.meshes.push(mesh);
 		if (!s.fixed) pickables.push(mesh);
 	}
 	changed = true;
+}
+
+// The trigger pad, if the scene has one: see-through, as bodies pass through it.
+let pad = null;
+function addPad() {
+	if (pad) {
+		root.remove(pad);
+		pad.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+	}
+	const s = world.pad();
+	pad = s && meshFor({ ...s, fixed: true }, null, Infinity);
+	if (!pad) return;
+	pad.material.color.copy(ON_PAD);
+	pad.material.opacity = 0.18;
+	pad.material.side = THREE.FrontSide; // its underside lies in the floor's top, and would flicker
+	pad.children[0].material.color.copy(ON_PAD);
+	pad.position.add(v(s.at));
+	root.add(pad);
 }
 
 function build() {
@@ -175,6 +195,7 @@ function build() {
 	bodies = [];
 	pickables.length = 0;
 	addBodies(0);
+	addPad();
 	behind = 0;
 	tickMs = 0;
 	updateNote();
@@ -326,7 +347,7 @@ function refresh() {
 	for (let i = 0; i < bodies.length; i++) {
 		const b = bodies[i];
 		if (!b) continue;
-		const o = i * 9;
+		const o = i * STRIDE;
 		b.group.position.set(st[o], st[o + 1], st[o + 2]);
 		b.group.quaternion.set(st[o + 3], st[o + 4], st[o + 5], st[o + 6]);
 		if (b.fixed) continue;
@@ -335,9 +356,13 @@ function refresh() {
 		shown++;
 		const isAwake = st[o + 8] > 0;
 		if (isAwake) awake++;
-		if (isAwake !== b.awake) {
-			b.awake = isAwake;
-			for (const m of b.meshes) m.material.color.copy(b.color).lerp(ASLEEP, isAwake ? 0 : 0.3);
+		const look = st[o + 9] > 0 ? 'pad' : isAwake ? 'awake' : 'asleep';
+		if (look !== b.look) {
+			b.look = look;
+			for (const m of b.meshes) {
+				if (look === 'pad') m.material.color.copy(ON_PAD);
+				else m.material.color.copy(b.color).lerp(ASLEEP, isAwake ? 0 : 0.3);
+			}
 		}
 	}
 

@@ -284,7 +284,7 @@ Pillow.)
 ## Files
 
 - `bounce_scene.h` — the room and its bodies as a `hop::lite` simulator: the scene the web
-  playground runs (`../bounce_room.h`), with the trigger pad added; and the demo's
+  playground runs (`../bounce_room.h`), the trigger pad included; and the demo's
   number type and step (`fixed8` at 150 ms; `-DBOUNCE_FIXED12`: `fixed12` at 200 ms).
   The tests in `tests/test_lite.cpp` run the same scene.
 - `bench_6502.cpp` — runs the scene, printing cycles and a position hash per tick.

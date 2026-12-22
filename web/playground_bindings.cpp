@@ -5,7 +5,9 @@
 //   p.step(n);                // n ticks of 1/64 s
 //   p.shapes(from);           // [{body, fixed, kind, a: [..], b: [..], r, points: [..]}]
 //                             // for bodies from `from` on
-//   p.state();                // Float32Array, 9 per body: x y z, qx qy qz qw, parked, awake
+//   p.pad();                  // the trigger pad, {kind, a, b, at: [..]}, or null
+//   p.state();                // Float32Array, 10 per body: x y z, qx qy qz qw, parked, awake,
+//                             // on the pad during the last step()
 //   p.lines();                // Float32Array, 7 per constraint: ax ay az, bx by bz, spring
 //   p.throwBall(ox, oy, oz, dx, dy, dz, speed); // its body index
 //   p.grab(body, x, y, z);    // hang body by that world point; false if it can't be held
@@ -42,6 +44,7 @@ struct playground_base {
 	virtual ~playground_base() = default;
 	virtual void step(int n) = 0;
 	virtual val shapes(int from) const = 0;
+	virtual val pad() const = 0;
 	virtual val state() const = 0;
 	virtual val lines() = 0;
 	virtual int throwBall(double ox, double oy, double oz, double dx, double dy, double dz, double speed) = 0;
@@ -51,7 +54,7 @@ struct playground_base {
 	virtual double time() const = 0;
 };
 
-// A lite body's one shape, as shapes() gives it.
+// A rounded box, a lite body's one shape, as shapes() gives it.
 template <typename T> void describe(val & o, const hop::rounded_box<T> & c) {
 	const auto h = hop::vec3_cast<double>(c.half);
 	const double r = ex::dbl(c.radius);
@@ -129,17 +132,27 @@ template <typename Sim> struct typed : playground_base {
 		return out;
 	}
 
+	val pad() const override {
+		if (!w.sc.pad)
+			return val::null();
+		val o = val::object();
+		describe(o, w.sc.pad->get_rounded_box());
+		o.set("at", vec(w.sc.pad->get_position()));
+		return o;
+	}
+
 	val state() const override {
-		state_buf.resize(w.sc.bodies.size() * 9);
+		state_buf.resize(w.sc.bodies.size() * 10);
 		for (size_t i = 0; i < w.sc.bodies.size(); ++i) {
 			const auto & s = *w.sc.bodies[i];
 			const auto & p = s.get_position();
 			const auto & q = s.get_orientation_quat();
-			float * o = &state_buf[i * 9];
+			float * o = &state_buf[i * 10];
 			o[0] = (float)ex::dbl(p.x); o[1] = (float)ex::dbl(p.y); o[2] = (float)ex::dbl(p.z);
 			o[3] = (float)ex::dbl(q.x); o[4] = (float)ex::dbl(q.y); o[5] = (float)ex::dbl(q.z); o[6] = (float)ex::dbl(q.w);
 			o[7] = !s.active() && w.beyond_reach(s) ? 1.f : 0.f; // parked by park_strays
 			o[8] = s.active() ? 1.f : 0.f;
+			o[9] = i < w.on_pad.size() && w.on_pad[i] ? 1.f : 0.f;
 		}
 		return val(emscripten::typed_memory_view(state_buf.size(), state_buf.data()));
 	}
@@ -220,6 +233,7 @@ EMSCRIPTEN_BINDINGS(hop_playground) {
 	    .constructor(&make, allow_raw_pointers())
 	    .function("step", &playground_base::step)
 	    .function("shapes", &playground_base::shapes)
+	    .function("pad", &playground_base::pad)
 	    .function("state", &playground_base::state)
 	    .function("lines", &playground_base::lines)
 	    .function("throwBall", &playground_base::throwBall)

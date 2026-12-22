@@ -3,10 +3,8 @@
 // demo_bounce's room on hop::lite: shared by the C64 program, its 6502 harness and the host
 // tests, so all three run the same scene. The room is the one the web playground and the
 // headless harnesses run (../bounce_room.h); what it asks for that lite hasn't got (spin,
-// friction, the ropes' stiffness) lite ignores. Added here:
-//   octahedron  a sphere reaching its vertices (exact against the walls; it is drawn as an
-//               octahedron)
-//   pad         a trigger in one floor corner
+// friction, the ropes' stiffness) lite ignores. The octahedron, which lite has no shape for,
+// is a sphere reaching its vertices (exact against the walls; it is drawn as an octahedron).
 
 #include <hop/lite.h>
 
@@ -28,7 +26,7 @@ constexpr char demo_scalar_name[] = "fixed8";
 
 // The moving bodies' and the pad's sizes in millimetres: half extents and radius, as
 // lite's rounded boxes take them. For the renderer, which needs them at compile time: the
-// moving bodies' own are the room's (test_lite checks that they agree).
+// sizes simulated are the room's (test_lite checks that they agree).
 struct size_mm {
 	int16_t hx, hy, hz, r;
 };
@@ -61,14 +59,9 @@ template <typename T> void build(scene<T> & s) {
 	s.partner = room.partner;
 	s.bola_a = room.bola_a;
 	s.bola_b = room.bola_b;
+	s.pad = room.pad;
 	s.pendulum_anchor = s.sim.link_anchor(0); // the room's links in the order it adds them
 	s.leash_anchor = s.sim.link_anchor(1);
-
-	// Pressure pad: 2.2 m square, 20 cm tall, centered at (-1.7, -1.7).
-	s.pad = s.sim.add_body(hop::rounded_box<T>::box(mv<T>(pad_size.hx, pad_size.hy, pad_size.hz)),
-	                       mv<T>(pad_x, pad_y, pad_z),
-	                       T {},
-	                       hop::body_static | hop::body_trigger);
 }
 
 } // namespace bounce

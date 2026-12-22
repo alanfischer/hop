@@ -86,6 +86,7 @@ template <typename Sim> struct world {
 	Sim sim;
 	scenes::scene<Sim> sc; // its bodies, statics first, then every ball thrown
 	double time = 0;
+	std::vector<char> on_pad; // by index in sc.bodies: did it touch sc.pad during the last step()?
 
 	std::vector<int> balls; // indices into sc.bodies, oldest first
 	constraint_ptr grip;    // the spring a dragged body hangs on
@@ -106,10 +107,14 @@ template <typename Sim> struct world {
 	}
 
 	void step(int n) {
+		on_pad.assign(sc.bodies.size(), 0);
 		for (int i = 0; i < n; ++i) {
 			turn_kinematic();
 			sim.update(scenes::num<T>(dt));
 			time += dt;
+			if (sc.pad)
+				for (size_t b = sc.first_dynamic; b < sc.bodies.size(); ++b)
+					on_pad[b] |= sim.touched(sc.pad, sc.bodies[b]);
 			park_strays();
 		}
 	}

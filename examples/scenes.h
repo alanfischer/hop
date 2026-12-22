@@ -47,8 +47,9 @@ template <typename S> uint64_t hash_state(uint64_t h, const S & s) {
 }
 
 template <typename Sim> struct scene {
-	std::vector<typename Sim::solid_ptr> bodies; // every solid, statics first
+	std::vector<typename Sim::solid_ptr> bodies; // every solid but the pad, statics first
 	int first_dynamic = 0;
+	typename Sim::solid_ptr pad {}; // a trigger (see sim.touched), or none
 };
 
 // A material: hop's defaults (restitutions averaged), but for these.
@@ -107,6 +108,7 @@ template <typename Sim> scene<Sim> build_bounce(Sim & sim) {
 	sc.bodies.assign(room.wall, room.wall + room.n_walls);
 	sc.first_dynamic = room.n_walls;
 	sc.bodies.insert(sc.bodies.end(), { room.box, room.pendulum, room.leash, room.octa, room.partner, room.bola_a, room.bola_b });
+	sc.pad = room.pad;
 	return sc;
 }
 

@@ -48,6 +48,8 @@ template <typename Sim> static void run(const char * engine) {
 		w.release(); // twice is once
 		CHECK(w.constraints().size() == links);
 
+		CHECK(!w.sc.pad == (scene != playground::bounce));
+
 		// More balls than there is room for: the oldest are thrown again.
 		for (int i = 0; i < playground::max_balls + 3; ++i) {
 			const int ball = w.throw_ball({ 0, 0, 4 }, { 1, i * 0.1 - 1, 0 }, 22);
@@ -76,7 +78,22 @@ template <typename Sim> static void run(const char * engine) {
 	}
 }
 
+// The bounce room's pad: a ball dropped on it touches it, one dropped beside it doesn't.
+template <typename Sim> static void check_pad() {
+	const auto world = std::make_unique<playground::world<Sim>>(playground::bounce);
+	auto & w = *world;
+	for (int i = w.sc.first_dynamic; i < static_cast<int>(w.sc.bodies.size()); ++i)
+		w.sc.bodies[i]->set_position(scenes::v3<typename Sim::scalar_type>(2, 2, 4)); // out of the way
+	const int on = w.throw_ball({ -1.7, -1.7, 1 }, { 0, 0, -1 }, 2), beside = w.throw_ball({ 1.5, -1.7, 1 }, { 0, 0, -1 }, 2);
+	w.step(1);
+	CHECK(!w.on_pad[on] && !w.on_pad[beside]);
+	w.step(24); // both reach the floor
+	CHECK(w.on_pad[on] && !w.on_pad[beside]);
+}
+
 template <typename T> static void both() {
+	check_pad<hop::simulator<T>>();
+	check_pad<playground::lite_simulator<T>>();
 	run<hop::simulator<T>>("hop");
 	run<playground::lite_simulator<T>>("hop::lite");
 }

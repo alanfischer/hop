@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <hop/body_flags.h>
 #include <hop/material.h>
 #include <hop/math/rounded_box.h>
 #include <hop/math/vec3.h>
@@ -21,10 +22,12 @@ template <typename Sim> struct bounce_room {
 	static constexpr int n_walls = 6, n_moving = 7;
 	body wall[n_walls]; // floor, ceiling, -x, +x, -y, +y
 	body box, pendulum, leash, octa, partner, bola_a, bola_b;
+	body pad; // a trigger: ask sim.touched(room.pad, body) after an update
 };
 
 // Six walls, a tumbling box, two capsules on a spring and a rope, an octahedron sprung to a
-// sphere, and a roped bola. Elastic.
+// sphere, and a roped bola. Elastic. And a pressure pad in one floor corner, which they pass
+// through.
 //
 // add_octahedron(sim, r, position, mass) adds a body that reaches r from its centre and gives
 // its solid_ptr: the one shape lite hasn't got, and the 6502 has no std::vector to make it of.
@@ -74,6 +77,8 @@ template <typename Sim, typename Octahedron> bounce_room<Sim> build_bounce_room(
 	room.bola_a = body(shape::sphere(num<T>(0.35)), v3(0.049, 0.049, 0.049), v3(1, 2, 2), v3(3, -2, 2));
 	room.bola_b = body(shape::sphere(num<T>(0.35)), v3(0.049, 0.049, 0.049), v3(2, 1.5, 2), v3(-2, 3, 1));
 	sim.add_rope(room.bola_a, room.bola_b, num<T>(1.4), num<T>(25));
+	// 2.2 m square and 20 cm tall. Last, so the bodies' order is the same without it.
+	room.pad = sim.add_body(shape::box(v3(1.1, 1.1, 0.1)), v3(-1.7, -1.7, 0.1), T {}, hop::body_static | hop::body_trigger);
 	return room;
 }
 
