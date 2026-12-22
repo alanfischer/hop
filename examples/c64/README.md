@@ -140,7 +140,7 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9D51` | the program (38 KB, `main` first; the rest spills past screen B, 680 bytes short of bitmap B) |
+| `$0801–$7FFF`, `$8540–$9D51` | the program (38 KB, `main` first; the rest spills past screen B, 695 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -148,7 +148,7 @@ Memory, with the two bitmaps (`c64.ld`):
 
 The scene isn't built on the C64: building it is ~6 KB of code that runs once.
 `gen_scene_image.cpp` builds it on the simulator, with the same compiler and flags,
-and writes its bytes (726 of them in `fixed8`: the non-zero runs) for the program to copy in.
+and writes its bytes (711 of them in `fixed8`: the non-zero runs) for the program to copy in.
 
 The program runs with all 64 KB as RAM (`$01 = $34`) and maps the I/O registers in only
 to touch them. Bitmap A sits under them, and the RAM under the KERNAL holds data, so

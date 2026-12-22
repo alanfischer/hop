@@ -583,6 +583,7 @@ private:
 	int deactivate_count_ = 0;
 	unsigned wake_stamp_ = 0;     // simulator::wake_with_load: the walk that last reached this body
 	int woke_tick_ = 0;           // the simulator's tick when it first ran this body since it last woke
+	int queued_tick_ = -1;        // the simulator's tick when it last queued a collision of this body's
 	bool trigger_ = false;        // made with body_trigger: simulator::touched watches it
 	bool woke_seen_ = false;      // woke_tick_ is this waking's; cleared when the body falls asleep
 	simulator<T, Q> * simulator_ = nullptr;

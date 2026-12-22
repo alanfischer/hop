@@ -165,13 +165,16 @@ function addBodies(from, color) {
 	changed = true;
 }
 
+// Takes an object out of the scene, and frees what it holds on the GPU.
+function discard(obj) {
+	root.remove(obj);
+	obj.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+}
+
 // The trigger pad, if the scene has one: see-through, as bodies pass through it.
 let pad = null;
 function addPad() {
-	if (pad) {
-		root.remove(pad);
-		pad.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-	}
+	if (pad) discard(pad);
 	const s = world.pad();
 	pad = s && meshFor({ ...s, fixed: true }, null, Infinity);
 	if (!pad) return;
@@ -187,11 +190,7 @@ function build() {
 	release();
 	world?.delete();
 	world = new Module.Playground(+engineSel.value, sceneOrder.indexOf(sceneName), +posSel.value, +rotSel.value, +modeSel.value);
-	for (const b of bodies) {
-		if (!b) continue;
-		root.remove(b.group);
-		b.group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-	}
+	for (const b of bodies) if (b) discard(b.group);
 	bodies = [];
 	pickables.length = 0;
 	addBodies(0);

@@ -33,7 +33,7 @@ template <typename Sim> static void run(const char * engine) {
 		const int brief = scene == playground::pile ? 8 : 1;
 		w.step(64 / brief);
 
-		// A body dragged 2 m up (the room's box, or the last body) and let go.
+		// A body dragged 1 m up (the room's box, or the last body) and let go.
 		const int body = scene == playground::bounce ? w.sc.first_dynamic : n - 1;
 		const D3 from = at(w, body);
 		CHECK(!w.grab(-1, from) && (w.sc.first_dynamic == 0 || !w.grab(0, from))); // nothing, or a fixed body

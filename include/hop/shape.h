@@ -2,6 +2,7 @@
 
 #include <hop/math/bounding.h>
 #include <hop/math/convex_solid.h>
+#include <hop/math/rounded_box.h>
 #include <hop/math/support.h>
 #include <hop/traceable.h>
 #include <cassert>
@@ -251,6 +252,24 @@ template <typename T, typename Q> inline void support_in_solid(vec3<T> & result,
 		support(result, sh, d);
 	}
 	add(result, sh.get_local_position());
+}
+
+// The shape a rounded box is: a sphere, a box, or a capsule along an axis. None (nullptr) for one
+// with a radius and more than one half extent (a rounded cube, say), which hop has no shape for.
+template <typename T, typename Q> typename shape<T, Q>::ptr make_shape(const rounded_box<T> & c) {
+	const T zero {};
+	const int axes = (c.half.x != zero) + (c.half.y != zero) + (c.half.z != zero);
+	vec3<T> origin;
+	neg(origin, c.half);
+	if (axes == 0)
+		return std::make_shared<shape<T, Q>>(sphere<T>(c.radius));
+	if (c.radius == zero)
+		return std::make_shared<shape<T, Q>>(aa_box<T>(origin, c.half));
+	if (axes > 1)
+		return nullptr;
+	vec3<T> direction;
+	add(direction, c.half, c.half);
+	return std::make_shared<shape<T, Q>>(capsule<T>(origin, direction, c.radius));
 }
 
 } // namespace hop

@@ -39,8 +39,6 @@ template <typename T> struct scene {
 	using simulator_t = hop::lite::simulator<T, 16, 8>;
 	simulator_t sim;
 	uint8_t box, pendulum, leash, octa, partner, bola_a, bola_b, pad;
-	uint8_t first_wall;
-	hop::vec3<T> pendulum_anchor, leash_anchor;
 };
 
 template <typename T> T m(int milli) { return hop::scalar_traits<T>::from_milli(milli); }
@@ -51,7 +49,6 @@ template <typename T> void build(scene<T> & s) {
 	const auto room = scenes::build_bounce_room(s.sim, [](simulator_t & w, T r, const hop::vec3<T> & position, T mass) {
 		return w.add_body(hop::rounded_box<T>::sphere(r), position, mass);
 	});
-	s.first_wall = room.wall[0];
 	s.box = room.box;
 	s.pendulum = room.pendulum;
 	s.leash = room.leash;
@@ -60,8 +57,6 @@ template <typename T> void build(scene<T> & s) {
 	s.bola_a = room.bola_a;
 	s.bola_b = room.bola_b;
 	s.pad = room.pad;
-	s.pendulum_anchor = s.sim.link_anchor(0); // the room's links in the order it adds them
-	s.leash_anchor = s.sim.link_anchor(1);
 }
 
 } // namespace bounce

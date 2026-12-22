@@ -51,7 +51,7 @@ constexpr int max_balls = 24; // past this the oldest ball is thrown again
 template <typename T> using lite_simulator = hop::lite::simulator<T, 5 + 216 + max_balls, 5>;
 
 // What the two engines don't share: a manager and contact modes, hop's; and how to walk the
-// links, whose constraints a hop::simulator keeps and lite makes on request.
+// links and a body's shapes, which a hop::simulator keeps and lite makes on request.
 template <typename Sim> struct engine_traits;
 template <typename T, typename Q> struct engine_traits<hop::simulator<T, Q>> {
 	using Sim = hop::simulator<T, Q>;
@@ -62,7 +62,8 @@ template <typename T, typename Q> struct engine_traits<hop::simulator<T, Q>> {
 		c.default_contact_mode = modes[mode == 1 ? 1 : 0];
 		sim.set_config(c);
 	}
-	static std::vector<typename Sim::constraint_ptr> constraints(Sim & sim) { return sim.get_constraints(); }
+	static const auto & constraints(Sim & sim) { return sim.get_constraints(); }
+	static const auto & shapes(const typename Sim::solid_class & b) { return b.get_shapes(); }
 };
 template <typename T, int B, int L, bool G> struct engine_traits<hop::lite::simulator<T, B, L, G>> {
 	using Sim = hop::lite::simulator<T, B, L, G>;
@@ -74,6 +75,7 @@ template <typename T, int B, int L, bool G> struct engine_traits<hop::lite::simu
 				out.push_back(sim.get_constraint(l));
 		return out;
 	}
+	static auto shapes(const typename Sim::solid_ptr & b) { return std::vector { hop::make_shape<T, T>(b.get_rounded_box()) }; }
 };
 
 template <typename Sim> struct world {
@@ -213,12 +215,12 @@ template <typename Sim> struct world {
 
 	// Releases the grip if it holds body `index`.
 	void let_go_of(int index) {
-		if (grip && held == index)
+		if (held == index)
 			release();
 	}
 
 	// Every constraint, the grip last.
-	std::vector<constraint_ptr> constraints() { return engine.constraints(sim); }
+	decltype(auto) constraints() { return engine.constraints(sim); }
 };
 
 } // namespace playground

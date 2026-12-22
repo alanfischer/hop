@@ -19,7 +19,7 @@ namespace scenes {
 
 template <typename Sim> struct bounce_room {
 	using body = typename Sim::solid_ptr;
-	static constexpr int n_walls = 6, n_moving = 7;
+	static constexpr int n_walls = 6;
 	body wall[n_walls]; // floor, ceiling, -x, +x, -y, +y
 	body box, pendulum, leash, octa, partner, bola_a, bola_b;
 	body pad; // a trigger: ask sim.touched(room.pad, body) after an update

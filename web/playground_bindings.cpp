@@ -16,8 +16,8 @@
 //
 // Engines are playground::engine_id: 0 hop::simulator, 1 hop::lite::simulator, which has no
 // rotation or contact modes and ignores those two. Scenes are playground::scene_id; modes
-// index playground::modes (0 speculative, 1 sweep_slide). Scalars are ex::scalar_kind (examples/example_common.h): 0 float,
-// 1 double, 2 fixed8, 3 fixed12, 4 fixed16, 5 fixed32.
+// index playground::modes (0 speculative, 1 sweep_slide). Scalars are ex::scalar_kind
+// (examples/example_common.h): 0 float, 1 double, 2 fixed8, 3 fixed12, 4 fixed16, 5 fixed32.
 // Like the examples, it builds every pairing of float, fixed16 and fixed8, and of all
 // six with -DHOP_EXAMPLES_ALL_SCALARS.
 
@@ -54,23 +54,37 @@ struct playground_base {
 	virtual double time() const = 0;
 };
 
-// A rounded box, a lite body's one shape, as shapes() gives it.
-template <typename T> void describe(val & o, const hop::rounded_box<T> & c) {
-	const auto h = hop::vec3_cast<double>(c.half);
-	const double r = ex::dbl(c.radius);
-	if (r == 0) {
+// A shape as shapes() gives it. False for one the page doesn't draw.
+template <typename T, typename Q> bool describe(val & o, const hop::shape<T, Q> & sh) {
+	switch (sh.get_type()) {
+	case hop::shape_type::box:
 		o.set("kind", std::string("box"));
-		o.set("a", vec(hop::vec3<double>(-h.x, -h.y, -h.z)));
-		o.set("b", vec(h));
-	} else if (hop::length(h) == 0) {
+		o.set("a", vec(sh.get_box().mins));
+		o.set("b", vec(sh.get_box().maxs));
+		return true;
+	case hop::shape_type::sphere:
 		o.set("kind", std::string("sphere"));
-		o.set("a", vec(h));
-		o.set("r", r);
-	} else {
+		o.set("a", vec(sh.get_sphere().origin));
+		o.set("r", ex::dbl(sh.get_sphere().radius));
+		return true;
+	case hop::shape_type::capsule:
 		o.set("kind", std::string("capsule"));
-		o.set("a", vec(hop::vec3<double>(-h.x, -h.y, -h.z)));
-		o.set("b", vec(hop::vec3<double>(2 * h.x, 2 * h.y, 2 * h.z)));
-		o.set("r", r);
+		o.set("a", vec(sh.get_capsule().origin));
+		o.set("b", vec(sh.get_capsule().direction));
+		o.set("r", ex::dbl(sh.get_capsule().radius));
+		return true;
+	case hop::shape_type::convex_solid: {
+		// The corners, for the page to hull: hop caches them, once per plane triple.
+		const auto & cs = sh.get_convex_solid();
+		hop::ensure_vertices(cs);
+		val pts = val::array();
+		for (const auto & v : cs.vertices)
+			pts.call<void>("push", ex::dbl(v.x), ex::dbl(v.y), ex::dbl(v.z));
+		o.set("kind", std::string("convex"));
+		o.set("points", pts);
+		return true;
+	}
+	default: return false;
 	}
 }
 
@@ -86,47 +100,12 @@ template <typename Sim> struct typed : playground_base {
 		val out = val::array();
 		for (int i = from; i < static_cast<int>(w.sc.bodies.size()); ++i) {
 			const auto & b = *w.sc.bodies[i];
-			if constexpr (!Sim::has_rotation) { // lite
+			for (const auto & sh : w.engine.shapes(b)) {
 				val o = val::object();
 				o.set("body", i);
 				o.set("fixed", b.has_infinite_mass());
-				describe(o, b.get_rounded_box());
-				out.call<void>("push", o);
-			} else for (const auto & sh : b.get_shapes()) {
-				val o = val::object();
-				o.set("body", i);
-				o.set("fixed", b.has_infinite_mass());
-				switch (sh->get_type()) {
-				case hop::shape_type::box:
-					o.set("kind", std::string("box"));
-					o.set("a", vec(sh->get_box().mins));
-					o.set("b", vec(sh->get_box().maxs));
-					break;
-				case hop::shape_type::sphere:
-					o.set("kind", std::string("sphere"));
-					o.set("a", vec(sh->get_sphere().origin));
-					o.set("r", ex::dbl(sh->get_sphere().radius));
-					break;
-				case hop::shape_type::capsule:
-					o.set("kind", std::string("capsule"));
-					o.set("a", vec(sh->get_capsule().origin));
-					o.set("b", vec(sh->get_capsule().direction));
-					o.set("r", ex::dbl(sh->get_capsule().radius));
-					break;
-				case hop::shape_type::convex_solid: {
-					// The corners, for the page to hull: hop caches them, once per plane triple.
-					const auto & cs = sh->get_convex_solid();
-					hop::ensure_vertices(cs);
-					val pts = val::array();
-					for (const auto & v : cs.vertices)
-						pts.call<void>("push", ex::dbl(v.x), ex::dbl(v.y), ex::dbl(v.z));
-					o.set("kind", std::string("convex"));
-					o.set("points", pts);
-					break;
-				}
-				default: continue;
-				}
-				out.call<void>("push", o);
+				if (describe(o, *sh))
+					out.call<void>("push", o);
 			}
 		}
 		return out;
@@ -136,7 +115,7 @@ template <typename Sim> struct typed : playground_base {
 		if (!w.sc.pad)
 			return val::null();
 		val o = val::object();
-		describe(o, w.sc.pad->get_rounded_box());
+		describe(o, *w.engine.shapes(*w.sc.pad)[0]);
 		o.set("at", vec(w.sc.pad->get_position()));
 		return o;
 	}
@@ -159,7 +138,7 @@ template <typename Sim> struct typed : playground_base {
 
 	// Each constraint between its anchors, as view::draw_constraints draws them.
 	val lines() override {
-		const auto cs = w.constraints();
+		const auto & cs = w.constraints();
 		line_buf.resize(cs.size() * 7);
 		auto anchor = [](const auto & s, const auto & local) {
 			hop::mat3<double> R;
@@ -202,23 +181,10 @@ playground_base * make(int engine, int scene, int position, int rotation, int mo
 	});
 }
 
-val engine_names() {
+// A menu's names, in its order.
+template <size_t N> val names(const char * const (&list)[N]) {
 	val a = val::array();
-	for (const char * n : playground::engine_names)
-		a.call<void>("push", std::string(n));
-	return a;
-}
-
-val scene_names() {
-	val a = val::array();
-	for (const char * n : playground::scene_names)
-		a.call<void>("push", std::string(n));
-	return a;
-}
-
-val mode_names() {
-	val a = val::array();
-	for (const char * n : playground::mode_names)
+	for (const char * n : list)
 		a.call<void>("push", std::string(n));
 	return a;
 }
@@ -241,8 +207,8 @@ EMSCRIPTEN_BINDINGS(hop_playground) {
 	    .function("drag", &playground_base::drag)
 	    .function("release", &playground_base::release)
 	    .function("time", &playground_base::time);
-	emscripten::function("engineNames", &engine_names);
-	emscripten::function("sceneNames", &scene_names);
-	emscripten::function("modeNames", &mode_names);
+	emscripten::function("engineNames", +[] { return names(playground::engine_names); });
+	emscripten::function("sceneNames", +[] { return names(playground::scene_names); });
+	emscripten::function("modeNames", +[] { return names(playground::mode_names); });
 	emscripten::function("built", &built);
 }
