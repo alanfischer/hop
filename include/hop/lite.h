@@ -93,6 +93,13 @@
 #define HOP_LITE_SLEEP 1
 #endif
 
+// Define HOP_LITE_NO_HITS to leave out set_hit_callback and the contacts kept for it, likewise.
+#if defined(HOP_LITE_NO_HITS)
+#define HOP_LITE_HITS 0
+#else
+#define HOP_LITE_HITS 1
+#endif
+
 namespace hop {
 namespace lite {
 
@@ -430,10 +437,6 @@ HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, H
 #endif
 #undef HOP_LITE_PLATFORM_STEPS
 
-// Called for each bounce during a tick: the body that was moving (a), what it hit
-// (b), their closing speed along the normal, and the normal (out of b, toward a).
-template <typename T> using hit_callback = void (*)(void * user, uint8_t a, uint8_t b, T speed, const vec3<T> & normal);
-
 // A simulator's settings: hop::simulator_config's names, for the settings lite has, so a
 // game sets them the same way on either simulator. Hand it to the constructor or to
 // simulator::set_config; to change one, take get_config(), change it and set_config() it
@@ -601,6 +604,9 @@ public:
 	// constraint_ptr's counterpart.
 	using constraint_ptr = lite::constraint<simulator>;
 	using constraint_type = link_type; // hop::simulator::constraint_type's counterpart
+	// Called for each new impact: the body that was moving (a), what it hit (b), their closing
+	// speed along the normal, and the normal (out of b, toward a).
+	using hit_callback = void (*)(void * user, const solid_ptr & a, const solid_ptr & b, T speed, const vec3<T> & normal);
 	static constexpr uint8_t none = 0xFF;
 	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
 	// and as the hit callback's b. It has a body's slot past the last, a static one, so a
@@ -776,10 +782,16 @@ public:
 	// The link's far end: body b's center, or the anchor point.
 	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? link_anchor(l) : get_position(lb_[l]); }
 
-	void set_hit_callback(hit_callback<T> cb, void * user) {
+#if HOP_LITE_HITS
+	// One callback for the simulator, nullptr for none: called for each new impact, during
+	// the update, as it happens: each hit fast enough to bounce (see simulator_config's
+	// micro_collision_threshold), unless the two were already in contact, and a slower one if
+	// they hadn't met lately, so not for a body lying on another. b is traceable_solid() for the traceable.
+	void set_hit_callback(hit_callback cb, void * user) {
 		hit_cb_ = cb;
 		hit_user_ = user;
 	}
+#endif
 
 	// The traceable ------------------------------------------------------------------
 
@@ -846,6 +858,14 @@ public:
 			compute_accelerations();
 		for (uint8_t i = 0; i < count_; ++i)
 			touched_[i].clear();
+#if HOP_LITE_HITS
+		if (++update_count_ % 32 == 0)
+			forget_contacts();
+		for (uint8_t i = 0; i < count_; ++i) {
+			hit_before_[i] = hit_[i];
+			hit_[i].clear();
+		}
+#endif
 		const T half_dt = dt * tr::half();
 		kick(half_dt);
 		// Alternate the order each tick, as hop does, so no body always moves first.
@@ -855,6 +875,10 @@ public:
 			HOP_LITE_ASSUME(i < MaxBodies);
 			if (!(flags_[i] & unmoved))
 				sweep_body(i, dt);
+#if HOP_LITE_SLEEP
+			else if (!active(i))
+				touch_triggers(i); // it lies in what it lay in
+#endif
 		}
 		enforce_ropes(); // after every body has moved: a rope may tie two of them
 		compute_accelerations();
@@ -924,6 +948,33 @@ private:
 			} else
 				any_asleep_ = true;
 		}
+	}
+#endif
+
+#if HOP_LITE_HITS
+	// The bodies each met lately: in the last 32 to 64 updates, as every 32 the older half is
+	// dropped. A body never meets itself: its own bit stands for the traceable.
+	HOP_LITE_COLD void forget_contacts() {
+		for (uint8_t i = 0; i < count_; ++i) {
+			if (!active(i))
+				continue; // a sleeper keeps its contacts, so that waking isn't an impact
+			met_before_[i] = met_[i];
+			met_[i].clear();
+		}
+	}
+	// Notes that i met j. Is it a new impact? Not if they met last update, or before in this
+	// one. Then one fast enough to bounce is, and a slow one if they hadn't met lately: a body
+	// at rest meets what it rests on most ticks, not all.
+	HOP_LITE_COLD bool new_impact(uint8_t i, uint8_t j, bool fast) {
+		const uint8_t bit = j == traceable_hit ? i : j;
+		const bool fresh = !hit_[i].has(bit) && !hit_before_[i].has(bit) && (fast || !(met_[i].has(bit) || met_before_[i].has(bit)));
+		hit_[i].add(bit);
+		met_[i].add(bit);
+		if (j != traceable_hit) {
+			hit_[j].add(i);
+			met_[j].add(i);
+		}
+		return fresh;
 	}
 #endif
 
@@ -1372,11 +1423,14 @@ private:
 		// room for a spring's acceleration being a tick stale.) At hop's usual 16 ms it
 		// changes nothing: twice a tick of gravity is 0.31 m/s.
 		T e {};
+		bool fast = false;
 		if (-vn > config_.micro_collision_threshold) {
 			const T an = (ax_[i] - ax_[j]) * n.x + (ay_[i] - ay_[j]) * n.y + (az_[i] - az_[j]) * n.z;
 			const T pressed = an < T {} ? -(an + an) * dt : T {};
-			if (-vn > pressed)
+			if (-vn > pressed) {
+				fast = true;
 				e = tr::min_val(restitution_[i], restitution_[j]);
+			}
 		}
 		// The impulse reflects the velocity the sweep moves with, which leapfrog keeps
 		// at its mid-tick value: half a tick of gravity is in it however early or late
@@ -1405,14 +1459,17 @@ private:
 			jj = jn * wj;
 		} else if (wi == T {})
 			return false;
+		(void)fast; // unread with HOP_LITE_NO_HITS
 		vx_[i] += n.x * ji;
 		vy_[i] += n.y * ji;
 		vz_[i] += n.z * ji;
 		vx_[j] -= n.x * jj;
 		vy_[j] -= n.y * jj;
 		vz_[j] -= n.z * jj;
-		if (hit_cb_)
-			hit_cb_(hit_user_, i, j, -vn, n);
+#if HOP_LITE_HITS
+		if (new_impact(i, j, fast) && hit_cb_)
+			hit_cb_(hit_user_, get_solid(i), get_solid(j), -vn, n);
+#endif
 		return true;
 	}
 
@@ -1429,6 +1486,13 @@ private:
 	T inv_mass_[slots], restitution_[slots];
 	uint8_t flags_[slots];
 	detail::body_set<MaxBodies> touched_[MaxBodies]; // the triggers each touched during the last update
+#if HOP_LITE_HITS
+	detail::body_set<MaxBodies> met_[MaxBodies] = {}, met_before_[MaxBodies] = {}; // see forget_contacts
+	detail::body_set<MaxBodies> hit_[MaxBodies] = {}, hit_before_[MaxBodies] = {}; // those each met this update, and last
+	uint8_t update_count_ = 0;
+	hit_callback hit_cb_ = nullptr;
+	void * hit_user_ = nullptr;
+#endif
 	uint8_t count_ = 0;
 	uint8_t trigger_count_ = 0;
 
@@ -1446,8 +1510,6 @@ private:
 	bool any_asleep_ = false;
 #endif
 	bool in_update_ = false; // platform steps are bound to this simulator's arrays
-	hit_callback<T> hit_cb_ = nullptr;
-	void * hit_user_ = nullptr;
 };
 
 } // namespace lite

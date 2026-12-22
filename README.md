@@ -325,6 +325,8 @@ game<hop::simulator<double, double>> on_hop;
 - **Settings and stepping.** `get_config()`, `set_config(config)` (or the config given to the constructor) and `update(dt)`. Each has its own `simulator_config`, `hop::simulator_config` and `hop::lite::simulator_config`, and lite's holds the fields it has under hop's names: `gravity` (both default to 9.81 m/s² down z), `micro_collision_threshold` and `max_collision_iterations` (hop's default 16, lite's 4). So `auto c = w.get_config(); c.gravity = g; w.set_config(c);` reads the same in both. hop's config has more fields, which don't build against lite.
 - **Level geometry.** `set_traceable(&level)`: one `simple_traceable` serves both. The simulator makes a static solid of it, with lite's surface; `traceable_solid()` names it in both (`->set_restitution(e)` sets the level's).
 - **Traces.** `trace_solid(hit, mover, seg)`, with a body of the simulator as the mover, leaving itself out, and `trace_segment(hit, seg, ignore)` for a point: each fills a `simple_trace_hit` and gives the solid it met, `traceable_solid()` for the level, or none. Test what it gives for none, not `hit.hit`: lite leaves `hit` as it was when it meets nothing.
+- **Triggers.** A `body_trigger` body collides with nothing. `touched(trigger, body)` says whether a moving body touched it during the last update, wherever the body stopped in it, and `overlaps(a, b)` whether any two bodies overlap now. A body asleep in a trigger still touches it.
+- **Hits.** `set_hit_callback(fn, user)`: one function pointer for the simulator, called as `fn(user, a, b, speed, normal)` with the two bodies (`const Simulator::solid_ptr &`), their closing speed and the normal out of `b`. It is called for new impacts only: a hit faster than the config's `micro_collision_threshold`, unless the two were already in contact, or a slower one if they hadn't met in the last 32 ticks or so. So a body lying on another says nothing, nor when it wakes. `b` is `traceable_solid()` for the level.
 
 ### What lite ignores
 
@@ -339,8 +341,6 @@ A scene that spins and grips on the simulator builds against lite as it is: lite
 
 | lite | simulator |
 |---|---|
-| `set_hit_callback(fn, user)`: one function pointer for the simulator, called with the two bodies' indices, the closing speed and the normal | `solid::set_collision_callback`: a `std::function` on each solid, called with a `collision` (`collider`, `collidee`, `normal`, `velocity`, ...), on an impact and not again while that contact lasts |
-| `touched(t, b)` and `overlaps(a, b)`: what a trigger touched | Nothing yet. A `body_trigger` body only collides with nothing. hop's own way to tag zones is `trigger_scope`, which marks the collisions of a body that does collide |
 | `trace_solid(hit, shape, seg, ignore)`: a bare `rounded_box` as the mover, not a body | A body as the mover, `trace_solid(hit, mover, seg)`, or hop's own `trace_solid(collision, solid *, seg, query)` |
 | Bodies and links by index: `body_count`, `get_position(i)`, `set_velocity(i, v)`, `get_shape(i)`, `get_solid(i)`, `link_count`, `link_body_a(l)`, `link_end(l)`, `get_constraint(l)` ... and `none` and `traceable_hit` | `get_solids()` and `get_constraints()`, and the solids and constraints themselves |
 | A `lite::solid` or `lite::constraint` converts to its `uint8_t` index, so a game can keep bodies as bytes | A `shared_ptr` doesn't: keep it as the `solid_ptr` |
@@ -355,6 +355,7 @@ A scene that spins and grips on the simulator builds against lite as it is: lite
 - **Sleep.** lite's bodies never fall asleep by themselves. One put to sleep with `deactivate` wakes when something hits it, as in hop (from the next update), or at `activate`, `set_position` or `set_velocity`, but not when a body it is linked to wakes.
 - **A removed link.** Its index in lite goes to the next link added, so let go of any `constraint_ptr` that holds it.
 - **When the simulator is full.** lite's `add_body` and links give none past its capacity; the simulator's never run out.
+- **When hits are told.** lite calls back during the update, as each happens; the simulator at its end, so there a callback may remove bodies. The simulator also has `solid::set_collision_callback`, a `std::function` on each solid, called with a whole `collision`.
 - **Reading a body.** lite's getters return a copy (x, y and z are in three arrays), hop's a reference into the solid. `const auto & p = b->get_position()` works with both, but in lite `p` is where the body was, not where it is after the next update.
 
 ### The other way

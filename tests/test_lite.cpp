@@ -218,7 +218,8 @@ template <typename T> static void test_trigger_mid_tick(const char * name) {
 	const uint8_t pad = w.add_body(rounded_box<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
 	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1500), tr::one());
 	static bool hit_floor;
-	w.set_hit_callback([](void *, uint8_t, uint8_t, T, const vec3<T> &) { hit_floor = true; }, nullptr);
+	using body = typename lite::simulator<T>::solid_ptr;
+	w.set_hit_callback([](void *, const body &, const body &, T, const vec3<T> &) { hit_floor = true; }, nullptr);
 	int bounces = 0, mid_tick_only = 0;
 	for (int t = 0; t < 400; ++t) {
 		hit_floor = false;
@@ -461,7 +462,7 @@ template <typename T> struct box_traceable : lite::traceable<T> {
 
 template <typename T> struct hit_log {
 	int on_traceable = 0, on_bodies = 0;
-	static void cb(void * user, uint8_t, uint8_t b, T, const vec3<T> &) {
+	template <typename Body> static void cb(void * user, const Body &, const Body & b, T, const vec3<T> &) {
 		hit_log * log = static_cast<hit_log *>(user);
 		(b == lite::simulator<T>::traceable_hit ? log->on_traceable : log->on_bodies)++;
 	}
