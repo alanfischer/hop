@@ -227,30 +227,31 @@ for (const name of sceneOrder) {
 	sceneButtons.set(name, el);
 }
 
-for (const sel of [posSel, rotSel]) {
-	for (const [kind, label] of SCALARS)
-		if (Module.built(kind)) sel.add(new Option(label, kind));
-	sel.onchange = build;
+const scalars = SCALARS.filter(([kind]) => Module.built(kind));
+for (const [kind, label] of scalars) posSel.add(new Option(label, kind));
+posSel.onchange = build;
+
+// A menu of what only hop has a choice of, [value, label] each, the first the default. While
+// lite runs it says what lite has instead, greyed out, and hop's choice comes back with hop.
+// Returns the function that shows it for the engine chosen.
+function hopMenu(sel, options, inLite) {
+	let choice = options[0][0];
+	sel.onchange = () => { choice = +sel.value; build(); };
+	return () => {
+		sel.replaceChildren(...(lite() ? [[0, inLite]] : options).map(([value, label]) => new Option(label, value)));
+		sel.value = lite() ? 0 : choice;
+		sel.disabled = lite();
+	};
 }
+const hopMenus = [
+	hopMenu(rotSel, scalars, 'none'),
+	hopMenu(modeSel, Module.modeNames().map((name, i) => [i, name]), 'sweep & bounce'), // playground::modes
+];
 
 Module.engineNames().forEach((name, i) => engineSel.add(new Option(name, i)));
-engineSel.onchange = () => {
-	rotSel.disabled = modeSel.disabled = lite(); // lite has no rotation, and one way to meet things
-	showModes();
-	build();
-};
-
-// playground::modes, in its order; the first, speculative, is the default. lite's own one
-// stands in their place while it runs, and hop's choice comes back with hop.
-const LITE_MODE = 'sweep & bounce';
-let hopMode = 0;
-function showModes() {
-	const names = lite() ? [LITE_MODE] : Module.modeNames();
-	modeSel.replaceChildren(...names.map((name, i) => new Option(name, i)));
-	modeSel.value = lite() ? 0 : hopMode;
-}
-modeSel.onchange = () => { hopMode = +modeSel.value; build(); };
-showModes();
+function showMenus() { for (const show of hopMenus) show(); }
+engineSel.onchange = () => { showMenus(); build(); };
+showMenus();
 
 function updateNote() {
 	const pos = +posSel.value, rot = +rotSel.value;
