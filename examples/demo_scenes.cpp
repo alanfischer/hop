@@ -133,7 +133,7 @@ template <typename T, typename Q> int run(int scene) {
 		double energy = 0;
 		int asleep = 0, dynamic = 0;
 		const auto & bodies = w->sc.bodies;
-		const double g = -ex::dbl(w->sim.get_gravity().z);
+		const double g = -ex::dbl(w->sim.get_config().gravity.z);
 		for (const auto & s : bodies)
 			if (!s->has_infinite_mass()) {
 				++dynamic;

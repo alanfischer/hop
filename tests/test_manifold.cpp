@@ -190,8 +190,8 @@ struct world {
 	// The floor is a parameter so the same world can be stood on a box solid or on
 	// traceable geometry (see make_traceable_floor) with nothing else differing.
 	explicit world(std::shared_ptr<solid<T>> on = make_floor()) {
-		sim.set_gravity(v(0, -20, 0));
 		auto config = sim.get_config();
+		config.gravity = v(0, -20, 0);
 		config.default_contact_mode = contact_mode::speculative;
 		sim.set_config(config);
 		floor = std::move(on);

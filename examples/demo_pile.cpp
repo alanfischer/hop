@@ -148,9 +148,9 @@ template <typename T, typename Q> static void run() {
 		if (IsKeyPressed(KEY_G)) {
 			gravity_on = !gravity_on;
 			if (gravity_on) {
-				sim.set_gravity({ T{}, T{}, -tr::from_milli(9810) });
+				{ auto cfg = sim.get_config(); cfg.gravity = { T{}, T{}, -tr::from_milli(9810) }; sim.set_config(cfg); }
 			} else {
-				sim.set_gravity({ T{}, T{}, T{} });
+				{ auto cfg = sim.get_config(); cfg.gravity = { T{}, T{}, T{} }; sim.set_config(cfg); }
 			}
 		}
 

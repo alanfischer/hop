@@ -73,8 +73,8 @@ template <typename T, typename Q> struct blocks {
 	std::shared_ptr<hop::solid<T, Q>> wall, small, big;
 
 	blocks(double ratio, hop::contact_mode mode, bool tuned, double small_mass = 1) {
-		sim.set_gravity({ T {}, T {}, T {} });
 		auto config = sim.get_config();
+		config.gravity = { T {}, T {}, T {} };
 		config.default_contact_mode = mode;
 		config.speculative_margin = num<T>(margin);
 		if (tuned) {

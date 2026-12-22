@@ -59,7 +59,8 @@ static long warm_allocations(contact_mode mode, int count, bool spheres, int tic
 	simulator_config<T> config;
 	config.default_contact_mode = mode;
 	config.contact_order = order;
-	simulator<T> sim(v(0, -20, 0), config);
+	config.gravity = v(0, -20, 0);
+	simulator<T> sim(config);
 	bvh_manager<T> bvh;
 	sim.set_manager(&bvh);
 

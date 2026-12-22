@@ -123,7 +123,9 @@ double angle_deg(const mat3<double> & a, const mat3<double> & b) {
 // Free spin, no contacts, 60 s at 1/64 s: the worst angle between the body and the
 // exact rotation by the ω it held each tick.
 template <typename T, typename Q> double spin_error_deg() {
-	simulator<T, Q> sim { vec3<T>() };
+	simulator_config<T, Q> config;
+	config.gravity = vec3<T>();
+	simulator<T, Q> sim(config);
 	auto s = std::make_shared<solid<T, Q>>();
 	s->add_shape(std::make_shared<shape<T, Q>>(sphere<T>(F<T>(0.5))));
 	s->set_inertia(v3<T>(0.1, 0.1, 0.1));

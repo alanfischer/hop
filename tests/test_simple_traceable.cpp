@@ -61,7 +61,7 @@ template <typename T> static void check(const char * name, double tol) {
 	lw.set_traceable(&ground);
 
 	simulator<T> sim;
-	sim.set_gravity(v<T>(0, 0, -10));
+	{ auto cfg = sim.get_config(); cfg.gravity = v<T>(0, 0, -10); sim.set_config(cfg); }
 	auto level = std::make_shared<solid<T>>();
 	level->add_shape(std::make_shared<shape<T>>(make_traceable(&ground)));
 	level->set_infinite_mass();
@@ -136,8 +136,8 @@ template <typename T> static void check(const char * name, double tol) {
 	// A box dropped on it, in each contact mode, comes to rest on it.
 	for (int mode = 0; mode < 2; ++mode) {
 		simulator<T> s2;
-		s2.set_gravity(v<T>(0, 0, -10));
 		auto cfg = s2.get_config();
+		cfg.gravity = v<T>(0, 0, -10);
 		cfg.default_contact_mode = mode ? contact_mode::speculative : contact_mode::sweep_slide;
 		s2.set_config(cfg);
 		auto ground_solid = std::make_shared<solid<T>>();

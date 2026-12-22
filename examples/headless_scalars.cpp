@@ -59,7 +59,9 @@ template <typename T, typename Q> result run() {
 
 	// spin
 	{
-		Sim sim { hop::vec3<T>() };
+		hop::simulator_config<T, Q> config;
+		config.gravity = hop::vec3<T>();
+		Sim sim(config);
 		auto s = std::make_shared<solid_t>();
 		s->add_shape(std::make_shared<typename Sim::shape_class>(hop::sphere<T>(scenes::num<T>(0.5))));
 		s->set_inertia(scenes::v3<T>(0.1, 0.1, 0.1));

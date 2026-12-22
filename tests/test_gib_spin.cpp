@@ -128,7 +128,7 @@ static int failures = 0;
 
 static double free_spin(const body_spec & s, V w0) {
 	hop::simulator<T> sim;
-	sim.set_gravity(vec(0, 0, 0));
+	{ auto cfg = sim.get_config(); cfg.gravity = vec(0, 0, 0); sim.set_config(cfg); }
 	auto b = std::make_shared<hop::solid<T>>();
 	b->add_shape(std::make_shared<hop::shape<T>>(
 	    hop::aa_box<T>(vec(-(T)s.hx, -(T)s.hy, -(T)s.hz), vec((T)s.hx, (T)s.hy, (T)s.hz))));
@@ -173,8 +173,8 @@ static void table_one() {
 // landing transient is over.
 static double land(const body_spec & s, V spin, hop::contact_mode mode, double sphere_r) {
 	hop::simulator<T> sim;
-	sim.set_gravity(vec(0, -GRAVITY, 0));
 	auto config = sim.get_config();
+	config.gravity = vec(0, -GRAVITY, 0);
 	config.default_contact_mode = mode;
 	sim.set_config(config);
 

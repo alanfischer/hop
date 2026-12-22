@@ -102,7 +102,7 @@ template <typename T> static void bench_narrow_phase(const char * label) {
 template <typename T> static std::shared_ptr<simulator<T>> make_full_tick_scene() {
 	using tr = scalar_traits<T>;
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, -tr::from_milli(9810) });
+	{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_milli(9810) }; sim->set_config(cfg); }
 
 	// Static walls: 6 thin boxes forming a 20×20×20 room centered at origin.
 	// Infinite mass doesn't exempt a solid from gravity: without the zero
@@ -160,7 +160,7 @@ template <typename T> static void bench_full_tick(const char * label) {
 
 template <typename T> static void setup_stress_scene(simulator<T> & sim, int n) {
 	using tr = scalar_traits<T>;
-	sim.set_gravity({ T {}, T {}, -tr::from_milli(9810) });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, -tr::from_milli(9810) }; sim.set_config(cfg); }
 
 	// Small room so spheres stay packed.
 	T r = tr::from_int(5);
@@ -306,8 +306,8 @@ template <typename T> static void bench_compound_narrow(const char * label) {
 
 template <typename T> static void setup_pile_scene(simulator<T> & sim, int per_side, int layers) {
 	using tr = scalar_traits<T>;
-	sim.set_gravity({ T {}, T {}, -tr::from_int(20) });
 	auto config = sim.get_config();
+	config.gravity = { T {}, T {}, -tr::from_int(20) };
 	config.default_contact_mode = contact_mode::speculative;
 	// A settled pile sleeps within its 100-tick settle, and an asleep pile times
 	// nothing. This scenario measures the solver on a resting pile, so keep it awake.
