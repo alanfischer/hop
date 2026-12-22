@@ -235,13 +235,22 @@ for (const sel of [posSel, rotSel]) {
 
 Module.engineNames().forEach((name, i) => engineSel.add(new Option(name, i)));
 engineSel.onchange = () => {
-	rotSel.disabled = modeSel.disabled = lite(); // it has neither
+	rotSel.disabled = modeSel.disabled = lite(); // lite has no rotation, and one way to meet things
+	showModes();
 	build();
 };
 
-// playground::modes, in its order; the first, speculative, is the default.
-Module.modeNames().forEach((name, i) => modeSel.add(new Option(name, i)));
-modeSel.onchange = build;
+// playground::modes, in its order; the first, speculative, is the default. lite's own one
+// stands in their place while it runs, and hop's choice comes back with hop.
+const LITE_MODE = 'sweep & bounce';
+let hopMode = 0;
+function showModes() {
+	const names = lite() ? [LITE_MODE] : Module.modeNames();
+	modeSel.replaceChildren(...names.map((name, i) => new Option(name, i)));
+	modeSel.value = lite() ? 0 : hopMode;
+}
+modeSel.onchange = () => { hopMode = +modeSel.value; build(); };
+showModes();
 
 function updateNote() {
 	const pos = +posSel.value, rot = +rotSel.value;
