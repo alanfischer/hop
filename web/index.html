@@ -29,6 +29,7 @@
 	#stats { font: 12px ui-monospace, monospace; color: #9a9aac; margin-top: 8px; white-space: pre; }
 	#help { margin-top: 8px; font-size: 12.5px; color: #b8b8c8; line-height: 1.45; }
 	#note { margin-top: 6px; font-size: 12px; color: #8a8a9c; line-height: 1.4; }
+	#note.lite { display: block; } /* says what the engine leaves out, on small screens too */
 	#crash { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
 		background: rgba(22, 22, 30, 0.85); font-size: 16px; line-height: 1.6; }
 	#crash a { color: #9ec3ff; }
@@ -58,6 +59,8 @@
 		<select id="rot" title="The rotation scalar: orientations and spin"></select>
 	</div>
 	<div class="row">
+		<label for="engine">engine</label>
+		<select id="engine" title="hop, or hop::lite, its small translation-only simulator for 8-bit machines, running the same scene"></select>
 		<label for="mode">contacts</label>
 		<select id="mode" title="How bodies are kept out of each other: speculative contacts solved together, or each body swept to its first hit and slid along it"></select>
 	</div>

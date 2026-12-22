@@ -53,6 +53,8 @@
 #include <string>
 #include <type_traits>
 
+#include "num.h"
+
 namespace ex {
 
 enum class scalar_kind { float_, double_, fixed8, fixed12, fixed16, fixed32 };
@@ -200,17 +202,6 @@ inline scalar_pair parse_scalars(int & argc, char ** argv, scalar_kind def = sca
 template <typename F> auto with_scalars(scalar_pair kinds, F && f) {
 	return with_scalar(kinds.position, [&](auto t) { return with_scalar(kinds.rotation, [&](auto q) { return f(t, q); }); });
 }
-
-// A literal in any scalar type: ex::num<T>(0.75). Fixed-point goes through
-// float, so it inherits float's precision, which is plenty for scene setup.
-template <typename T> constexpr T num(double d) {
-	if constexpr (hop::is_fixed_scalar_v<T>)
-		return T::from_float(static_cast<float>(d));
-	else
-		return static_cast<T>(d);
-}
-
-template <typename T> hop::vec3<T> vec(double x, double y, double z) { return { num<T>(x), num<T>(y), num<T>(z) }; }
 
 template <typename T> double dbl(T v) {
 	if constexpr (std::is_floating_point_v<T>)

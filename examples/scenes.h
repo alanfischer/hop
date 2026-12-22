@@ -4,6 +4,10 @@
 // Each builder fills a simulator and returns the bodies worth drawing, so a
 // front end (three.js, raylib, a headless hash) needs nothing scene-specific
 // beyond the shapes it reads back from the solids.
+//
+// All but build_box_pile build on a hop::lite::simulator too (include hop/lite.h, and give
+// it room for the bodies): they keep to the calls the two simulators share, and lite ignores
+// those for spin and friction, which it hasn't got. So in lite nothing turns or grips.
 
 #pragma once
 
@@ -14,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "bounce_room.h"
 #include "example_common.h"
 
 namespace scenes {
@@ -42,24 +47,39 @@ template <typename S> uint64_t hash_state(uint64_t h, const S & s) {
 }
 
 template <typename Sim> struct scene {
-	using solid_t = typename Sim::solid_class;
-	std::vector<std::shared_ptr<solid_t>> bodies; // every solid, statics first
+	std::vector<typename Sim::solid_ptr> bodies; // every solid, statics first
 	int first_dynamic = 0;
 };
 
+// A material: hop's defaults (restitutions averaged), but for these.
+template <typename T> hop::material<T> surface(double restitution, double static_friction = 0.5, double dynamic_friction = 0.5) {
+	hop::material<T> m;
+	m.restitution = num<T>(restitution);
+	m.static_friction = num<T>(static_friction);
+	m.dynamic_friction = num<T>(dynamic_friction);
+	return m;
+}
+
 template <typename Sim, typename T>
-std::shared_ptr<typename Sim::solid_class> add_static_box(Sim & sim, scene<Sim> & sc, const hop::vec3<T> & half,
-                                                          const hop::vec3<T> & pos, T restitution) {
-	auto s = std::make_shared<typename Sim::solid_class>();
-	s->set_infinite_mass();
-	s->set_coefficient_of_gravity(T {});
-	auto m = s->get_material();
-	m.restitution = restitution;
+typename Sim::solid_ptr
+add_static_box(Sim & sim, scene<Sim> & sc, const hop::vec3<T> & half, const hop::vec3<T> & pos, double restitution) {
+	auto s = sim.add_body(hop::rounded_box<T>::box(half), pos, T {}, hop::body_static);
+	s->set_material(surface<T>(restitution));
+	sc.bodies.push_back(s);
+	return s;
+}
+
+// A moving body of mass 1, by default one that doesn't spin (no inertia).
+template <typename Sim, typename T>
+typename Sim::solid_ptr add_moving(Sim & sim,
+                                   scene<Sim> & sc,
+                                   const hop::rounded_box<T> & shape,
+                                   const hop::vec3<T> & pos,
+                                   const hop::material<T> & m,
+                                   const hop::vec3<T> & inertia = {}) {
+	auto s = sim.add_body(shape, pos, hop::scalar_traits<T>::one());
 	s->set_material(m);
-	hop::vec3<T> lo(-half.x, -half.y, -half.z);
-	s->add_shape(std::make_shared<typename Sim::shape_class>(hop::aa_box<T>(lo, half)));
-	s->set_position(pos);
-	sim.add_solid(s);
+	s->set_inertia(inertia);
 	sc.bodies.push_back(s);
 	return s;
 }
@@ -77,64 +97,16 @@ template <typename T> hop::convex_solid<T> make_octahedron(T r) {
 	return cs;
 }
 
-// demo_bounce's room: six walls, a tumbling box, two capsules on a spring and a
-// rope, an octahedron sprung to a sphere, and a roped bola. Elastic, frictionless.
+// demo_bounce's room (bounce_room.h).
 template <typename Sim> scene<Sim> build_bounce(Sim & sim) {
 	using T = typename Sim::scalar_type;
-	using tr = hop::scalar_traits<T>;
-	using solid_t = typename Sim::solid_class;
-	using shape_t = typename Sim::shape_class;
-	using constraint_t = typename Sim::constraint_class;
+	const auto room = build_bounce_room(sim, [](Sim & w, T r, const hop::vec3<T> & pos, T mass) {
+		return w.add_body(make_octahedron<T>(r), pos, mass);
+	});
 	scene<Sim> sc;
-	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
-
-	const T one = tr::one();
-	add_static_box(sim, sc, v3<T>(3, 3, 0.5), v3<T>(0, 0, -0.5), one);
-	add_static_box(sim, sc, v3<T>(3, 3, 0.5), v3<T>(0, 0, 6.5), one);
-	add_static_box(sim, sc, v3<T>(0.5, 3, 3), v3<T>(-3.5, 0, 3), one);
-	add_static_box(sim, sc, v3<T>(0.5, 3, 3), v3<T>(3.5, 0, 3), one);
-	add_static_box(sim, sc, v3<T>(3, 0.5, 3), v3<T>(0, -3.5, 3), one);
-	add_static_box(sim, sc, v3<T>(3, 0.5, 3), v3<T>(0, 3.5, 3), one);
-	sc.first_dynamic = static_cast<int>(sc.bodies.size());
-
-	auto body = [&](auto shape, hop::vec3<T> inertia, hop::vec3<T> pos, hop::vec3<T> vel) {
-		auto s = std::make_shared<solid_t>();
-		s->set_mass(one);
-		auto m = s->get_material();
-		m.restitution = one;
-		m.combine = hop::restitution_combine::minimum;
-		m.static_friction = T {};
-		m.dynamic_friction = T {};
-		s->set_material(m);
-		s->add_shape(std::make_shared<shape_t>(shape));
-		s->set_inertia(inertia);
-		s->set_position(pos);
-		s->set_velocity(vel);
-		sim.add_solid(s);
-		sc.bodies.push_back(s);
-		return s;
-	};
-	// b is the other solid, or a fixed point in the world.
-	auto link = [&](auto a, auto b, typename constraint_t::type type, double rest, double k) {
-		auto c = std::make_shared<constraint_t>(a, b);
-		c->set_type(type);
-		c->set_rest_length(num<T>(rest));
-		c->set_spring_constant(num<T>(k));
-		c->set_damping_constant(T {});
-		sim.add_constraint(c);
-	};
-
-	body(hop::aa_box<T>(v3<T>(-0.5, -0.5, -0.5), v3<T>(0.5, 0.5, 0.5)), v3<T>(0.167, 0.167, 0.167), v3<T>(1, 0, 4), v3<T>(3, -2, 0));
-	auto pendulum = body(hop::capsule<T>(v3<T>(0, 0, -0.75), v3<T>(0, 0, 1.5), num<T>(0.4)), v3<T>(0.5, 0.5, 0.1), v3<T>(2, 0, 3), v3<T>(-2, 1, 0));
-	link(pendulum, v3<T>(1.5, 0, 6), constraint_t::type::spring, 2, 6);
-	auto leash = body(hop::capsule<T>(v3<T>(-0.9, 0, 0), v3<T>(1.8, 0, 0), num<T>(0.3)), v3<T>(0.1, 0.5, 0.5), v3<T>(-2, -1, 2), v3<T>(1, 2, 3));
-	link(leash, v3<T>(-1.5, -1, 6), constraint_t::type::rope, 3, 20);
-	auto octa = body(make_octahedron<T>(num<T>(0.5)), v3<T>(0.1, 0.1, 0.1), v3<T>(-1, 1, 5), v3<T>(2, -1, 0));
-	auto sphere = body(hop::sphere<T>(num<T>(0.4)), v3<T>(0.064, 0.064, 0.064), v3<T>(0.5, 1, 5), v3<T>(-1, 2, 1));
-	link(octa, sphere, constraint_t::type::spring, 1.5, 8);
-	auto bola_a = body(hop::sphere<T>(num<T>(0.35)), v3<T>(0.049, 0.049, 0.049), v3<T>(1, 2, 2), v3<T>(3, -2, 2));
-	auto bola_b = body(hop::sphere<T>(num<T>(0.35)), v3<T>(0.049, 0.049, 0.049), v3<T>(2, 1.5, 2), v3<T>(-2, 3, 1));
-	link(bola_a, bola_b, constraint_t::type::rope, 1.4, 25);
+	sc.bodies.assign(room.wall, room.wall + room.n_walls);
+	sc.first_dynamic = room.n_walls;
+	sc.bodies.insert(sc.bodies.end(), { room.box, room.pendulum, room.leash, room.octa, room.partner, room.bola_a, room.bola_b });
 	return sc;
 }
 
@@ -144,50 +116,30 @@ template <typename Sim> scene<Sim> build_bounce(Sim & sim) {
 template <typename Sim> scene<Sim> build_tumble(Sim & sim) {
 	using T = typename Sim::scalar_type;
 	using R = typename Sim::rotation_type;
-	using tr = hop::scalar_traits<T>;
 	using rtr = hop::scalar_traits<R>;
-	using solid_t = typename Sim::solid_class;
-	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
 
-	auto floor = add_static_box(sim, sc, v3<T>(4, 4, 0.5), v3<T>(0, 0, -0.5), num<T>(0.3));
+	auto floor = add_static_box(sim, sc, v3<T>(4, 4, 0.5), v3<T>(0, 0, -0.5), 0.3);
 	hop::quat<R> tilt;
 	hop::set_quat_from_axis_angle(tilt, hop::vec3<R>(rtr::one(), R {}, R {}), num<R>(0.21));
 	floor->set_orientation_from_quat(tilt);
 	// A trough to catch what rolls off: a lip along the low end and walls round it.
-	add_static_box(sim, sc, v3<T>(4.6, 0.3, 1), v3<T>(0, -4.3, 0), num<T>(0.3));
-	add_static_box(sim, sc, v3<T>(4.6, 0.3, 1.5), v3<T>(0, 4.3, 1.2), num<T>(0.3));
-	add_static_box(sim, sc, v3<T>(0.3, 4.6, 1.5), v3<T>(-4.3, 0, 0.5), num<T>(0.3));
-	add_static_box(sim, sc, v3<T>(0.3, 4.6, 1.5), v3<T>(4.3, 0, 0.5), num<T>(0.3));
-	add_static_box(sim, sc, v3<T>(4.6, 4.6, 0.3), v3<T>(0, 0, -1.6), num<T>(0.3));
+	add_static_box(sim, sc, v3<T>(4.6, 0.3, 1), v3<T>(0, -4.3, 0), 0.3);
+	add_static_box(sim, sc, v3<T>(4.6, 0.3, 1.5), v3<T>(0, 4.3, 1.2), 0.3);
+	add_static_box(sim, sc, v3<T>(0.3, 4.6, 1.5), v3<T>(-4.3, 0, 0.5), 0.3);
+	add_static_box(sim, sc, v3<T>(0.3, 4.6, 1.5), v3<T>(4.3, 0, 0.5), 0.3);
+	add_static_box(sim, sc, v3<T>(4.6, 4.6, 0.3), v3<T>(0, 0, -1.6), 0.3);
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
 
+	using shape = hop::rounded_box<T>;
+	const shape shapes[3] = { shape::box(v3<T>(0.4, 0.4, 0.4)), shape::sphere(num<T>(0.4)), shape::capsule(0, num<T>(0.5), num<T>(0.25)) };
+	const hop::vec3<T> inertias[3] = { v3<T>(0.107, 0.107, 0.107), v3<T>(0.064, 0.064, 0.064), v3<T>(0.03, 0.12, 0.12) };
 	for (int i = 0; i < 6; ++i) {
-		auto s = std::make_shared<solid_t>();
-		s->set_mass(tr::one());
-		auto m = s->get_material();
-		m.restitution = num<T>(0.3);
-		m.static_friction = num<T>(0.6);
-		m.dynamic_friction = num<T>(0.4);
-		s->set_material(m);
-		const double x = -2.5 + i;
-		const int kind = i % 3;
-		if (kind == 0) {
-			s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-0.4, -0.4, -0.4), v3<T>(0.4, 0.4, 0.4))));
-			s->set_inertia(v3<T>(0.107, 0.107, 0.107));
-		} else if (kind == 1) {
-			s->add_shape(std::make_shared<shape_t>(hop::sphere<T>(num<T>(0.4))));
-			s->set_inertia(v3<T>(0.064, 0.064, 0.064));
-		} else {
-			s->add_shape(std::make_shared<shape_t>(hop::capsule<T>(v3<T>(-0.5, 0, 0), v3<T>(1, 0, 0), num<T>(0.25))));
-			s->set_inertia(v3<T>(0.03, 0.12, 0.12));
-		}
-		s->set_position(v3<T>(x, 1.5 + 0.3 * (i % 2), 2 + 0.6 * i));
+		auto s = add_moving(sim, sc, shapes[i % 3], v3<T>(-2.5 + i, 1.5 + 0.3 * (i % 2), 2 + 0.6 * i), surface<T>(0.3, 0.6, 0.4),
+		                    inertias[i % 3]);
 		s->set_velocity(v3<T>(0.3 * (i % 2 ? 1 : -1), -0.5, 0));
 		s->set_angular_velocity(v3<R>(1.5 - 0.5 * i, 0.8, 2 - 0.7 * i));
-		sim.add_solid(s);
-		sc.bodies.push_back(s);
 	}
 	return sc;
 }
@@ -197,50 +149,26 @@ template <typename Sim> scene<Sim> build_tumble(Sim & sim) {
 template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 	using T = typename Sim::scalar_type;
 	using R = typename Sim::rotation_type;
-	using tr = hop::scalar_traits<T>;
-	using solid_t = typename Sim::solid_class;
-	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
 
 	// A walled pit round the table catches what it flings off.
-	add_static_box(sim, sc, v3<T>(5, 5, 0.5), v3<T>(0, 0, -1.5), num<T>(0.2));
-	add_static_box(sim, sc, v3<T>(0.5, 5, 1), v3<T>(-5.5, 0, -0.5), num<T>(0.2));
-	add_static_box(sim, sc, v3<T>(0.5, 5, 1), v3<T>(5.5, 0, -0.5), num<T>(0.2));
-	add_static_box(sim, sc, v3<T>(6, 0.5, 1), v3<T>(0, -5.5, -0.5), num<T>(0.2));
-	add_static_box(sim, sc, v3<T>(6, 0.5, 1), v3<T>(0, 5.5, -0.5), num<T>(0.2));
-	auto table = std::make_shared<solid_t>();
-	table->set_infinite_mass();
-	table->set_coefficient_of_gravity(T {});
-	auto tm = table->get_material();
-	tm.static_friction = num<T>(0.8);
-	tm.dynamic_friction = num<T>(0.6);
-	table->set_material(tm);
-	table->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-3, -3, -0.25), v3<T>(3, 3, 0.25))));
-	table->set_position(v3<T>(0, 0, -0.25));
+	add_static_box(sim, sc, v3<T>(5, 5, 0.5), v3<T>(0, 0, -1.5), 0.2);
+	add_static_box(sim, sc, v3<T>(0.5, 5, 1), v3<T>(-5.5, 0, -0.5), 0.2);
+	add_static_box(sim, sc, v3<T>(0.5, 5, 1), v3<T>(5.5, 0, -0.5), 0.2);
+	add_static_box(sim, sc, v3<T>(6, 0.5, 1), v3<T>(0, -5.5, -0.5), 0.2);
+	add_static_box(sim, sc, v3<T>(6, 0.5, 1), v3<T>(0, 5.5, -0.5), 0.2);
+	auto table = sim.add_body(hop::rounded_box<T>::box(v3<T>(3, 3, 0.25)), v3<T>(0, 0, -0.25), T {}, hop::body_static);
+	table->set_material(surface<T>(0.5, 0.8, 0.6));
 	table->set_angular_velocity(v3<R>(0, 0, 1));
-	sim.add_solid(table);
 	sc.bodies.push_back(table);
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
 
+	using shape = hop::rounded_box<T>;
 	for (int i = 0; i < 5; ++i) {
-		auto s = std::make_shared<solid_t>();
-		s->set_mass(tr::one());
-		auto m = s->get_material();
-		m.restitution = num<T>(0.1);
-		m.static_friction = num<T>(0.7);
-		m.dynamic_friction = num<T>(0.5);
-		s->set_material(m);
-		if (i % 2 == 0) {
-			s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-0.3, -0.3, -0.3), v3<T>(0.3, 0.3, 0.3))));
-			s->set_inertia(v3<T>(0.06, 0.06, 0.06));
-		} else {
-			s->add_shape(std::make_shared<shape_t>(hop::sphere<T>(num<T>(0.3))));
-			s->set_inertia(v3<T>(0.036, 0.036, 0.036));
-		}
-		s->set_position(v3<T>(0.5 + 0.5 * i, 0, 0.35));
-		sim.add_solid(s);
-		sc.bodies.push_back(s);
+		const bool box = i % 2 == 0;
+		add_moving(sim, sc, box ? shape::box(v3<T>(0.3, 0.3, 0.3)) : shape::sphere(num<T>(0.3)), v3<T>(0.5 + 0.5 * i, 0, 0.35),
+		           surface<T>(0.1, 0.7, 0.5), box ? v3<T>(0.06, 0.06, 0.06) : v3<T>(0.036, 0.036, 0.036));
 	}
 	return sc;
 }
@@ -253,23 +181,15 @@ template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 	using R = typename Sim::rotation_type;
 	using T = typename Sim::scalar_type;
-	using solid_t = typename Sim::solid_class;
-	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	{ auto cfg = sim.get_config(); cfg.gravity = hop::vec3<T>(); sim.set_config(cfg); }
 	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<R> w) {
-		auto s = std::make_shared<solid_t>();
-		s->set_mass(hop::scalar_traits<T>::one());
-		hop::vec3<T> lo(-half.x, -half.y, -half.z);
-		s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(lo, half)));
 		// A solid box's principal inertia, m = 1: (b² + c²)/12 on full lengths = (h_b² + h_c²)/3.
 		const T third = hop::scalar_traits<T>::third();
-		s->set_inertia(hop::vec3<T>((half.y * half.y + half.z * half.z) * third, (half.x * half.x + half.z * half.z) * third,
-		                            (half.x * half.x + half.y * half.y) * third));
-		s->set_position(pos);
+		auto s = add_moving(sim, sc, hop::rounded_box<T>::box(half), pos, hop::material<T>(),
+		                    hop::vec3<T>((half.y * half.y + half.z * half.z) * third, (half.x * half.x + half.z * half.z) * third,
+		                                 (half.x * half.x + half.y * half.y) * third));
 		s->set_angular_velocity(w);
-		sim.add_solid(s);
-		sc.bodies.push_back(s);
 	};
 	spinner(v3<T>(0.5, 0.5, 0.5), v3<T>(-2.6, 0, 3), v3<R>(0.96, 1.2, 1.28));
 	spinner(v3<T>(0.15, 0.6, 0.35), v3<T>(0, 0, 3), v3<R>(0.02, 0, 3)); // intermediate axis: z
@@ -321,40 +241,23 @@ template <typename Sim> scene<Sim> build_box_pile(Sim & sim, int side, int layer
 // rows on rotating boxes, and sleep. The caller sets the manager and config.
 template <typename Sim> scene<Sim> build_mixed_pile(Sim & sim) {
 	using T = typename Sim::scalar_type;
-	using tr = hop::scalar_traits<T>;
-	using solid_t = typename Sim::solid_class;
-	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
-	const T r = num<T>(0.0);
-	add_static_box(sim, sc, v3<T>(4, 4, 0.5), v3<T>(0, 0, -0.5), r);
-	add_static_box(sim, sc, v3<T>(0.5, 4, 4), v3<T>(-4.5, 0, 3), r);
-	add_static_box(sim, sc, v3<T>(0.5, 4, 4), v3<T>(4.5, 0, 3), r);
-	add_static_box(sim, sc, v3<T>(4, 0.5, 4), v3<T>(0, -4.5, 3), r);
-	add_static_box(sim, sc, v3<T>(4, 0.5, 4), v3<T>(0, 4.5, 3), r);
+	add_static_box(sim, sc, v3<T>(4, 4, 0.5), v3<T>(0, 0, -0.5), 0);
+	add_static_box(sim, sc, v3<T>(0.5, 4, 4), v3<T>(-4.5, 0, 3), 0);
+	add_static_box(sim, sc, v3<T>(0.5, 4, 4), v3<T>(4.5, 0, 3), 0);
+	add_static_box(sim, sc, v3<T>(4, 0.5, 4), v3<T>(0, -4.5, 3), 0);
+	add_static_box(sim, sc, v3<T>(4, 0.5, 4), v3<T>(0, 4.5, 3), 0);
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
 	int n = 0;
 	for (int z = 0; z < 6; ++z)
 		for (int y = 0; y < 6; ++y)
 			for (int x = 0; x < 6; ++x, ++n) {
-				auto s = std::make_shared<solid_t>();
-				s->set_mass(tr::one());
-				hop::material<T> m;
-				m.restitution = num<T>(0.3);
-				m.static_friction = num<T>(0.5);
-				m.dynamic_friction = num<T>(0.4);
-				s->set_material(m);
-				if (n % 3 == 0) {
-					const T h = num<T>(0.3);
-					s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(hop::vec3<T>(-h, -h, -h), hop::vec3<T>(h, h, h))));
-					s->set_inertia(v3<T>(0.06, 0.06, 0.06));
-				} else {
-					s->add_shape(std::make_shared<shape_t>(hop::sphere<T>(hop::vec3<T>(), num<T>(0.3))));
-					if (n % 3 == 1) s->set_inertia(v3<T>(0.036, 0.036, 0.036));
-				}
-				s->set_position(v3<T>(-2.5 + x * 0.9 + (z % 2) * 0.1, -2.5 + y * 0.9, 1 + z * 0.9));
+				using shape = hop::rounded_box<T>;
+				const double inertia[3] = { 0.06, 0.036, 0 };
+				const double I = inertia[n % 3];
+				auto s = add_moving(sim, sc, n % 3 == 0 ? shape::box(v3<T>(0.3, 0.3, 0.3)) : shape::sphere(num<T>(0.3)),
+				                    v3<T>(-2.5 + x * 0.9 + (z % 2) * 0.1, -2.5 + y * 0.9, 1 + z * 0.9), surface<T>(0.3, 0.5, 0.4), v3<T>(I, I, I));
 				s->set_velocity(v3<T>(((n * 7) % 5 - 2) * 0.3, ((n * 3) % 5 - 2) * 0.3, 0));
-				sim.add_solid(s);
-				sc.bodies.push_back(s);
 			}
 	return sc;
 }
@@ -365,32 +268,21 @@ template <typename Sim> scene<Sim> build_mixed_pile(Sim & sim) {
 // millimetre apart, so nothing begins in contact. The caller sets the config.
 template <typename Sim> scene<Sim> build_tower(Sim & sim, int layers = 13) {
 	using T = typename Sim::scalar_type;
-	using solid_t = typename Sim::solid_class;
-	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
 	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
-	add_static_box(sim, sc, v3<T>(12, 12, 0.5), v3<T>(0, 0, -0.5), num<T>(0.1));
+	add_static_box(sim, sc, v3<T>(12, 12, 0.5), v3<T>(0, 0, -0.5), 0.1);
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
 	const double len = 1.5, wide = 0.5, thick = 0.3, gap = 0.001;
-	hop::material<T> m;
-	m.restitution = num<T>(0.1);
-	m.static_friction = num<T>(0.6);
-	m.dynamic_friction = num<T>(0.5);
+	const auto m = surface<T>(0.1, 0.6, 0.5);
 	for (int L = 0; L < layers; ++L) {
 		const bool along_x = L % 2 == 0;
 		for (int i = -1; i <= 1; ++i) {
-			auto s = std::make_shared<solid_t>();
-			s->set_mass(hop::scalar_traits<T>::one());
-			s->set_material(m);
 			const double hx = (along_x ? len : wide) / 2, hy = (along_x ? wide : len) / 2, hz = thick / 2;
-			s->add_shape(std::make_shared<shape_t>(hop::aa_box<T>(v3<T>(-hx, -hy, -hz), v3<T>(hx, hy, hz))));
-			// A solid box's principal inertia, m = 1: (b² + c²)/12 on full lengths.
-			s->set_inertia(v3<T>((4 * hy * hy + 4 * hz * hz) / 12, (4 * hx * hx + 4 * hz * hz) / 12,
-			                     (4 * hx * hx + 4 * hy * hy) / 12));
 			const double across = i * (wide + gap);
-			s->set_position(v3<T>(along_x ? 0 : across, along_x ? across : 0, hz + gap + L * (thick + gap)));
-			sim.add_solid(s);
-			sc.bodies.push_back(s);
+			// A solid box's principal inertia, m = 1: (b² + c²)/12 on full lengths.
+			add_moving(sim, sc, hop::rounded_box<T>::box(v3<T>(hx, hy, hz)),
+			           v3<T>(along_x ? 0 : across, along_x ? across : 0, hz + gap + L * (thick + gap)), m,
+			           v3<T>((4 * hy * hy + 4 * hz * hz) / 12, (4 * hx * hx + 4 * hz * hz) / 12, (4 * hx * hx + 4 * hy * hy) / 12));
 		}
 	}
 	return sc;

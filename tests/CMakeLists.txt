@@ -54,6 +54,12 @@ add_executable(test_lite_swap test_lite_swap.cpp)
 target_link_libraries(test_lite_swap PRIVATE hop)
 add_test(NAME test_lite_swap COMMAND test_lite_swap)
 
+# The web playground's world, natively, on both engines.
+add_executable(test_playground test_playground.cpp)
+target_link_libraries(test_playground PRIVATE hop)
+target_include_directories(test_playground PRIVATE ../examples)
+add_test(NAME test_playground COMMAND test_playground)
+
 add_executable(test_fixed32 test_fixed32.cpp)
 target_link_libraries(test_fixed32 PRIVATE hop)
 add_test(NAME test_fixed32 COMMAND test_fixed32)

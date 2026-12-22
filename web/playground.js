@@ -26,6 +26,16 @@ const SCENES = {
 	turntable: { z: -0.5, dist: 16, note: 'A spinning table carries its riders round by friction alone; the outer ones slide off.' },
 	spinners: { z: 3, dist: 9, note: 'No gravity and nothing to hit: a cube turning steadily, a flat box spun about its middle axis that keeps flipping over (the Dzhanibekov effect), and a precessing rod. Grab one to spin it yourself.' },
 };
+// playground::engine_id. What each scene's note says in lite instead, by scene.
+const LITE = 1;
+const LITE_NOTES = {
+	tower: 'With no friction to hold them and no solver to stack them, the planks slide off one another and the tower comes down.',
+	pile: 'The same 216 boxes and spheres. Nothing grips, piles up or falls asleep: they spread out over the floor and go on jostling.',
+	tumble: 'The floor can\'t tilt and nothing tumbles: the bodies drop onto the flat and slide.',
+	bounce: 'What lite is for: springs, ropes and elastic bounces. This room, with a sphere for the octahedron, is the one it runs on a Commodore 64.',
+	turntable: 'The table can\'t turn, so its riders just sit there.',
+	spinners: 'Nothing spins and there is no gravity, so nothing happens until you throw something.',
+};
 // ex::scalar_kind, in menu order.
 // Kinds 2 to 5 are the fixed-point ones.
 const SCALARS = [[0, 'float'], [1, 'double'], [4, 'fixed 16.16'], [5, 'fixed 32.32'], [3, 'fixed 12.12'], [2, 'fixed 8.8']];
@@ -78,7 +88,8 @@ let bodies = [];          // per hop body: { group, meshes, color, fixed, awake 
 const pickables = [];     // the meshes of moving bodies
 let changed = true;       // the world moved, or bodies came or went, since the last frame
 const posSel = document.getElementById('pos'), rotSel = document.getElementById('rot');
-const modeSel = document.getElementById('mode');
+const modeSel = document.getElementById('mode'), engineSel = document.getElementById('engine');
+const lite = () => +engineSel.value === LITE;
 const root = new THREE.Group();
 scene3.add(root);
 
@@ -155,7 +166,7 @@ function addBodies(from, color) {
 function build() {
 	release();
 	world?.delete();
-	world = new Module.Playground(sceneOrder.indexOf(sceneName), +posSel.value, +rotSel.value, +modeSel.value);
+	world = new Module.Playground(+engineSel.value, sceneOrder.indexOf(sceneName), +posSel.value, +rotSel.value, +modeSel.value);
 	for (const b of bodies) {
 		if (!b) continue;
 		root.remove(b.group);
@@ -202,6 +213,12 @@ for (const sel of [posSel, rotSel]) {
 	sel.onchange = build;
 }
 
+Module.engineNames().forEach((name, i) => engineSel.add(new Option(name, i)));
+engineSel.onchange = () => {
+	rotSel.disabled = modeSel.disabled = lite(); // it has neither
+	build();
+};
+
 // playground::modes, in its order; the first, speculative, is the default.
 Module.modeNames().forEach((name, i) => modeSel.add(new Option(name, i)));
 modeSel.onchange = build;
@@ -210,9 +227,11 @@ function updateNote() {
 	const pos = +posSel.value, rot = +rotSel.value;
 	let extra = '';
 	if (pos === 2) extra = ' Fixed 8.8 holds ±128 m to 1/256 m, and caps speeds near 6 m/s: watch where it gives out.';
-	else if (pos >= 2 && rot >= 2) extra = ' In fixed point every run is the same, bit for bit, on any machine.';
-	if (+modeSel.value === 1) extra += ' Sweep & slide moves each body to its first hit and slides it along, as a character controller moves. Stacks never settle in it: they stay awake, and the tower\'s planks twist through one another.';
-	document.getElementById('note').textContent = SCENES[sceneName].note + extra;
+	else if (pos >= 2 && (lite() || rot >= 2)) extra = ' In fixed point every run is the same, bit for bit, on any machine.';
+	if (!lite() && +modeSel.value === 1) extra += ' Sweep & slide moves each body to its first hit and slides it along, as a character controller moves. Stacks never settle in it: they stay awake, and the tower\'s planks twist through one another.';
+	const note = lite() ? 'hop::lite has no rotation or friction. ' + LITE_NOTES[sceneName] : SCENES[sceneName].note;
+	document.getElementById('note').textContent = note + extra;
+	document.getElementById('note').classList.toggle('lite', lite());
 }
 
 let paused = false, slow = false;
@@ -374,7 +393,7 @@ function tick(now) {
 	if (now - statsAt > 250) {
 		statsAt = now;
 		stats.textContent = `${shown} bodies, ${awake} awake   ${world.time().toFixed(1)} s\n` +
-			`hop: ${tickMs.toFixed(2)} ms a tick (${(DT * 1000).toFixed(1)} ms of time)`;
+			`${engineSel.selectedOptions[0].text}: ${tickMs.toFixed(2)} ms a tick (${(DT * 1000).toFixed(1)} ms of time)`;
 	}
 }
 
