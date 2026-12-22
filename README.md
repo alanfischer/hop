@@ -320,11 +320,20 @@ game<hop::simulator<double, double>> on_hop;
 
 ### What the two share
 
-- **Bodies.** `add_body(rounded_box, position, mass, flags)` and `add_static_box(mins, maxs)`, with the flags `body_static`, `body_trigger` and `body_no_gravity` (`hop/body_flags.h`). lite gives a `lite::solid`, the simulator and the body's index; the simulator gives a `std::shared_ptr<hop::solid>`. Both are `Simulator::solid_ptr`, both test false for no body, and both take `->get_position()`, `set_position`, `get_velocity`, `set_velocity`, `set_restitution` and `get_rounded_box`. The simulator gives a body lite's surface: restitution 1 combined by the minimum, and no friction. Its bodies have no inertia, so they don't spin, as in lite.
-- **Links.** `add_spring(a, b, rest, stiffness, damping)`, `add_anchor_spring(a, point, ...)`, `add_rope(a, b, length)` and `add_anchor_rope(a, point, length)`. lite gives a `lite::constraint`; the simulator a `std::shared_ptr<hop::constraint>`. Both are `Simulator::constraint_ptr` and take `->get_type()` (compare with `Simulator::constraint_type::rope`), `get_start_solid`, `get_end_solid` (none for a link to a fixed point), `get_end_point`, `get_rest_length`, `get_spring_constant` and `get_damping_constant`.
+- **Bodies.** `add_body(rounded_box, position, mass, flags)` and `add_static_box(mins, maxs)`, with the flags `body_static`, `body_trigger` and `body_no_gravity` (`hop/body_flags.h`). lite gives a `lite::solid`, the simulator and the body's index; the simulator gives a `std::shared_ptr<hop::solid>`. Both are `Simulator::solid_ptr`, both test false for no body, and both take `->get_position()`, `set_position`, `get_velocity`, `set_velocity`, `set_restitution`, `get_rounded_box`, `get_mass`, `has_infinite_mass`, `active`, `activate` and `deactivate`. The simulator gives a body lite's surface: restitution 1 combined by the minimum, and no friction. Its bodies have no inertia, so they don't spin, as in lite. `add_body` takes a `convex_solid` too, which in lite is the sphere that reaches its furthest corner.
+- **Links.** `add_spring(a, b, rest, stiffness, damping)`, `add_anchor_spring(a, point, ...)`, `add_rope(a, b, length)` and `add_anchor_rope(a, point, length)`. lite gives a `lite::constraint`; the simulator a `std::shared_ptr<hop::constraint>`. Both are `Simulator::constraint_ptr` and take `->get_type()` (compare with `Simulator::constraint_type::rope`), `get_start_solid`, `get_end_solid` (none for a link to a fixed point), `get_end_point`, `get_rest_length`, `get_spring_constant`, `get_damping_constant` and `set_end_point`. `remove_constraint(link)` takes one away.
 - **Settings and stepping.** `get_config()`, `set_config(config)` (or the config given to the constructor) and `update(dt)`. Each has its own `simulator_config`, `hop::simulator_config` and `hop::lite::simulator_config`, and lite's holds the fields it has under hop's names: `gravity` (both default to 9.81 m/s² down z), `micro_collision_threshold` and `max_collision_iterations` (hop's default 16, lite's 4). So `auto c = w.get_config(); c.gravity = g; w.set_config(c);` reads the same in both. hop's config has more fields, which don't build against lite.
 - **Level geometry.** `set_traceable(&level)`: one `simple_traceable` serves both. The simulator makes a static solid of it, with lite's surface; `traceable_solid()` names it in both (`->set_restitution(e)` sets the level's).
 - **Traces.** `trace_solid(hit, mover, seg)`, with a body of the simulator as the mover, leaving itself out, and `trace_segment(hit, seg, ignore)` for a point: each fills a `simple_trace_hit` and gives the solid it met, `traceable_solid()` for the level, or none. Test what it gives for none, not `hit.hit`: lite leaves `hit` as it was when it meets nothing.
+
+### What lite ignores
+
+A scene that spins and grips on the simulator builds against lite as it is: lite takes these calls and does nothing with them (`hop/lite.h` lists them at its top). `Simulator::has_rotation` and `has_friction`, true in the simulator and false in lite, tell a game which it has. The scenes in `examples/scenes.h` are written this way, and the web playground runs them on either.
+
+- `set_inertia`, `set_angular_velocity` and `set_orientation_from_quat`. `get_angular_velocity` gives zero and `get_orientation_quat` the identity.
+- `set_material`, but for its restitution.
+- A constraint's `set_local_anchor_a` and `_b`: lite's links hold bodies by their centres.
+- The stiffness and damping `add_rope` and `add_anchor_rope` take.
 
 ### What doesn't build against a simulator yet
 
@@ -343,16 +352,18 @@ game<hop::simulator<double, double>> on_hop;
 - **The solver.** lite moves each body in turn, sweeping and bouncing (leapfrog); hop solves contacts together, with manifolds, and lets still bodies sleep. Scenes come out close, not bit for bit: in the test a crate settles at 0.500 in lite and 0.501 in hop.
 - **Ropes.** lite's is a hard length limit; hop's is a stiff spring that pulls only when stretched. Without a stiffness of its own, `add_rope` gets 400 times the reduced mass of its ends (20 rad/s) and a tenth of critical damping: a body hanging still on one sits 2.5 cm lower than in lite, a two-body chain's lower body about 10 cm lower, and a rope snapped taut fast comes back at about 3/4 of its speed. So the ball in the example above, dropped a metre onto the end of its rope, comes to rest on hop's within seconds, where on lite's (which snaps back elastically, whatever the body's restitution) it is still bouncing between 2.0 and 3.0 after 25 s. Without the damping a chain swayed on in hop where lite's holds still. These are tuned for small ticks: at 1/60 s and 1/20 s a chain settles, at lite's 100 ms ticks the default rope blows up. There, pass a lower stiffness or tick hop more often. In `fixed8` the default is held to what the type can hold, about 127. Both are worked out from the masses when the rope is made.
 - **A static body's velocity.** In lite it is only what bounces off the body see, and the game moves the body itself; hop moves an infinite-mass body by its velocity, so a lift the game moves too would move twice.
+- **Sleep.** lite's bodies never fall asleep by themselves. One put to sleep with `deactivate` wakes when something hits it, as in hop (from the next update), or at `activate`, `set_position` or `set_velocity`, but not when a body it is linked to wakes.
+- **A removed link.** Its index in lite goes to the next link added, so let go of any `constraint_ptr` that holds it.
 - **When the simulator is full.** lite's `add_body` and links give none past its capacity; the simulator's never run out.
 - **Reading a body.** lite's getters return a copy (x, y and z are in three arrays), hop's a reference into the solid. `const auto & p = b->get_position()` works with both, but in lite `p` is where the body was, not where it is after the next update.
 
 ### The other way
 
-lite is the subset. A game that uses what only the simulator has (rotation, friction and materials, other shapes and compounds, local anchors, rigid joints and the constraints' setters, `remove_solid`, scopes, managers) won't build against lite.
+lite is the subset. A game that uses what only the simulator has (other shapes and compounds, torques and drag, rigid joints and the constraints' other setters, `remove_solid`, scopes, managers) won't build against lite.
 
 ## Web Playground
 
-**Try it in your browser: [alan.fish/hop](https://alan.fish/hop/).** Pull planks out of a tower, throw balls into a pile, and run any scene in floating or fixed point. The scenes are those in `examples/scenes.h`, run by hop compiled to WebAssembly and drawn with three.js.
+**Try it in your browser: [alan.fish/hop](https://alan.fish/hop/).** Pull planks out of a tower, throw balls into a pile, and run any scene in floating or fixed point, on hop or on `hop::lite`. The scenes are those in `examples/scenes.h`, run by hop compiled to WebAssembly and drawn with three.js.
 
 To build it yourself you need [Emscripten](https://emscripten.org):
 
@@ -419,6 +430,7 @@ include/hop/
   fixed16.h              # 16.16 fixed-point type
   fixed32.h              # 32.32 fixed-point type
   scalar_traits.h        # scalar_traits for float, double and each fixed-point type
+  material.h             # a body's surface: restitution and friction
   lite.h                 # hop::lite, the translation-only simulator for 8-bit targets (not in hop.h)
   body_flags.h           # body_static, body_trigger, body_no_gravity: add_body's flags, lite's and the simulator's
   simulator.h            # physics simulation loop

@@ -150,6 +150,9 @@ public:
 	using tr = scalar_traits<T>;
 	using scalar_type = T;   // positions, velocities, masses: needs range
 	using rotation_type = Q; // orientation (quat, matrix) and angular velocity: needs fraction bits
+	// Both false in hop::lite::simulator, which takes the calls for them and ignores them.
+	static constexpr bool has_rotation = true;
+	static constexpr bool has_friction = true;
 	using solid_class = solid<T, Q>;
 	using solid_ptr = std::shared_ptr<solid<T, Q>>; // what add_body gives
 	using constraint_ptr = typename constraint<T, Q>::ptr; // what add_spring and the rest give
@@ -362,7 +365,8 @@ public:
 	// written for lite builds against a simulator: shape c centred on position, mass ≤ 0 or
 	// body_static for an immovable body, body_no_gravity for one gravity doesn't pull, and
 	// body_trigger for one that collides with nothing (nor moves). It gets lite's surface
-	// too: restitution 1 (set_restitution), combined by the minimum, and no friction.
+	// too: restitution 1 (set_restitution), combined by the minimum, and no friction; and no
+	// inertia, so it doesn't spin. set_material and set_inertia on what it gives change that.
 	//
 	// A sphere, a box or a capsule along an axis is a shape hop has; a rounded box with more
 	// than one half extent (a rounded cube, say) isn't, and gives no body (nullptr).
@@ -390,6 +394,15 @@ public:
 		} else {
 			return nullptr;
 		}
+		return add_body(std::move(sh), position, mass, flags);
+	}
+	// The same of a convex solid, its planes about position. (lite takes one as a sphere.)
+	solid_ptr add_body(const convex_solid<T> & cs, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		return add_body(std::make_shared<shape<T, Q>>(cs), position, mass, flags);
+	}
+	// The same of any shape, which only this simulator has.
+	solid_ptr add_body(typename shape<T, Q>::ptr sh, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		const T zero {};
 		auto s = std::make_shared<solid<T, Q>>();
 		s->add_shape(std::move(sh));
 		s->set_position(position);

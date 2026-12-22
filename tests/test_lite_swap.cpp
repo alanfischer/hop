@@ -101,6 +101,42 @@ template <typename Simulator> static void check_links(Simulator & w, const char 
 	CHECK(std::fabs(t2 - 8) < 0.06 && std::fabs(l2 - 6) < 0.12);
 }
 
+// Links moved and taken away, and a body put to sleep; and the calls for spin and friction,
+// which build in both and in lite do nothing.
+template <typename Simulator> static void check_scene_calls(Simulator & w) {
+	const auto bob = w.add_body(RB::sphere(0.25), V(0, 0, 0), 2, body_no_gravity);
+	CHECK(bob->get_mass() == 2 && !bob->has_infinite_mass() && bob->active());
+	CHECK(w.add_static_box(V(-1, -1, -9), V(1, 1, -8))->has_infinite_mass());
+	const auto hand = w.add_anchor_spring(bob, V(0, 0, 0), 0, 120, 20);
+	hand->set_local_anchor_a(V(0, 0, 0));
+	hand->set_end_point(V(0, 0, 2));
+	auto run = [&] {
+		for (int i = 0; i < 240; ++i)
+			w.update(1.0 / 60);
+	};
+	run();
+	CHECK(hand->get_end_point().z == 2 && std::fabs(bob->get_position().z - 2) < 0.01);
+	w.remove_constraint(hand);
+	bob->set_velocity(V(1, 0, 0));
+	run();
+	CHECK(std::fabs(bob->get_position().x - 4) < 0.05);
+	bob->deactivate();
+	const V at = bob->get_position();
+	run();
+	CHECK(!bob->active() && bob->get_position() == at);
+	bob->activate();
+	CHECK(bob->active());
+
+	material<double> m;
+	m.restitution = 0;
+	bob->set_material(m);
+	bob->set_inertia(V(1, 1, 1));
+	bob->set_angular_velocity(V(0, 0, 1));
+	run();
+	CHECK(bob->get_angular_velocity().z == (Simulator::has_rotation ? 1 : 0));
+	CHECK((bob->get_orientation_quat() == quat<double>()) == !Simulator::has_rotation);
+}
+
 // The settings: one config, its fields the same names in both, set the same way.
 template <typename Simulator> static void check_config(Simulator & w) {
 	auto config = w.get_config();
@@ -181,6 +217,12 @@ int main() {
 	check_links(lw2, "lite");
 	simulator<double, double> sim2;
 	check_links(sim2, "simulator");
+
+	std::printf("moved links, sleep and spin in both engines\n");
+	lite::simulator<double, 8, 4> lw5;
+	check_scene_calls(lw5);
+	simulator<double, double> sim5;
+	check_scene_calls(sim5);
 
 	std::printf("settings in both engines\n");
 	lite::simulator<double, 8, 4> lw4;
