@@ -123,6 +123,8 @@ if(HOP_BUILD_WEB)
     add_executable(hop_playground web/playground_bindings.cpp)
     target_link_libraries(hop_playground PRIVATE hop)
     target_include_directories(hop_playground PRIVATE examples)
+    # The page asks for no hits, and keeping lite's contacts for them would double its simulator.
+    target_compile_definitions(hop_playground PRIVATE HOP_LITE_NO_HITS)
     if(HOP_EXAMPLES_ALL_SCALARS)
         target_compile_definitions(hop_playground PRIVATE HOP_EXAMPLES_ALL_SCALARS)
     endif()

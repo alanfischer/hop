@@ -34,12 +34,28 @@
 // 64-bit host it is simply a small simulator; templated on the scalar type, it runs
 // in double, float, fixed16, fixed12 or fixed8, and the last two give the same bits
 // everywhere.
+//
+// So that one game or scene builds against either simulator, lite also takes hop's calls
+// for what it hasn't got, and ignores them. All of them, in one place:
+//
+//   solid       set_inertia, set_angular_velocity, set_orientation_from_quat: nothing turns.
+//               get_angular_velocity is zero and get_orientation_quat the identity.
+//               set_material: only its restitution is used (combined by the minimum,
+//               whatever the material says); there is no friction.
+//   constraint  set_local_anchor_a and _b: a link holds its bodies by their centres, and
+//               the getters give zero.
+//   add_rope, add_anchor_rope    a stiffness and damping: lite's ropes are hard limits.
+//
+// simulator::has_rotation and has_friction (true in hop::simulator) tell a game which it has.
 
 #include <cstdint>
 #include <type_traits>
 #include <hop/math/vec3.h>
 #include <hop/scalar_traits.h>
 #include <hop/math/aa_box.h>
+#include <hop/fwd.h>
+#include <hop/material.h>
+#include <hop/math/quat.h>
 #include <hop/math/segment.h>
 #include <hop/traceables/simple_traceable.h>
 #include <hop/body_flags.h>
@@ -69,6 +85,11 @@
 #define HOP_LITE_COLD
 #endif
 
+// Define HOP_LITE_NO_SLEEP to leave out solid::deactivate and the check for sleepers each
+// update, for a program with no byte to spare for them (the C64 demo).
+//
+// Define HOP_LITE_NO_HITS to leave out set_hit_callback and the contacts kept for it, likewise.
+
 namespace hop {
 namespace lite {
 
@@ -90,6 +111,7 @@ using hop::body_no_gravity;
 enum class link_type : uint8_t {
 	spring, // pulls when stretched, pushes when compressed
 	rope,   // can't be stretched past its length; slack shorter than it
+	none,   // removed (simulator::remove_constraint): its index waits for the next link added
 };
 
 namespace detail {
@@ -405,10 +427,6 @@ HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, H
 #endif
 #undef HOP_LITE_PLATFORM_STEPS
 
-// Called for each bounce during a tick: the body that was moving (a), what it hit
-// (b), their closing speed along the normal, and the normal (out of b, toward a).
-template <typename T> using hit_callback = void (*)(void * user, uint8_t a, uint8_t b, T speed, const vec3<T> & normal);
-
 // A simulator's settings: hop::simulator_config's names, for the settings lite has, so a
 // game sets them the same way on either simulator. Hand it to the constructor or to
 // simulator::set_config; to change one, take get_config(), change it and set_config() it
@@ -426,6 +444,22 @@ template <typename T> struct simulator_config {
 };
 
 namespace detail {
+// A set of up to N bodies, a bit each: one integer if there is one that wide, or several.
+template <int N> struct body_set {
+	using word = std::conditional_t<
+	    (N <= 8), uint8_t, std::conditional_t<(N <= 16), uint16_t, std::conditional_t<(N <= 32 || N > 64), uint32_t, uint64_t>>>;
+	static constexpr int bits = 8 * sizeof(word), count = (N + bits - 1) / bits;
+	word words[count];
+	static int at(uint8_t i) { return count == 1 ? 0 : i / bits; }
+	static uint8_t bit(uint8_t i) { return count == 1 ? i : i % bits; }
+	void clear() {
+		for (auto & w : words)
+			w = 0;
+	}
+	void add(uint8_t i) { words[at(i)] |= static_cast<word>(word(1) << bit(i)); }
+	bool has(uint8_t i) const { return (words[at(i)] >> bit(i)) & 1u; }
+};
+
 // A simulator's traceable, if it has one: nothing at all if not (an empty base).
 template <typename T, bool HasTraceable> struct traceable_slot {};
 template <typename T> struct traceable_slot<T, true> {
@@ -462,6 +496,7 @@ public:
 	operator uint8_t() const { return i_; }
 	// A solid is its own pointer: b->get_position() as for a hop::solid's shared_ptr.
 	const solid * operator->() const { return this; }
+	const solid & operator*() const { return *this; }
 
 	vec3<scalar_type> get_position() const { return w_->get_position(i_); }
 	void set_position(const vec3<scalar_type> & p) const { w_->set_position(i_, p); }
@@ -469,6 +504,26 @@ public:
 	void set_velocity(const vec3<scalar_type> & v) const { w_->set_velocity(i_, v); }
 	void set_restitution(scalar_type e) const { w_->set_restitution(i_, e); }
 	rounded_box<scalar_type> get_rounded_box() const { return w_->get_shape(i_); }
+	// From its reciprocal, which is what lite keeps: in fixed point, to its rounding. As
+	// hop's, -1 for an immovable body.
+	scalar_type get_mass() const { return w_->get_mass(i_); }
+	bool has_infinite_mass() const { return w_->has_infinite_mass(i_); }
+
+	// Asleep, a body stays where it is, at rest and still an obstacle, until activate(), a
+	// new position or velocity, or a hit wakes it: hit, it moves off from the next update.
+	// Unlike hop's, a lite body never falls asleep by itself, and one it is linked to doesn't
+	// wake it.
+	bool active() const { return w_->active(i_); }
+	void activate() const { w_->activate(i_); }
+	void deactivate() const { w_->deactivate(i_); }
+
+	// hop's, for what lite hasn't got: see the list at the top of this file.
+	void set_material(const material<scalar_type> & m) const { set_restitution(m.restitution); }
+	void set_inertia(const vec3<scalar_type> &) const {}
+	void set_angular_velocity(const vec3<scalar_type> &) const {}
+	vec3<scalar_type> get_angular_velocity() const { return {}; }
+	void set_orientation_from_quat(const quat<scalar_type> &) const {}
+	quat<scalar_type> get_orientation_quat() const { return {}; }
 
 private:
 	Simulator * w_ = nullptr;
@@ -501,6 +556,14 @@ public:
 	scalar_type get_rest_length() const { return w_->link_rest_length(l_); }
 	scalar_type get_spring_constant() const { return w_->link_stiffness(l_); }
 	scalar_type get_damping_constant() const { return w_->link_damping(l_); }
+	// Moves the fixed point; a link between bodies lets go of its second one for it, as hop's.
+	void set_end_point(const vec3<scalar_type> & p) const { w_->set_link_anchor(l_, p); }
+
+	// hop's, for what lite hasn't got: see the list at the top of this file.
+	void set_local_anchor_a(const vec3<scalar_type> &) const {}
+	void set_local_anchor_b(const vec3<scalar_type> &) const {}
+	vec3<scalar_type> get_local_anchor_a() const { return {}; }
+	vec3<scalar_type> get_local_anchor_b() const { return {}; }
 
 private:
 	Simulator * w_ = nullptr;
@@ -514,20 +577,28 @@ class simulator : public detail::traceable_slot<T, HasTraceable> {
 public:
 	using tr = scalar_traits<T>;
 	using scalar_type = T;
+	using rotation_type = T; // hop::simulator's Q: what the ignored rotation calls take
+	static constexpr bool has_rotation = false;
+	static constexpr bool has_friction = false;
 	// What add_body gives: a body (see lite::solid). hop::simulator::solid_ptr's counterpart.
 	using solid_ptr = lite::solid<simulator>;
 	// What add_spring and the rest give: a link (see lite::constraint). hop::simulator::
 	// constraint_ptr's counterpart.
 	using constraint_ptr = lite::constraint<simulator>;
 	using constraint_type = link_type; // hop::simulator::constraint_type's counterpart
+	// Called for each new impact: the body that was moving (a), what it hit (b), their closing
+	// speed along the normal, and the normal (out of b, toward a).
+	using hit_callback = void (*)(void * user, const solid_ptr & a, const solid_ptr & b, T speed, const vec3<T> & normal);
 	static constexpr uint8_t none = 0xFF;
 	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
 	// and as the hit callback's b. It has a body's slot past the last, a static one, so a
 	// bounce off it, or a push out of it, is a static body's; set_restitution(traceable_hit,
 	// e) sets its restitution.
 	static constexpr uint8_t traceable_hit = MaxBodies;
-	// Beside broadphase's count: a trigger's bounds meet the box it was asked about.
-	static constexpr uint8_t near_trigger = 0x80;
+	// How many bodies broadphase found: a byte, with room for near_trigger, up to 128 bodies.
+	using found_count = std::conditional_t<(MaxBodies <= 128), uint8_t, uint16_t>;
+	// Beside that count: a trigger's bounds meet the box it was asked about.
+	static constexpr found_count near_trigger = MaxBodies <= 128 ? 0x80 : 0x8000;
 	static_assert(MaxBodies < 255 && MaxLinks < 255, "bodies and links are indexed by uint8_t");
 
 	simulator(const simulator_config<T> & config = {}) {
@@ -575,10 +646,19 @@ public:
 		inv_mass_[i] = (flags & body_static) ? T {} : tr::one() / mass;
 		restitution_[i] = tr::one();
 		flags_[i] = flags;
-		touched_[i] = 0;
+		touched_[i].clear();
 		if (flags & body_trigger)
 			++trigger_count_;
 		return { this, i };
+	}
+	// A convex solid, as the sphere about its position that reaches its furthest corner: lite
+	// has no such shape. Include hop/math/support.h (hop/hop.h does) to call it.
+	solid_ptr add_body(const convex_solid<T> & cs, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		ensure_vertices(cs);
+		T r {};
+		for (const auto & v : cs.vertices)
+			r = tr::max_val(r, length(v));
+		return add_body(rounded_box<T>::sphere(r), position, mass, flags);
 	}
 	// An immovable box spanning [mins, maxs].
 	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
@@ -601,14 +681,33 @@ public:
 		py_[i] = p.y;
 		pz_[i] = p.z;
 		refresh_bounds(i);
+		activate(i);
 	}
 	// A static body's velocity, zero unless set, is what bounces off it see: set it for one the
 	// game moves itself between updates, a player or a lift.
 	void set_velocity(uint8_t i, const vec3<T> & v) {
+		activate(i);
 		vx_[i] = v.x;
 		vy_[i] = v.y;
 		vz_[i] = v.z;
 	}
+	bool has_infinite_mass(uint8_t i) const { return (flags_[i] & (body_static | body_trigger)) != 0; }
+	T get_mass(uint8_t i) const { return has_infinite_mass(i) ? -tr::one() : tr::one() / inv_mass_[i]; }
+	// See lite::solid.
+	bool active(uint8_t i) const { return !(flags_[i] & asleep); }
+	void activate(uint8_t i) {
+		if (active(i))
+			return;
+		flags_[i] &= uint8_t(~asleep);
+		accel_valid_ = false; // gravity pulls it again
+	}
+#ifndef HOP_LITE_NO_SLEEP
+	void deactivate(uint8_t i) {
+		vx_[i] = vy_[i] = vz_[i] = T {};
+		flags_[i] |= asleep;
+		any_asleep_ = true;
+	}
+#endif
 	// The pair's restitution is the smaller of the two bodies' (hop's "minimum" combine).
 	void set_restitution(uint8_t i, T e) { restitution_[i] = e; }
 
@@ -626,15 +725,33 @@ public:
 	}
 	// A rope between two bodies' centers. Pulled taut faster than the micro collision
 	// threshold it snaps back elastically; slower, it just holds.
-	constraint_ptr add_rope(uint8_t a, uint8_t b, T length) {
+	// (The stiffness and damping are hop's, and ignored.)
+	constraint_ptr add_rope(uint8_t a, uint8_t b, T length, T /*stiffness*/ = T {}, T /*damping*/ = T {}) {
 		return get_constraint(add_link_impl(link_type::rope, a, b, vec3<T>(), length, T {}, T {}));
 	}
 	// A rope from a body's center to a fixed world point.
-	constraint_ptr add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length) {
+	constraint_ptr add_anchor_rope(uint8_t a, const vec3<T> & anchor, T length, T /*stiffness*/ = T {}, T /*damping*/ = T {}) {
 		return get_constraint(add_link_impl(link_type::rope, a, none, anchor, length, T {}, T {}));
 	}
 	// Link l, as add_spring or the rest gave it; none gives none.
 	constraint_ptr get_constraint(uint8_t l) { return { this, l }; }
+	// Takes a link away. The others keep their indices; this one's goes to the next link
+	// added, so let go of any constraint that holds it.
+	void remove_constraint(uint8_t l) {
+		ltype_[l] = link_type::none;
+		accel_valid_ = false;
+		while (link_count_ && ltype_[link_count_ - 1] == link_type::none)
+			--link_count_;
+	}
+	void set_link_anchor(uint8_t l, const vec3<T> & p) {
+		lb_[l] = none;
+		lax_[l] = p.x;
+		lay_[l] = p.y;
+		laz_[l] = p.z;
+		share_link(l);
+		accel_valid_ = false;
+	}
+	// The links are 0 to link_count() - 1, those of get_link_type link_type::none removed.
 	int link_count() const { return link_count_; }
 	uint8_t link_body_a(uint8_t l) const { return la_[l]; }
 	uint8_t link_body_b(uint8_t l) const { return lb_[l]; }
@@ -647,10 +764,16 @@ public:
 	// The link's far end: body b's center, or the anchor point.
 	vec3<T> link_end(uint8_t l) const { return lb_[l] == none ? link_anchor(l) : get_position(lb_[l]); }
 
-	void set_hit_callback(hit_callback<T> cb, void * user) {
+#ifndef HOP_LITE_NO_HITS
+	// One callback for the simulator, nullptr for none: called for each new impact, during
+	// the update, as it happens: each hit fast enough to bounce (see simulator_config's
+	// micro_collision_threshold), unless the two were already in contact, and a slower one if
+	// they hadn't met lately, so not for a body lying on another. b is traceable_solid() for the traceable.
+	void set_hit_callback(hit_callback cb, void * user) {
 		hit_cb_ = cb;
 		hit_user_ = user;
 	}
+#endif
 
 	// The traceable ------------------------------------------------------------------
 
@@ -709,19 +832,35 @@ public:
 			platform_steps<T>::bind(&arrays);
 			in_update_ = true;
 		}
+#ifndef HOP_LITE_NO_SLEEP
+		if (any_asleep_)
+			wake_hit();
+#endif
 		if (!accel_valid_)
 			compute_accelerations();
 		for (uint8_t i = 0; i < count_; ++i)
-			touched_[i] = 0;
+			touched_[i].clear();
+#ifndef HOP_LITE_NO_HITS
+		if (++update_count_ % 32 == 0)
+			forget_contacts();
+#endif
 		const T half_dt = dt * tr::half();
 		kick(half_dt);
 		// Alternate the order each tick, as hop does, so no body always moves first.
 		flip_ = !flip_;
+#ifndef HOP_LITE_NO_HITS
+		for (uint8_t i = 0; i < count_; ++i)
+			hit_[flip_][i].clear();
+#endif
 		for (uint8_t k = 0; k < count_; ++k) {
 			const uint8_t i = flip_ ? static_cast<uint8_t>(count_ - 1 - k) : k;
 			HOP_LITE_ASSUME(i < MaxBodies);
-			if (!(flags_[i] & (body_static | body_trigger)))
+			if (!(flags_[i] & unmoved))
 				sweep_body(i, dt);
+#ifndef HOP_LITE_NO_SLEEP
+			else if (!active(i))
+				touch_triggers(i); // it lies in what it lay in
+#endif
 		}
 		enforce_ropes(); // after every body has moved: a rope may tie two of them
 		compute_accelerations();
@@ -734,7 +873,7 @@ public:
 	// tick. So a body that bounces on something inside a trigger and is out of it again
 	// by the end of the tick still touched it, as in hop, whose step ends at an impact.
 	// One that crosses a trigger without stopping in it, within one tick, did not.
-	bool touched(uint8_t t, uint8_t b) const { return (touched_[b] >> t) & 1u; }
+	bool touched(uint8_t t, uint8_t b) const { return touched_[b].has(t); }
 
 	// Do bodies a and b overlap (or touch) now? For triggers; ignores their flags.
 	HOP_LITE_COLD bool overlaps(uint8_t a, uint8_t b) const {
@@ -762,10 +901,10 @@ public:
 private:
 	simulator_config<T> config_;
 
-	// A set of bodies, a bit each.
-	static_assert(MaxBodies <= 64, "touched() keeps a bit per body");
-	using body_set = std::conditional_t<(MaxBodies <= 8), uint8_t,
-	                                    std::conditional_t<(MaxBodies <= 16), uint16_t, std::conditional_t<(MaxBodies <= 32), uint32_t, uint64_t>>>;
+	// A flag beside body_flags': the body is asleep (see deactivate).
+	static constexpr uint8_t asleep = 0x80;
+	// What update leaves where it is.
+	static constexpr uint8_t unmoved = body_static | body_trigger | asleep;
 
 	// The triggers body i overlaps where it is now, into touched_. Called wherever its
 	// motion stops in a tick (see touched) and might meet a trigger.
@@ -775,11 +914,53 @@ private:
 		for (uint8_t t = 0; t < count_; ++t) {
 			HOP_LITE_ASSUME(t < MaxBodies);
 			if ((flags_[t] & body_trigger) && overlaps(t, i))
-				touched_[i] |= static_cast<body_set>(body_set(1) << t);
+				touched_[i].add(t);
 		}
 	}
 
-	bool falls(uint8_t i) const { return !(flags_[i] & (body_static | body_trigger | body_no_gravity)); }
+#ifndef HOP_LITE_NO_SLEEP
+	// Wakes the sleepers a hit gave a velocity: once an update, and not in respond, which is hot.
+	HOP_LITE_COLD void wake_hit() {
+		any_asleep_ = false;
+		for (uint8_t i = 0; i < count_; ++i) {
+			if (active(i))
+				continue;
+			if (vx_[i] != T {} || vy_[i] != T {} || vz_[i] != T {}) {
+				activate(i);
+			} else
+				any_asleep_ = true;
+		}
+	}
+#endif
+
+#ifndef HOP_LITE_NO_HITS
+	// The bodies each met lately: in the last 32 to 64 updates, as every 32 the older half is
+	// dropped. A body never meets itself: its own bit stands for the traceable.
+	HOP_LITE_COLD void forget_contacts() {
+		for (uint8_t i = 0; i < count_; ++i) {
+			if (!active(i))
+				continue; // a sleeper keeps its contacts, so that waking isn't an impact
+			met_before_[i] = met_[i];
+			met_[i].clear();
+		}
+	}
+	// Notes that i met j. Is it a new impact? Not if they met last update, or before in this
+	// one. Then one fast enough to bounce is, and a slow one if they hadn't met lately: a body
+	// at rest meets what it rests on most ticks, not all.
+	HOP_LITE_COLD bool new_impact(uint8_t i, uint8_t j, bool fast) {
+		const uint8_t bit = j == traceable_hit ? i : j;
+		const bool fresh = !hit_[0][i].has(bit) && !hit_[1][i].has(bit) && (fast || !(met_[i].has(bit) || met_before_[i].has(bit)));
+		hit_[flip_][i].add(bit);
+		met_[i].add(bit);
+		if (!(flags_[j] & body_static)) { // which is never the one moving, so never asked about
+			hit_[flip_][j].add(i);
+			met_[j].add(i);
+		}
+		return fresh;
+	}
+#endif
+
+	bool falls(uint8_t i) const { return !(flags_[i] & (unmoved | body_no_gravity)); }
 
 	static T excess(T d, T h) {
 		const T a = tr::abs(d);
@@ -787,9 +968,13 @@ private:
 	}
 
 	uint8_t add_link_impl(link_type type, uint8_t a, uint8_t b, const vec3<T> & anchor, T rest, T k, T damping) {
-		if (link_count_ >= MaxLinks)
+		uint8_t l = 0; // the first index free
+		while (l < link_count_ && ltype_[l] != link_type::none)
+			++l;
+		if (l >= MaxLinks)
 			return none;
-		const uint8_t l = link_count_++;
+		if (l == link_count_)
+			++link_count_;
 		accel_valid_ = false;
 		ltype_[l] = type;
 		la_[l] = a;
@@ -800,10 +985,15 @@ private:
 		lrest_[l] = rest;
 		lk_[l] = k;
 		ldamp_[l] = damping;
-		const T wa = inv_mass_[a], wb = b == none ? T {} : inv_mass_[b], w = wa + wb;
+		share_link(l);
+		return l;
+	}
+	// Each end's share of a rope's correction, by inverse mass.
+	void share_link(uint8_t l) {
+		const uint8_t b = lb_[l];
+		const T wa = inv_mass_[la_[l]], wb = b == none ? T {} : inv_mass_[b], w = wa + wb;
 		lshare_a_[l] = w == T {} ? T {} : wa / w;
 		lshare_b_[l] = w == T {} ? T {} : wb / w;
-		return l;
 	}
 
 	// Gravity plus the links' forces over mass, for every body, at their positions now.
@@ -917,14 +1107,14 @@ private:
 	HOP_LITE_STEP void kick(T h) {
 		if constexpr (platform_steps<T>::enabled) {
 			const basic_kick_job<typename platform_steps<T>::raw> job { h.raw, { (config_.gravity.x * h).raw, (config_.gravity.y * h).raw, (config_.gravity.z * h).raw },
-				                                                        { config_.gravity.x.raw, config_.gravity.y.raw, config_.gravity.z.raw }, count_, body_static | body_trigger };
+				                                                        { config_.gravity.x.raw, config_.gravity.y.raw, config_.gravity.z.raw }, count_, unmoved };
 			platform_steps<T>::kick(&job);
 			return;
 		}
 		const T gxh = config_.gravity.x * h, gyh = config_.gravity.y * h, gzh = config_.gravity.z * h;
 		for (uint8_t i = 0; i < count_; ++i) {
 			HOP_LITE_ASSUME(i < MaxBodies);
-			if (flags_[i] & (body_static | body_trigger))
+			if (flags_[i] & unmoved)
 				continue;
 			// Most components are zero, or gravity alone (no link pulling): skip their
 			// multiplies.
@@ -968,8 +1158,8 @@ private:
 			const vec3<T> d(vx_[i] * scale, vy_[i] * scale, vz_[i] * scale);
 			uint8_t best_j = none;
 			uint8_t candidates[MaxBodies];
-			const uint8_t found = broadphase(i, d, candidates);
-			const uint8_t n = found & uint8_t(~near_trigger);
+			const found_count found = broadphase(i, d, candidates);
+			const uint8_t n = static_cast<uint8_t>(found & found_count(~near_trigger));
 			// No trigger's bounds meet the box this pass sweeps through: nowhere it stops
 			// in this pass overlaps one (unless a push out of a wall moves it).
 			const bool near = found & near_trigger;
@@ -1015,7 +1205,7 @@ private:
 	// The bodies whose bounds meet the box i sweeps through along d (grown by its own
 	// extent), into `out`; returns how many, plus near_trigger if a trigger's bounds
 	// meet it too. Triggers and i itself are left out of `out`.
-	HOP_LITE_STEP uint8_t broadphase(uint8_t i, const vec3<T> & d, uint8_t * out) const {
+	HOP_LITE_STEP found_count broadphase(uint8_t i, const vec3<T> & d, uint8_t * out) const {
 		HOP_LITE_ASSUME(i < MaxBodies);
 		if constexpr (platform_steps<T>::enabled) {
 			const basic_broadphase_job<typename platform_steps<T>::raw> job { { d.x.raw, d.y.raw, d.z.raw }, out, count_, i, body_trigger };
@@ -1026,7 +1216,7 @@ private:
 		const T loz = (d.z < T {} ? pz_[i] + d.z : pz_[i]) - ez_[i], hiz = (d.z < T {} ? pz_[i] : pz_[i] + d.z) + ez_[i];
 		const uint8_t n = count_;
 		HOP_LITE_ASSUME(n <= MaxBodies); // so j·sizeof(T) fits an 8-bit index register
-		uint8_t found = 0, near = 0;
+		found_count found = 0, near = 0;
 		for (uint8_t j = 0; j < n; ++j) {
 			if (j == i)
 				continue;
@@ -1037,7 +1227,7 @@ private:
 			else
 				out[found++] = j;
 		}
-		return uint8_t(found | near);
+		return found_count(found | near);
 	}
 
 	// The box a box of half extents (ex, ey, ez) sweeps through along seg.
@@ -1215,11 +1405,14 @@ private:
 		// room for a spring's acceleration being a tick stale.) At hop's usual 16 ms it
 		// changes nothing: twice a tick of gravity is 0.31 m/s.
 		T e {};
+		[[maybe_unused]] bool fast = false; // enough to bounce, for new_impact
 		if (-vn > config_.micro_collision_threshold) {
 			const T an = (ax_[i] - ax_[j]) * n.x + (ay_[i] - ay_[j]) * n.y + (az_[i] - az_[j]) * n.z;
 			const T pressed = an < T {} ? -(an + an) * dt : T {};
-			if (-vn > pressed)
+			if (-vn > pressed) {
+				fast = true;
 				e = tr::min_val(restitution_[i], restitution_[j]);
+			}
 		}
 		// The impulse reflects the velocity the sweep moves with, which leapfrog keeps
 		// at its mid-tick value: half a tick of gravity is in it however early or late
@@ -1254,8 +1447,10 @@ private:
 		vx_[j] -= n.x * jj;
 		vy_[j] -= n.y * jj;
 		vz_[j] -= n.z * jj;
-		if (hit_cb_)
-			hit_cb_(hit_user_, i, j, -vn, n);
+#ifndef HOP_LITE_NO_HITS
+		if (new_impact(i, j, fast) && hit_cb_)
+			hit_cb_(hit_user_, get_solid(i), get_solid(j), -vn, n);
+#endif
 		return true;
 	}
 
@@ -1271,7 +1466,14 @@ private:
 	T lox_[MaxBodies], hix_[MaxBodies], loy_[MaxBodies], hiy_[MaxBodies], loz_[MaxBodies], hiz_[MaxBodies]; // the bounds
 	T inv_mass_[slots], restitution_[slots];
 	uint8_t flags_[slots];
-	body_set touched_[MaxBodies]; // the triggers each touched during the last update
+	detail::body_set<MaxBodies> touched_[MaxBodies]; // the triggers each touched during the last update
+#ifndef HOP_LITE_NO_HITS
+	detail::body_set<MaxBodies> met_[MaxBodies] = {}, met_before_[MaxBodies] = {}; // see forget_contacts
+	detail::body_set<MaxBodies> hit_[2][MaxBodies] = {}; // those each met this update, at flip_, and last
+	uint8_t update_count_ = 0;
+	hit_callback hit_cb_ = nullptr;
+	void * hit_user_ = nullptr;
+#endif
 	uint8_t count_ = 0;
 	uint8_t trigger_count_ = 0;
 
@@ -1285,9 +1487,10 @@ private:
 
 	bool flip_ = false;
 	bool accel_valid_ = false;
+#ifndef HOP_LITE_NO_SLEEP
+	bool any_asleep_ = false;
+#endif
 	bool in_update_ = false; // platform steps are bound to this simulator's arrays
-	hit_callback<T> hit_cb_ = nullptr;
-	void * hit_user_ = nullptr;
 };
 
 } // namespace lite

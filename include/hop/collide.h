@@ -580,6 +580,55 @@ void trace_rounded_convex_inverted(collision<T, Q> & col, const segment<T> & seg
 	trace_inverted_convex(col, seg, s1->get_position(), s2->get_position(), lp_delta_w, cs, sh2_offset, epsilon);
 }
 
+// Do two capsules, one of a's (with a at `at`) and one of b's, cross between their ends? For an
+// overlap test beside test_solid, which misses that when nothing moves: it finds the ends, and
+// where a move meets the middle. Along unit directions, so that a fixed8's products fit
+// (project's of two segments don't, past a few metres).
+template <typename T, typename Q>
+bool capsules_cross(const solid<T, Q> * a, const vec3<T> & at, const solid<T, Q> * b, T epsilon) {
+	using tr = scalar_traits<T>;
+	// A capsule's spine in the world: from `o`, the length returned along the unit `u`.
+	auto spine = [&](vec3<T> & o, vec3<T> & u, const solid<T, Q> * s, const vec3<T> & position, const shape<T, Q> * sh) {
+		mat3<Q> R;
+		world_rotation(R, s, sh);
+		vec3<T> origin;
+		mul(origin, R, sh->get_capsule().origin);
+		mul(o, s->get_orientation(), sh->get_local_position());
+		add(o, position);
+		add(o, origin);
+		mul(u, R, sh->get_capsule().direction);
+		const T len = length(u);
+		if (len > epsilon)
+			div(u, len);
+		return len;
+	};
+	for (auto & sa : a->get_shapes()) {
+		if (sa->get_type() != shape_type::capsule)
+			continue;
+		for (auto & sb : b->get_shapes()) {
+			if (sb->get_type() != shape_type::capsule)
+				continue;
+			vec3<T> oa, ua, ob, ub, w;
+			const T la = spine(oa, ua, a, at, sa.get()), lb = spine(ob, ub, b, b->get_position(), sb.get());
+			const T d = dot(ua, ub), den = tr::one() - d * d;
+			if (la <= epsilon || lb <= epsilon || den <= epsilon)
+				continue; // a sphere, or parallel: the ends decide
+			sub(w, oa, ob);
+			const T wa = dot(w, ua), wb = dot(w, ub);
+			const T s = (d * wb - wa) / den, t = (wb - d * wa) / den; // where they are closest
+			if (s < T {} || s > la || t < T {} || t > lb)
+				continue;
+			mul(ua, s);
+			mul(ub, t);
+			add(w, ua);
+			sub(w, ub);
+			if (length(w) <= sa->get_capsule().radius + sb->get_capsule().radius)
+				return true;
+		}
+	}
+	return false;
+}
+
 // World contact point on a ROUNDED shape's surface, along `n` from its centre.
 // `n` points from this shape's solid toward the partner, so centre + n*radius is the
 // point that touches. A capsule contributes whichever end of its segment lies further

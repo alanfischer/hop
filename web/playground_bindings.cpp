@@ -1,20 +1,23 @@
 // playground_bindings.cpp — web/playground.h for JavaScript (web/index.html). Built
 // by CMake with -DHOP_BUILD_WEB=ON under emcmake (see README.md).
 //
-//   const p = new Module.Playground(scene, position, rotation, mode);
+//   const p = new Module.Playground(engine, scene, position, rotation, mode);
 //   p.step(n);                // n ticks of 1/64 s
 //   p.shapes(from);           // [{body, fixed, kind, a: [..], b: [..], r, points: [..]}]
 //                             // for bodies from `from` on
-//   p.state();                // Float32Array, 9 per body: x y z, qx qy qz qw, parked, awake
+//   p.pad();                  // the trigger pad, {kind, a, b, at: [..]}, or null
+//   p.state();                // Float32Array, 10 per body: x y z, qx qy qz qw, parked, awake,
+//                             // on the pad during the last step()
 //   p.lines();                // Float32Array, 7 per constraint: ax ay az, bx by bz, spring
 //   p.throwBall(ox, oy, oz, dx, dy, dz, speed); // its body index
 //   p.grab(body, x, y, z);    // hang body by that world point; false if it can't be held
 //   p.drag(x, y, z); p.release(); p.time();
-//   Module.sceneNames(); Module.modeNames(); Module.built(kind);
+//   Module.engineNames(); Module.sceneNames(); Module.modeNames(); Module.built(kind);
 //
-// Scenes are playground::scene_id; modes index playground::modes (0 speculative,
-// 1 sweep_slide). Scalars are ex::scalar_kind (examples/example_common.h): 0 float,
-// 1 double, 2 fixed8, 3 fixed12, 4 fixed16, 5 fixed32.
+// Engines are playground::engine_id: 0 hop::simulator, 1 hop::lite::simulator, which has no
+// rotation or contact modes and ignores those two. Scenes are playground::scene_id; modes
+// index playground::modes (0 speculative, 1 sweep_slide). Scalars are ex::scalar_kind
+// (examples/example_common.h): 0 float, 1 double, 2 fixed8, 3 fixed12, 4 fixed16, 5 fixed32.
 // Like the examples, it builds every pairing of float, fixed16 and fixed8, and of all
 // six with -DHOP_EXAMPLES_ALL_SCALARS.
 
@@ -41,8 +44,9 @@ struct playground_base {
 	virtual ~playground_base() = default;
 	virtual void step(int n) = 0;
 	virtual val shapes(int from) const = 0;
+	virtual val pad() const = 0;
 	virtual val state() const = 0;
-	virtual val lines() const = 0;
+	virtual val lines() = 0;
 	virtual int throwBall(double ox, double oy, double oz, double dx, double dy, double dz, double speed) = 0;
 	virtual bool grab(int body, double x, double y, double z) = 0;
 	virtual void drag(double x, double y, double z) = 0;
@@ -50,8 +54,42 @@ struct playground_base {
 	virtual double time() const = 0;
 };
 
-template <typename T, typename Q> struct typed : playground_base {
-	playground::world<T, Q> w;
+// A shape as shapes() gives it. False for one the page doesn't draw.
+template <typename T, typename Q> bool describe(val & o, const hop::shape<T, Q> & sh) {
+	switch (sh.get_type()) {
+	case hop::shape_type::box:
+		o.set("kind", std::string("box"));
+		o.set("a", vec(sh.get_box().mins));
+		o.set("b", vec(sh.get_box().maxs));
+		return true;
+	case hop::shape_type::sphere:
+		o.set("kind", std::string("sphere"));
+		o.set("a", vec(sh.get_sphere().origin));
+		o.set("r", ex::dbl(sh.get_sphere().radius));
+		return true;
+	case hop::shape_type::capsule:
+		o.set("kind", std::string("capsule"));
+		o.set("a", vec(sh.get_capsule().origin));
+		o.set("b", vec(sh.get_capsule().direction));
+		o.set("r", ex::dbl(sh.get_capsule().radius));
+		return true;
+	case hop::shape_type::convex_solid: {
+		// The corners, for the page to hull: hop caches them, once per plane triple.
+		const auto & cs = sh.get_convex_solid();
+		hop::ensure_vertices(cs);
+		val pts = val::array();
+		for (const auto & v : cs.vertices)
+			pts.call<void>("push", ex::dbl(v.x), ex::dbl(v.y), ex::dbl(v.z));
+		o.set("kind", std::string("convex"));
+		o.set("points", pts);
+		return true;
+	}
+	default: return false;
+	}
+}
+
+template <typename Sim> struct typed : playground_base {
+	playground::world<Sim> w;
 	mutable std::vector<float> state_buf, line_buf; // viewed in place by JavaScript
 
 	typed(int scene, int mode) : w(scene, mode) {}
@@ -62,66 +100,47 @@ template <typename T, typename Q> struct typed : playground_base {
 		val out = val::array();
 		for (int i = from; i < static_cast<int>(w.sc.bodies.size()); ++i) {
 			const auto & b = *w.sc.bodies[i];
-			for (const auto & sh : b.get_shapes()) {
+			for (const auto & sh : w.engine.shapes(b)) {
 				val o = val::object();
 				o.set("body", i);
 				o.set("fixed", b.has_infinite_mass());
-				switch (sh->get_type()) {
-				case hop::shape_type::box:
-					o.set("kind", std::string("box"));
-					o.set("a", vec(sh->get_box().mins));
-					o.set("b", vec(sh->get_box().maxs));
-					break;
-				case hop::shape_type::sphere:
-					o.set("kind", std::string("sphere"));
-					o.set("a", vec(sh->get_sphere().origin));
-					o.set("r", ex::dbl(sh->get_sphere().radius));
-					break;
-				case hop::shape_type::capsule:
-					o.set("kind", std::string("capsule"));
-					o.set("a", vec(sh->get_capsule().origin));
-					o.set("b", vec(sh->get_capsule().direction));
-					o.set("r", ex::dbl(sh->get_capsule().radius));
-					break;
-				case hop::shape_type::convex_solid: {
-					// The corners, for the page to hull: hop caches them, once per plane triple.
-					const auto & cs = sh->get_convex_solid();
-					hop::ensure_vertices(cs);
-					val pts = val::array();
-					for (const auto & v : cs.vertices)
-						pts.call<void>("push", ex::dbl(v.x), ex::dbl(v.y), ex::dbl(v.z));
-					o.set("kind", std::string("convex"));
-					o.set("points", pts);
-					break;
-				}
-				default: continue;
-				}
-				out.call<void>("push", o);
+				if (describe(o, *sh))
+					out.call<void>("push", o);
 			}
 		}
 		return out;
 	}
 
+	val pad() const override {
+		if (!w.sc.pad)
+			return val::null();
+		val o = val::object();
+		describe(o, *w.engine.shapes(*w.sc.pad)[0]);
+		o.set("at", vec(w.sc.pad->get_position()));
+		return o;
+	}
+
 	val state() const override {
-		state_buf.resize(w.sc.bodies.size() * 9);
+		state_buf.resize(w.sc.bodies.size() * 10);
 		for (size_t i = 0; i < w.sc.bodies.size(); ++i) {
 			const auto & s = *w.sc.bodies[i];
 			const auto & p = s.get_position();
 			const auto & q = s.get_orientation_quat();
-			float * o = &state_buf[i * 9];
+			float * o = &state_buf[i * 10];
 			o[0] = (float)ex::dbl(p.x); o[1] = (float)ex::dbl(p.y); o[2] = (float)ex::dbl(p.z);
 			o[3] = (float)ex::dbl(q.x); o[4] = (float)ex::dbl(q.y); o[5] = (float)ex::dbl(q.z); o[6] = (float)ex::dbl(q.w);
 			o[7] = !s.active() && w.beyond_reach(s) ? 1.f : 0.f; // parked by park_strays
 			o[8] = s.active() ? 1.f : 0.f;
+			o[9] = i < w.on_pad.size() && w.on_pad[i] ? 1.f : 0.f;
 		}
 		return val(emscripten::typed_memory_view(state_buf.size(), state_buf.data()));
 	}
 
 	// Each constraint between its anchors, as view::draw_constraints draws them.
-	val lines() const override {
-		const auto & cs = w.sim.get_constraints();
+	val lines() override {
+		const auto & cs = w.constraints();
 		line_buf.resize(cs.size() * 7);
-		auto anchor = [](const hop::solid<T, Q> & s, const hop::vec3<T> & local) {
+		auto anchor = [](const auto & s, const auto & local) {
 			hop::mat3<double> R;
 			hop::set_mat3_from_quat(R, scenes::orientation(s));
 			hop::vec3<double> out;
@@ -130,14 +149,14 @@ template <typename T, typename Q> struct typed : playground_base {
 			return out;
 		};
 		for (size_t i = 0; i < cs.size(); ++i) {
-			const auto & c = *cs[i];
-			const hop::vec3<double> a = anchor(*c.get_start_solid(), c.get_local_anchor_a());
-			const hop::vec3<double> b = c.get_end_solid() ? anchor(*c.get_end_solid(), c.get_local_anchor_b())
-			                                              : hop::vec3_cast<double>(c.get_end_point());
+			const auto & c = cs[i];
+			const hop::vec3<double> a = anchor(*c->get_start_solid(), c->get_local_anchor_a());
+			const hop::vec3<double> b = c->get_end_solid() ? anchor(*c->get_end_solid(), c->get_local_anchor_b())
+			                                               : hop::vec3_cast<double>(c->get_end_point());
 			float * o = &line_buf[i * 7];
 			o[0] = (float)a.x; o[1] = (float)a.y; o[2] = (float)a.z;
 			o[3] = (float)b.x; o[4] = (float)b.y; o[5] = (float)b.z;
-			o[6] = c.get_type() == hop::constraint<T, Q>::type::spring ? 1.f : 0.f;
+			o[6] = c->get_type() == Sim::constraint_type::spring ? 1.f : 0.f;
 		}
 		return val(emscripten::typed_memory_view(line_buf.size(), line_buf.data()));
 	}
@@ -152,22 +171,20 @@ template <typename T, typename Q> struct typed : playground_base {
 };
 
 // A pairing from JavaScript's scalar indices; one that isn't built runs float.
-playground_base * make(int scene, int position, int rotation, int mode) {
+playground_base * make(int engine, int scene, int position, int rotation, int mode) {
+	if (engine == playground::engine_lite)
+		return ex::with_scalar(ex::scalar_kind(position), [&](auto t) -> playground_base * {
+			return new typed<playground::lite_simulator<typename decltype(t)::type>>(scene, mode);
+		});
 	return ex::with_scalars({ ex::scalar_kind(position), ex::scalar_kind(rotation) }, [&](auto t, auto q) -> playground_base * {
-		return new typed<typename decltype(t)::type, typename decltype(q)::type>(scene, mode);
+		return new typed<hop::simulator<typename decltype(t)::type, typename decltype(q)::type>>(scene, mode);
 	});
 }
 
-val scene_names() {
+// A menu's names, in its order.
+template <size_t N> val names(const char * const (&list)[N]) {
 	val a = val::array();
-	for (const char * n : playground::scene_names)
-		a.call<void>("push", std::string(n));
-	return a;
-}
-
-val mode_names() {
-	val a = val::array();
-	for (const char * n : playground::mode_names)
+	for (const char * n : list)
 		a.call<void>("push", std::string(n));
 	return a;
 }
@@ -182,6 +199,7 @@ EMSCRIPTEN_BINDINGS(hop_playground) {
 	    .constructor(&make, allow_raw_pointers())
 	    .function("step", &playground_base::step)
 	    .function("shapes", &playground_base::shapes)
+	    .function("pad", &playground_base::pad)
 	    .function("state", &playground_base::state)
 	    .function("lines", &playground_base::lines)
 	    .function("throwBall", &playground_base::throwBall)
@@ -189,7 +207,8 @@ EMSCRIPTEN_BINDINGS(hop_playground) {
 	    .function("drag", &playground_base::drag)
 	    .function("release", &playground_base::release)
 	    .function("time", &playground_base::time);
-	emscripten::function("sceneNames", &scene_names);
-	emscripten::function("modeNames", &mode_names);
+	emscripten::function("engineNames", +[] { return names(playground::engine_names); });
+	emscripten::function("sceneNames", +[] { return names(playground::scene_names); });
+	emscripten::function("modeNames", +[] { return names(playground::mode_names); });
 	emscripten::function("built", &built);
 }

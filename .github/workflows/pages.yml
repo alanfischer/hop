@@ -11,6 +11,8 @@ on:
       - "include/**"
       - "examples/scenes.h"
       - "examples/example_common.h"
+      - "examples/bounce_room.h"
+      - "examples/num.h"
       - "CMakeLists.txt"
       - ".github/workflows/pages.yml"
   pull_request:

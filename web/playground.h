@@ -1,7 +1,11 @@
 // playground.h — the world behind the web playground (web/index.html), without the
 // browser: a scene from examples/scenes.h that you can grab bodies in and throw balls
-// into, in any built position/rotation scalar pairing. web/playground_bindings.cpp
-// hands it to JavaScript; it builds natively too, for testing.
+// into, on hop::simulator in any built position/rotation scalar pairing, or on
+// hop::lite::simulator in any built scalar. web/playground_bindings.cpp hands it to
+// JavaScript; it builds natively too, for testing (tests/test_playground.cpp).
+//
+// Both engines run the same code: lite ignores what is asked of it that it hasn't got (spin,
+// friction: see hop/lite.h). What does differ is in engine_traits, below.
 //
 // Every scene runs in one contact_mode, speculative or sweep_slide (the page's menu),
 // in ticks of 1/64 s. A fixed body with an angular velocity (the turntable) is turned
@@ -13,6 +17,7 @@
 #include <cmath>
 #include <hop/bvh_manager.h>
 #include <hop/hop.h>
+#include <hop/lite.h>
 #include <memory>
 #include <vector>
 
@@ -35,28 +40,64 @@ inline const char * const scene_names[] = { "tower", "pile", "tumble", "bounce",
 // past every scene's walls, and well inside fixed8's ±128 m.
 constexpr double reach = 30;
 
-template <typename T, typename Q> struct world {
+// The engines in menu order (engineNames() hands the names to the page).
+enum engine_id { engine_hop, engine_lite };
+inline const char * const engine_names[] = { "hop", "hop::lite" };
+
+constexpr int max_balls = 24; // past this the oldest ball is thrown again
+
+// lite with room for the largest scene, the pile (5 walls and 216 bodies), and every ball;
+// and for the bounce scene's 4 links and the grip.
+template <typename T> using lite_simulator = hop::lite::simulator<T, 5 + 216 + max_balls, 5>;
+
+// What the two engines don't share: a manager and contact modes, hop's; and how to walk the
+// links and a body's shapes, which a hop::simulator keeps and lite makes on request.
+template <typename Sim> struct engine_traits;
+template <typename T, typename Q> struct engine_traits<hop::simulator<T, Q>> {
 	using Sim = hop::simulator<T, Q>;
-	using solid_t = hop::solid<T, Q>;
-	using solid_ptr = std::shared_ptr<solid_t>;
-	using constraint_t = hop::constraint<T, Q>;
-
-	hop::bvh_manager<T, Q> bvh; // declared before sim, so it outlives it
-	Sim sim;
-	scenes::scene<Sim> sc; // its bodies, statics first, then every ball thrown
-	double time = 0;
-
-	static constexpr int max_balls = 24; // past this the oldest ball is thrown again
-	std::vector<int> balls;              // indices into sc.bodies, oldest first
-	std::shared_ptr<constraint_t> grip;  // the spring a dragged body hangs on
-
-	// The pile keeps the simulator's default gravity, -9.81 as headless_fingerprint has it.
-	// `mode` indexes modes[]; every body, the balls thrown later too, inherits it.
-	explicit world(int scene, int mode = 0) {
+	hop::bvh_manager<T, Q> bvh;
+	void setup(Sim & sim, int mode) {
 		sim.set_manager(&bvh);
 		auto c = sim.get_config();
 		c.default_contact_mode = modes[mode == 1 ? 1 : 0];
 		sim.set_config(c);
+	}
+	static const auto & constraints(Sim & sim) { return sim.get_constraints(); }
+	static const auto & shapes(const typename Sim::solid_class & b) { return b.get_shapes(); }
+};
+template <typename T, int B, int L, bool G> struct engine_traits<hop::lite::simulator<T, B, L, G>> {
+	using Sim = hop::lite::simulator<T, B, L, G>;
+	void setup(Sim &, int) {}
+	static std::vector<typename Sim::constraint_ptr> constraints(Sim & sim) {
+		std::vector<typename Sim::constraint_ptr> out;
+		for (int l = 0; l < sim.link_count(); ++l)
+			if (sim.get_link_type(l) != Sim::constraint_type::none)
+				out.push_back(sim.get_constraint(l));
+		return out;
+	}
+	static auto shapes(const typename Sim::solid_ptr & b) { return std::vector { hop::make_shape<T, T>(b.get_rounded_box()) }; }
+};
+
+template <typename Sim> struct world {
+	using T = typename Sim::scalar_type;
+	using Q = typename Sim::rotation_type;
+	using solid_ptr = typename Sim::solid_ptr;
+	using constraint_ptr = typename Sim::constraint_ptr;
+
+	engine_traits<Sim> engine; // declared before sim, so its manager outlives it
+	Sim sim;
+	scenes::scene<Sim> sc; // its bodies, statics first, then every ball thrown
+	double time = 0;
+	std::vector<char> on_pad; // by index in sc.bodies: did it touch sc.pad during the last step()?
+
+	std::vector<int> balls; // indices into sc.bodies, oldest first
+	constraint_ptr grip;    // the spring a dragged body hangs on
+	int held = -1;          // that body's index in sc.bodies
+
+	// The pile keeps the simulator's default gravity, -9.81 as headless_fingerprint has it.
+	// `mode` indexes modes[]; every body, the balls thrown later too, inherits it. lite has none.
+	explicit world(int scene, int mode = 0) {
+		engine.setup(sim, mode);
 		switch (scene) {
 		case pile: sc = scenes::build_mixed_pile(sim); break;
 		case tumble: sc = scenes::build_tumble(sim); break;
@@ -68,15 +109,19 @@ template <typename T, typename Q> struct world {
 	}
 
 	void step(int n) {
+		on_pad.assign(sc.bodies.size(), 0);
 		for (int i = 0; i < n; ++i) {
 			turn_kinematic();
 			sim.update(scenes::num<T>(dt));
 			time += dt;
+			if (sc.pad)
+				for (size_t b = sc.first_dynamic; b < sc.bodies.size(); ++b)
+					on_pad[b] |= sim.touched(sc.pad, sc.bodies[b]);
 			park_strays();
 		}
 	}
 
-	static bool beyond_reach(const solid_t & b) {
+	template <typename Solid> static bool beyond_reach(const Solid & b) {
 		const auto p = hop::vec3_cast<double>(b.get_position());
 		return std::fabs(p.x) > reach || std::fabs(p.y) > reach || std::fabs(p.z) > reach;
 	}
@@ -88,22 +133,23 @@ template <typename T, typename Q> struct world {
 		for (int i = sc.first_dynamic; i < static_cast<int>(sc.bodies.size()); ++i) {
 			auto & b = sc.bodies[i];
 			if (b->active() && beyond_reach(*b)) {
-				let_go_of(*b);
+				let_go_of(i);
 				b->deactivate();
 			}
 		}
 	}
 
-	// Turns each fixed body with an angular velocity by that velocity over one tick.
+	// Turns each fixed body with an angular velocity by that velocity over one tick. (In lite
+	// none has one.)
 	void turn_kinematic() {
 		for (int i = 0; i < sc.first_dynamic; ++i) {
-			auto & s = *sc.bodies[i];
-			const auto w = hop::vec3_cast<double>(s.get_angular_velocity());
+			const auto & s = sc.bodies[i];
+			const auto w = hop::vec3_cast<double>(s->get_angular_velocity());
 			if (hop::length(w) == 0)
 				continue; // a plain static: leave its orientation untouched
-			scenes::spin_reference turn { scenes::orientation(s) };
+			scenes::spin_reference turn { scenes::orientation(*s) };
 			turn.step(w, dt);
-			s.set_orientation_from_quat(hop::quat_cast<Q>(turn.q));
+			s->set_orientation_from_quat(hop::quat_cast<Q>(turn.q));
 		}
 	}
 
@@ -113,24 +159,17 @@ template <typename T, typename Q> struct world {
 		solid_ptr b;
 		int index;
 		if (static_cast<int>(balls.size()) < max_balls) {
-			b = std::make_shared<solid_t>();
 			const double r = 0.25, mass = 2, inertia = 0.4 * mass * r * r;
-			b->set_mass(scenes::num<T>(mass));
+			b = sim.add_body(hop::rounded_box<T>::sphere(scenes::num<T>(r)), hop::vec3_cast<T>(from), scenes::num<T>(mass));
 			b->set_inertia(scenes::v3<T>(inertia, inertia, inertia));
-			hop::material<T> m;
-			m.restitution = scenes::num<T>(0.3);
-			m.static_friction = scenes::num<T>(0.5);
-			m.dynamic_friction = scenes::num<T>(0.4);
-			b->set_material(m);
-			b->add_shape(std::make_shared<hop::shape<T, Q>>(hop::sphere<T>(scenes::num<T>(r))));
+			b->set_material(scenes::surface<T>(0.3, 0.5, 0.4));
 			index = static_cast<int>(sc.bodies.size());
 			sc.bodies.push_back(b);
-			sim.add_solid(b);
 		} else {
 			index = balls.front();
 			balls.erase(balls.begin());
 			b = sc.bodies[index];
-			let_go_of(*b);
+			let_go_of(index);
 			b->set_angular_velocity(hop::vec3<Q>());
 		}
 		balls.push_back(index);
@@ -146,7 +185,7 @@ template <typename T, typename Q> struct world {
 		release();
 		if (index < 0 || index >= static_cast<int>(sc.bodies.size()) || sc.bodies[index]->has_infinite_mass())
 			return false;
-		auto & b = sc.bodies[index];
+		const auto & b = sc.bodies[index];
 		// The anchor in the body's frame: Rᵀ (at − position).
 		hop::vec3<double> rel;
 		hop::sub(rel, at, hop::vec3_cast<double>(b->get_position()));
@@ -156,13 +195,9 @@ template <typename T, typename Q> struct world {
 		hop::mul_transposed(local, R, rel);
 		// Stiff enough to lift what it holds, damped near critically, both per kilogram.
 		const double mass = hop::scalar_cast<double>(b->get_mass());
-		grip = std::make_shared<constraint_t>(b, hop::vec3_cast<T>(at));
-		grip->set_type(constraint_t::type::spring);
+		grip = sim.add_anchor_spring(b, hop::vec3_cast<T>(at), T {}, scenes::num<T>(60 * mass), scenes::num<T>(10 * mass));
 		grip->set_local_anchor_a(hop::vec3_cast<T>(local));
-		grip->set_rest_length(T {});
-		grip->set_spring_constant(scenes::num<T>(60 * mass));
-		grip->set_damping_constant(scenes::num<T>(10 * mass));
-		sim.add_constraint(grip);
+		held = index;
 		return true;
 	}
 
@@ -174,14 +209,18 @@ template <typename T, typename Q> struct world {
 	void release() {
 		if (grip)
 			sim.remove_constraint(grip);
-		grip.reset();
+		grip = {};
+		held = -1;
 	}
 
-	// Releases the grip if it holds `b`.
-	void let_go_of(const solid_t & b) {
-		if (grip && grip->get_start_solid() == &b)
+	// Releases the grip if it holds body `index`.
+	void let_go_of(int index) {
+		if (held == index)
 			release();
 	}
+
+	// Every constraint, the grip last.
+	decltype(auto) constraints() { return engine.constraints(sim); }
 };
 
 } // namespace playground

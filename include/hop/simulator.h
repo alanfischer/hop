@@ -150,12 +150,18 @@ public:
 	using tr = scalar_traits<T>;
 	using scalar_type = T;   // positions, velocities, masses: needs range
 	using rotation_type = Q; // orientation (quat, matrix) and angular velocity: needs fraction bits
+	// Both false in hop::lite::simulator, which takes the calls for them and ignores them.
+	static constexpr bool has_rotation = true;
+	static constexpr bool has_friction = true;
 	using solid_class = solid<T, Q>;
 	using solid_ptr = std::shared_ptr<solid<T, Q>>; // what add_body gives
 	using constraint_ptr = typename constraint<T, Q>::ptr; // what add_spring and the rest give
 	using constraint_type = typename constraint<T, Q>::type; // spring, rope or rigid
 	using shape_class = shape<T, Q>;
 	using constraint_class = constraint<T, Q>;
+	// Called for each new impact: the body whose motion found it (a), what it hit (b), their
+	// closing speed along the normal, and the normal (out of b, toward a).
+	using hit_callback = void (*)(void * user, const solid_ptr & a, const solid_ptr & b, T speed, const vec3<T> & normal);
 
 	simulator(const simulator_config<T, Q> & config = {}) {
 		set_config(config);
@@ -221,6 +227,8 @@ public:
 		spacial_collection_.resize(solids_.size());
 		pushout_collection_.resize(solids_.size());
 		anchors_tick_ = -1; // regather (see find_anchors_in_aa_box)
+		if (s->trigger_)
+			zones_.push_back({ s.get(), {} });
 		if (manager_)
 			manager_->solid_added(s.get());
 	}
@@ -247,6 +255,10 @@ public:
 			other->touch_count_ = w;
 		}
 		s->touch_count_ = 0;
+		zones_.erase(std::remove_if(zones_.begin(), zones_.end(), [&](const trigger_zone & z) { return z.trigger == dead; }),
+		             zones_.end());
+		for (auto & z : zones_)
+			z.touched.erase(std::remove(z.touched.begin(), z.touched.end(), dead), z.touched.end());
 		// A body that was touching it may have been resting on it, and a sleeper would go
 		// on resting on nothing; and what rests on that body wakes with it, or holds it
 		// where it was (wake_with_load). Woken only now that no slot names the dead body,
@@ -256,11 +268,10 @@ public:
 
 		if (reporting_collisions_) {
 			for (int i = 0; i < num_collisions_; ++i) {
-				auto & c = collisions_[i];
-				if (c.collider == s.get())
-					c.collider = nullptr;
-				if (c.collidee == s.get())
-					c.collidee = nullptr;
+				auto & c = collisions_[i].c;
+				// Both, so no listener is told of an impact with one of its bodies gone.
+				if (c.collider == dead || c.collidee == dead)
+					c.collider = c.collidee = nullptr;
 			}
 		}
 
@@ -362,34 +373,25 @@ public:
 	// written for lite builds against a simulator: shape c centred on position, mass ≤ 0 or
 	// body_static for an immovable body, body_no_gravity for one gravity doesn't pull, and
 	// body_trigger for one that collides with nothing (nor moves). It gets lite's surface
-	// too: restitution 1 (set_restitution), combined by the minimum, and no friction.
+	// too: restitution 1 (set_restitution), combined by the minimum, and no friction; and no
+	// inertia, so it doesn't spin. set_material and set_inertia on what it gives change that.
 	//
 	// A sphere, a box or a capsule along an axis is a shape hop has; a rounded box with more
 	// than one half extent (a rounded cube, say) isn't, and gives no body (nullptr).
 	//
 	// What differs from a lite body: an immovable body given a velocity is moved by it here
 	// (a lift); in lite the game moves it, and the velocity is only what bounces off it see.
-	// A trigger here is only a body that collides with nothing: lite's touched() and
-	// overlaps() have no counterpart yet.
 	solid_ptr add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
-		using shape_ptr = typename shape<T, Q>::ptr;
+		auto sh = make_shape<T, Q>(c);
+		return sh ? add_body(std::move(sh), position, mass, flags) : nullptr;
+	}
+	// The same of a convex solid, its planes about position. (lite takes one as a sphere.)
+	solid_ptr add_body(const convex_solid<T> & cs, const vec3<T> & position, T mass, uint8_t flags = 0) {
+		return add_body(std::make_shared<shape<T, Q>>(cs), position, mass, flags);
+	}
+	// The same of any shape, which only this simulator has.
+	solid_ptr add_body(typename shape<T, Q>::ptr sh, const vec3<T> & position, T mass, uint8_t flags = 0) {
 		const T zero {};
-		const int axes = (c.half.x != zero) + (c.half.y != zero) + (c.half.z != zero);
-		shape_ptr sh;
-		if (axes == 0) {
-			sh = std::make_shared<shape<T, Q>>(sphere<T>(c.radius));
-		} else if (c.radius == zero) {
-			vec3<T> lo;
-			neg(lo, c.half);
-			sh = std::make_shared<shape<T, Q>>(aa_box<T>(lo, c.half));
-		} else if (axes == 1) {
-			vec3<T> origin, direction;
-			neg(origin, c.half);
-			add(direction, c.half, c.half);
-			sh = std::make_shared<shape<T, Q>>(capsule<T>(origin, direction, c.radius));
-		} else {
-			return nullptr;
-		}
 		auto s = std::make_shared<solid<T, Q>>();
 		s->add_shape(std::move(sh));
 		s->set_position(position);
@@ -405,6 +407,7 @@ public:
 		if (flags & body_trigger) {
 			s->set_collision_scope(0);
 			s->set_collide_with_scope(0);
+			s->trigger_ = true;
 		}
 		add_solid(s);
 		return s;
@@ -463,10 +466,39 @@ public:
 	// In the order they were added (see add_constraint).
 	const std::vector<typename constraint<T, Q>::ptr> & get_constraints() const { return constraints_; }
 
+	// Triggers and hits, as hop::lite::simulator's.
+
+	// Did body b touch trigger t (made with body_trigger) during the last update? Tested where
+	// b ended the tick, and at each impact a sweep_slide body stopped at on the way; so one that
+	// crosses a trigger without stopping in it, within one tick, did not. A body asleep in one
+	// touches it still. An immovable body never does: ask overlaps.
+	bool touched(const solid_ptr & t, const solid_ptr & b) const {
+		for (auto & z : zones_)
+			if (z.trigger == t.get())
+				return std::find(z.touched.begin(), z.touched.end(), b.get()) != z.touched.end();
+		return false;
+	}
+	// Do bodies a and b overlap (or touch, within epsilon) now? For any two; ignores their
+	// flags and scopes.
+	bool overlaps(const solid_ptr & a, const solid_ptr & b) const {
+		return overlaps_at(a.get(), a->position_, b.get());
+	}
+	// One callback for the simulator, nullptr for none: called at the end of an update for each
+	// new impact in it: each hit faster than micro_collision_threshold, unless the two were
+	// already in contact, and a slower one if they hadn't met lately, so not for a body lying on
+	// another, nor when it wakes. b is traceable_solid() for the level, and none for geometry a
+	// manager gives. It may add and remove bodies.
+	void set_hit_callback(hit_callback cb, void * user) {
+		hit_cb_ = cb;
+		hit_user_ = user;
+	}
+
 	// Main update
 	void update(T dt, int scope = 0, solid<T, Q> * target = nullptr) {
 		num_collisions_ = 0;
 		++current_tick_;
+		for (auto & z : zones_)
+			z.touched.clear();
 		if (manager_)
 			manager_->pre_update(dt);
 
@@ -622,6 +654,8 @@ public:
 			}
 		}
 
+		if (!zones_.empty())
+			touch_zones();
 		report_collisions();
 		if (manager_)
 			manager_->post_update(dt);
@@ -785,6 +819,43 @@ public:
 	}
 
 private:
+	// A trigger, and what touched it during the last update.
+	struct trigger_zone {
+		solid<T, Q> * trigger;
+		std::vector<solid<T, Q> *> touched;
+	};
+	bool overlaps_at(solid<T, Q> * a, const vec3<T> & at, solid<T, Q> * b) const {
+		collision<T, Q> c;
+		segment<T> still;
+		still.origin = at;
+		hop::test_solid(c, a, still, b, config_.epsilon, config_.epsilon, config_.accurate_narrowphase, intra_merge::deepest);
+		return c.time <= T {} || capsules_cross(a, at, b, config_.epsilon);
+	}
+	// Notes that s, at `at`, touches z, if it does.
+	void touch(trigger_zone & z, solid<T, Q> * s, const vec3<T> & at) {
+		if (std::find(z.touched.begin(), z.touched.end(), s) == z.touched.end() && overlaps_at(s, at, z.trigger))
+			z.touched.push_back(s);
+	}
+	// s stopped at `at` on its way through a tick.
+	void touch_zones_at(solid<T, Q> * s, const vec3<T> & at) {
+		if (s->has_infinite_mass())
+			return;
+		for (auto & z : zones_)
+			touch(z, s, at);
+	}
+	// Where every body, awake or not, ended the tick.
+	void touch_zones() {
+		for (auto & z : zones_) {
+			const int n = find_solids_in_aa_box(z.trigger->world_bound_, spacial_collection_.data(),
+			                                    static_cast<int>(spacial_collection_.size()));
+			for (int i = 0; i < n; ++i) {
+				solid<T, Q> * s = spacial_collection_[i];
+				if (!s->has_infinite_mass())
+					touch(z, s, s->position_);
+			}
+		}
+	}
+
 	// Speculative contact discovery for one pair: test_solid swept with the
 	// speculative margin shell (see hop::test_solid's `discovery`).
 	void discovery_test(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & seg, solid<T, Q> * s2,
@@ -918,17 +989,51 @@ private:
 	// yet refreshed this tick whose normal matches (it keeps its warm start if it was
 	// refreshed last tick), else a lapsed slot's, else one no slot for `partner` uses.
 	uint32_t surface_key(solid<T, Q> * s, solid<T, Q> * partner, const vec3<T> & n) const;
-	// Queue a contact for report_collisions, once per pair per tick: both bodies of an
-	// awake pair find it, and each record already reaches both listeners.
+	// Queue a new contact for report_collisions, if anyone listens for it, and once per pair per
+	// tick: both bodies of an awake pair find it, and each record already reaches both listeners.
 	void record_collision(solid<T, Q> * self, collision<T, Q> & c) {
-		for (int i = 0; c.collider && i < num_collisions_; ++i) {
-			const auto & r = collisions_[i];
-			if ((r.collidee == self && r.collider == c.collider) || (r.collidee == c.collider && r.collider == self))
-				return;
-		}
+		solid<T, Q> * partner = c.collider;
+		const bool hit = new_impact(self, c);
+		if (!hit && self->collision_callback_ == nullptr && (!partner || partner->collision_callback_ == nullptr))
+			return;
+		// Queued already only if both are in some record of this tick's: seldom, so the many
+		// that land on one floor at once needn't each search them all.
+		if (partner && self->queued_tick_ == current_tick_ && partner->queued_tick_ == current_tick_)
+			for (int i = 0; i < num_collisions_; ++i) {
+				const auto & r = collisions_[i].c;
+				if ((r.collidee == self && r.collider == partner) || (r.collidee == partner && r.collider == self))
+					return;
+			}
+		self->queued_tick_ = current_tick_;
+		if (partner)
+			partner->queued_tick_ = current_tick_;
 		c.collidee = self;
-		if (num_collisions_ < static_cast<int>(collisions_.size()))
-			collisions_[num_collisions_++].set(c);
+		if (num_collisions_ == static_cast<int>(collisions_.size()))
+			collisions_.resize(collisions_.size() * 2);
+		collisions_[num_collisions_].c.set(c);
+		collisions_[num_collisions_++].hit = hit;
+	}
+	// Is a contact s found, not sustained, an impact for the hit callback? One fast enough to
+	// bounce is (c.velocity less this tick's own gravity, which a body at rest has too). A slow
+	// one is only if the two hadn't met lately: a body at rest may miss a tick of what it rests
+	// on, in a coarse T above all, and one that wakes meets everything it slept on afresh.
+	bool new_impact(solid<T, Q> * s, const collision<T, Q> & c) {
+		if (!hit_cb_)
+			return false;
+		solid<T, Q> * partner = c.collider;
+		vec3<T> v(c.velocity);
+		sub(v, s->ext_dv_);
+		if (partner)
+			add(v, partner->ext_dv_);
+		if (-dot(v, c.normal) > config_.micro_collision_threshold)
+			return true;
+		constexpr int lately = 32; // ticks
+		const auto met = [&](solid<T, Q> * a, solid<T, Q> * b) {
+			const auto * slot = find_touch(a, b);
+			return slot && (current_tick_ - slot->last_tick <= lately || current_tick_ - a->woke_tick_ <= lately ||
+			                current_tick_ - b->woke_tick_ <= lately);
+		};
+		return !(met(s, partner ? partner : &static_world_) || (partner && met(partner, s)));
 	}
 
 	// has_speculative gates the speculative-only shock-propagation phase (true when
@@ -959,8 +1064,15 @@ private:
 	// colliders into c.normal, this still carries c.collider's true normal, which
 	// the contact solver needs to avoid the settling drift (see update_solid).
 	vec3<T> solid_trace_pair_normal_;
-	std::vector<collision<T, Q>> collisions_;
+	struct queued_collision {
+		collision<T, Q> c;
+		bool hit = false; // one for the hit callback too
+	};
+	std::vector<queued_collision> collisions_;
 	int num_collisions_ = 0;
+	hit_callback hit_cb_ = nullptr; // set_hit_callback's
+	void * hit_user_ = nullptr;
+	std::vector<trigger_zone> zones_; // the solids with trigger_ set
 	std::vector<std::shared_ptr<solid<T, Q>>> solids_;
 	solid_ptr traceable_solid_; // set_traceable's
 	std::vector<typename constraint<T, Q>::ptr> constraints_;
@@ -1934,6 +2046,8 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				add(old_pos, c.point);
 			}
 			sub(left_over, new_pos, old_pos);
+			if (!zones_.empty())
+				touch_zones_at(solid_ptr, old_pos);
 
 			hit_solid = c.collider;
 
@@ -1957,9 +2071,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 			// the impact, not on every refresh frame of a resting pile.
 			typename solid<T, Q>::touch * existing = hit_solid ? find_touch(solid_ptr, hit_solid) : nullptr;
 			bool sustained = (existing != nullptr && existing->last_tick == current_tick_ - 1);
-			if (!sustained &&
-			    (solid_ptr->collision_callback_ != nullptr ||
-			     (hit_solid && hit_solid->collision_callback_ != nullptr)))
+			if (!sustained)
 				record_collision(solid_ptr, c);
 
 			// Manager-driven custom response (e.g., destroy on impact). When
@@ -2460,8 +2572,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		// Callback recording, suppressed on sustained contact (as update_solid).
 		typename solid<T, Q>::touch * existing = find_touch(solid_ptr, partner);
 		bool sustained = (existing != nullptr && existing->last_tick == current_tick_ - 1);
-		if (primary && !sustained && (solid_ptr->collision_callback_ != nullptr ||
-		                              (!partner_is_world && partner->collision_callback_ != nullptr)))
+		if (primary && !sustained)
 			record_collision(solid_ptr, col);
 
 		// Manager-owned custom response (destroy on impact, character controller,
@@ -3033,7 +3144,12 @@ template <typename T, typename Q> void simulator<T, Q>::project_joints() {
 template <typename T, typename Q> void simulator<T, Q>::report_collisions() {
 	reporting_collisions_ = true;
 	for (int i = 0; i < num_collisions_; ++i) {
-		auto & col = collisions_[i];
+		auto & col = collisions_[i].c;
+		// Closing only, as lite: speculative discovery also finds a neighbour being left.
+		const T speed = -dot(col.velocity, col.normal);
+		if (collisions_[i].hit && hit_cb_ && col.collidee && speed > T {})
+			hit_cb_(hit_user_, col.collidee->weak_from_this().lock(),
+			        col.collider ? col.collider->weak_from_this().lock() : nullptr, speed, col.normal);
 		if (col.collidee) {
 			auto & listener = col.collidee->collision_callback_;
 			if (listener && col.collider && (col.collidee->collide_with_scope_ & col.collider->collision_scope_) != 0) {

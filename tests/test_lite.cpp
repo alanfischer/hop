@@ -218,7 +218,8 @@ template <typename T> static void test_trigger_mid_tick(const char * name) {
 	const uint8_t pad = w.add_body(rounded_box<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
 	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1500), tr::one());
 	static bool hit_floor;
-	w.set_hit_callback([](void *, uint8_t, uint8_t, T, const vec3<T> &) { hit_floor = true; }, nullptr);
+	using body = typename lite::simulator<T>::solid_ptr;
+	w.set_hit_callback([](void *, const body &, const body &, T, const vec3<T> &) { hit_floor = true; }, nullptr);
 	int bounces = 0, mid_tick_only = 0;
 	for (int t = 0; t < 400; ++t) {
 		hit_floor = false;
@@ -297,6 +298,144 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 	assert(pad_ticks > 0);
 }
 
+// The renderer's sizes for the C64 scene (bounce_scene.h) are the shared room's bodies'.
+template <typename T> static void test_bounce_sizes() {
+	bounce::scene<T> s;
+	bounce::build(s);
+	auto check = [&](uint8_t i, const bounce::size_mm & z) {
+		const auto c = s.sim.get_shape(i);
+		assert(c.half == bounce::mv<T>(z.hx, z.hy, z.hz) && c.radius == bounce::m<T>(z.r));
+	};
+	check(s.box, bounce::box_size);
+	check(s.pendulum, bounce::pendulum_size);
+	check(s.leash, bounce::leash_size);
+	check(s.octa, bounce::octa_size);
+	check(s.partner, bounce::partner_size);
+	check(s.bola_a, bounce::bola_size);
+	check(s.bola_b, bounce::bola_size);
+	check(s.pad, bounce::pad_size);
+	assert(s.sim.get_position(s.pad) == bounce::mv<T>(bounce::pad_x, bounce::pad_y, bounce::pad_z));
+}
+
+// Links removed, their indices used again, and a link's fixed point moved.
+template <typename T> static void test_remove_links() {
+	using tr = scalar_traits<T>;
+	auto v = [](int x, int y, int z) { return bounce::mv<T>(x, y, z); };
+	lite::simulator<T, 4, 3> w;
+	auto config = w.get_config();
+	config.gravity = vec3<T>();
+	w.set_config(config);
+	const auto a = w.add_body(rounded_box<T>::sphere(tr::from_milli(250)), v(0, 0, 0), tr::one());
+	const auto b = w.add_body(rounded_box<T>::sphere(tr::from_milli(250)), v(3000, 0, 0), tr::one());
+	const T k = tr::from_int(20), c = tr::from_int(4);
+	const auto l0 = w.add_anchor_spring(a, v(0, 0, 0), T {}, k, c);
+	const auto l1 = w.add_anchor_spring(b, v(3000, 0, 0), T {}, k, c);
+	const auto l2 = w.add_rope(a, b, tr::from_int(4), k, c); // a stiffness, ignored
+	assert(l0 == 0 && l1 == 1 && l2 == 2 && !w.add_rope(a, b, tr::from_int(4)));
+	// Moved, the spring's fixed point takes the body with it.
+	l0->set_end_point(v(0, 2000, 0));
+	for (int i = 0; i < 320; ++i)
+		w.update(tr::from_milli(16));
+	assert(std::fabs(f(a->get_position().y) - 2) < 0.05 && std::fabs(f(b->get_position().x) - 3) < 0.05);
+	// Without it the body stays put; the others keep their indices, and the next link takes its.
+	w.remove_constraint(l0);
+	assert(w.link_count() == 3 && w.get_link_type(0) == link_type::none && w.get_link_type(1) == link_type::spring);
+	a->set_velocity(vec3<T>());
+	w.update(tr::from_milli(16));
+	const auto at = a->get_position();
+	w.update(tr::from_milli(16));
+	assert(a->get_position() == at);
+	assert(w.add_anchor_rope(a, v(0, 0, 0), tr::one()) == 0 && w.link_count() == 3);
+	w.remove_constraint(uint8_t(1));
+	w.remove_constraint(uint8_t(2));
+	assert(w.link_count() == 1);
+	// A link between bodies, given a fixed point, lets go of its second body.
+	const auto l = w.add_spring(a, b, T {}, k, c);
+	l->set_end_point(v(0, 0, 1000));
+	assert(!l->get_end_solid() && l->get_end_point() == v(0, 0, 1000));
+}
+
+// Asleep, a body stays put, without gravity, until it is woken: by hand, or by a hit.
+template <typename T> static void test_sleep() {
+	using tr = scalar_traits<T>;
+	lite::simulator<T, 4, 1> w;
+	const auto a = w.add_body(rounded_box<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 0), tr::from_int(2));
+	const auto b = w.add_body(rounded_box<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 3000), tr::one());
+	assert(a->active() && !a->has_infinite_mass() && a->get_mass() == tr::from_int(2));
+	w.update(tr::from_milli(16)); // accelerations worked out with it awake
+	a->deactivate();
+	const auto at = a->get_position();
+	bool hit = false;
+	int ticks = 0;
+	for (; ticks < 100 && !hit; ++ticks) {
+		w.update(tr::from_milli(16));
+		hit = b->get_velocity().z > a->get_velocity().z; // parting: they have met
+		assert(a->get_position() == at);
+		assert(!a->active());
+	}
+	assert(hit && ticks > 20);
+	w.update(tr::from_milli(16));
+	assert(a->active() && a->get_position().z < at.z && a->get_velocity().z < -tr::one());
+	assert(f(b->get_position().z) - f(a->get_position().z) > 0.99); // and never let it through
+
+	a->deactivate();
+	assert(a->get_velocity() == vec3<T>());
+	const auto there = a->get_position();
+	a->activate();
+	for (int i = 0; i < 4; ++i) // enough for a fixed8 to show it
+		w.update(tr::from_milli(16));
+	assert(a->active() && a->get_position().z < there.z);
+	a->deactivate();
+	a->set_velocity(bounce::mv<T>(1000, 0, 0));
+	assert(a->active() && a->get_velocity().x == tr::one());
+}
+
+// Past 64 bodies the triggers' sets are words, and past 128 broadphase's count needs more
+// than a byte: a body that sweeps through 200 others at once meets every one's bounds.
+template <typename T> static void test_many_bodies() {
+	using tr = scalar_traits<T>;
+	lite::simulator<T, 250, 1> w;
+	auto config = w.get_config();
+	config.gravity = vec3<T>();
+	w.set_config(config);
+	const auto mover = w.add_body(rounded_box<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 5000), tr::one());
+	uint8_t pads[2];
+	pads[0] = w.add_body(rounded_box<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 5000), T {}, lite::body_trigger);
+	for (int i = 0; i < 200; ++i)
+		assert(w.add_body(rounded_box<T>::box(bounce::mv<T>(2000, 2000, 100)), bounce::mv<T>(0, 0, 0), T {}));
+	pads[1] = w.add_body(rounded_box<T>::sphere(tr::one()), bounce::mv<T>(0, 0, 1000), T {}, lite::body_trigger);
+	assert(pads[1] == 202);
+	w.update(tr::from_milli(16));
+	assert(w.touched(pads[0], mover) && !w.touched(pads[1], mover));
+	mover->set_velocity(bounce::mv<T>(0, 0, -100000)); // 10 m in one 100 ms tick
+	w.update(tr::from_milli(100));
+	assert(mover->get_position().z > tr::half()); // stopped by them
+	assert(w.touched(pads[1], mover));
+}
+
+// Without rotation or friction, hop's calls for them do nothing.
+static void test_ignored_calls() {
+	using T = double;
+	lite::simulator<T, 4, 1> w;
+	static_assert(!decltype(w)::has_rotation && !decltype(w)::has_friction);
+	static_assert(hop::simulator<T>::has_rotation && hop::simulator<T>::has_friction);
+	const auto b = w.add_body(rounded_box<T>::sphere(1), vec3<T>(1, 2, 3), 1);
+	b->set_inertia(vec3<T>(1, 1, 1));
+	b->set_angular_velocity(vec3<T>(1, 0, 0));
+	b->set_orientation_from_quat(quat<T>(1, 0, 0, 0));
+	w.update(0.01);
+	assert(b->get_angular_velocity() == vec3<T>() && b->get_orientation_quat() == quat<T>());
+	// A convex solid is the sphere that reaches its corners: a cube of half extent 1.
+	convex_solid<T> cube;
+	for (int s = -1; s <= 1; s += 2) {
+		cube.planes.push_back({ { T(s), 0, 0 }, 1 });
+		cube.planes.push_back({ { 0, T(s), 0 }, 1 });
+		cube.planes.push_back({ { 0, 0, T(s) }, 1 });
+	}
+	const auto c = w.add_body(cube, vec3<T>(9, 0, 0), 1)->get_rounded_box();
+	assert(c.half == vec3<T>() && std::fabs(c.radius - std::sqrt(3.0)) < 1e-12);
+}
+
 template <typename T> using traced_simulator = lite::simulator<T, 16, 8, true>;
 
 // A traceable that is one box: the static box floor_simulator adds, as static geometry.
@@ -324,7 +463,7 @@ template <typename T> struct box_traceable : lite::traceable<T> {
 
 template <typename T> struct hit_log {
 	int on_traceable = 0, on_bodies = 0;
-	static void cb(void * user, uint8_t, uint8_t b, T, const vec3<T> &) {
+	template <typename Body> static void cb(void * user, const Body &, const Body & b, T, const vec3<T> &) {
 		hit_log * log = static_cast<hit_log *>(user);
 		(b == lite::simulator<T>::traceable_hit ? log->on_traceable : log->on_bodies)++;
 	}
@@ -501,6 +640,19 @@ template <typename T> static void test_kinematic(const char * name) {
 }
 
 int main() {
+	test_bounce_sizes<double>();
+	test_bounce_sizes<fixed12>();
+	test_bounce_sizes<fixed8>();
+	test_remove_links<double>();
+	test_remove_links<fixed16>();
+	test_remove_links<fixed8>();
+	test_sleep<double>();
+	test_sleep<fixed16>();
+	test_sleep<fixed8>();
+	test_many_bodies<double>();
+	test_many_bodies<fixed16>();
+	test_many_bodies<fixed8>();
+	test_ignored_calls();
 	printf("test_lite:\n");
 	test_sweep_matches_brute_force();
 	test_sweep_from_inside();

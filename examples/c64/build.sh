@@ -29,6 +29,8 @@ MOS_FLAGS="$MOS_FLAGS -include fast_lite.h -DHOP_LITE_BIND=fast_lite_bind -DHOP_
 MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK=fast_kick_6502 -DHOP_LITE_REFRESH_BOUNDS=fast_refresh_bounds_6502"
 MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_BIND8=fast_lite_bind8 -DHOP_LITE_BROADPHASE8=fast_broadphase8_6502"
 MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK8=fast_kick8_6502 -DHOP_LITE_REFRESH_BOUNDS8=fast_refresh_bounds8_6502"
+# None of these programs puts a body to sleep or asks for its hits, and the C64's has no room for either.
+MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_NO_SLEEP -DHOP_LITE_NO_HITS"
 MOS_SRC="fast_fixed12_6502.s fast_fixed8_6502.s fast_lite_6502.s fast_lite8_6502.s mem_6502.s"
 
 if [ "$1" = check ]; then
