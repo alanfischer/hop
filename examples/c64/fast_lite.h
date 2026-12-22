@@ -4,7 +4,7 @@
 // plugged in through lite's hooks. Include this header first and compile with
 //   -DHOP_LITE_BIND=fast_lite_bind -DHOP_LITE_BROADPHASE=fast_broadphase_6502
 //   -DHOP_LITE_KICK=fast_kick_6502 -DHOP_LITE_REFRESH_BOUNDS=fast_refresh_bounds_6502
-// and for a fixed8 world (fast_lite8_6502.s), -DHOP_LITE_BIND8=fast_lite_bind8,
+// and for a fixed8 simulator (fast_lite8_6502.s), -DHOP_LITE_BIND8=fast_lite_bind8,
 //   -DHOP_LITE_BROADPHASE8=fast_broadphase8_6502 -DHOP_LITE_KICK8=fast_kick8_6502
 //   -DHOP_LITE_REFRESH_BOUNDS8=fast_refresh_bounds8_6502
 // Each step gives exactly the same results as lite's own C++.
@@ -15,23 +15,23 @@
 // Declared before lite.h, which names them in templates.
 namespace hop {
 namespace lite {
-template <typename R> struct basic_world_arrays;
+template <typename R> struct basic_simulator_arrays;
 template <typename R> struct basic_broadphase_job;
 template <typename R> struct basic_kick_job;
-using world_arrays = basic_world_arrays<int32_t>;
+using simulator_arrays = basic_simulator_arrays<int32_t>;
 using broadphase_job = basic_broadphase_job<int32_t>;
 using kick_job = basic_kick_job<int32_t>;
-using world_arrays8 = basic_world_arrays<int16_t>;
+using simulator_arrays8 = basic_simulator_arrays<int16_t>;
 using broadphase_job8 = basic_broadphase_job<int16_t>;
 using kick_job8 = basic_kick_job<int16_t>;
 } // namespace lite
 } // namespace hop
-extern "C" void fast_lite_bind(const hop::lite::world_arrays * arrays);
+extern "C" void fast_lite_bind(const hop::lite::simulator_arrays * arrays);
 extern "C" uint8_t fast_broadphase_6502(const hop::lite::broadphase_job * job);
 extern "C" void fast_kick_6502(const hop::lite::kick_job * job);
 extern "C" void fast_refresh_bounds_6502(uint8_t i);
-// The same for a fixed8 world (fast_lite8_6502.s).
-extern "C" void fast_lite_bind8(const hop::lite::world_arrays8 * arrays);
+// The same for a fixed8 simulator (fast_lite8_6502.s).
+extern "C" void fast_lite_bind8(const hop::lite::simulator_arrays8 * arrays);
 extern "C" uint8_t fast_broadphase8_6502(const hop::lite::broadphase_job8 * job);
 extern "C" void fast_kick8_6502(const hop::lite::kick_job8 * job);
 extern "C" void fast_refresh_bounds8_6502(uint8_t i);
@@ -40,13 +40,13 @@ extern "C" void fast_refresh_bounds8_6502(uint8_t i);
 
 #if defined(__mos__)
 // The assembly reads these structs at fixed offsets.
-static_assert(offsetof(hop::lite::world_arrays, ex) == 18, "world_arrays layout");
-static_assert(offsetof(hop::lite::world_arrays, flags) == 36, "world_arrays layout");
+static_assert(offsetof(hop::lite::simulator_arrays, ex) == 18, "simulator_arrays layout");
+static_assert(offsetof(hop::lite::simulator_arrays, flags) == 36, "simulator_arrays layout");
 static_assert(offsetof(hop::lite::broadphase_job, out) == 12, "broadphase_job layout");
 static_assert(offsetof(hop::lite::broadphase_job, trigger_flag) == 16, "broadphase_job layout");
 static_assert(offsetof(hop::lite::kick_job, g) == 16, "kick_job layout");
 static_assert(offsetof(hop::lite::kick_job, skip) == 29, "kick_job layout");
-static_assert(offsetof(hop::lite::world_arrays8, flags) == 36, "world_arrays8 layout");
+static_assert(offsetof(hop::lite::simulator_arrays8, flags) == 36, "simulator_arrays8 layout");
 static_assert(offsetof(hop::lite::broadphase_job8, out) == 6, "broadphase_job8 layout");
 static_assert(offsetof(hop::lite::broadphase_job8, trigger_flag) == 10, "broadphase_job8 layout");
 static_assert(offsetof(hop::lite::kick_job8, g) == 8, "kick_job8 layout");

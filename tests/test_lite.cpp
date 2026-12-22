@@ -1,4 +1,4 @@
-// hop::lite: the rounded-box sweep against brute force, the world's response,
+// hop::lite: the rounded-box sweep against brute force, the simulator's response,
 // springs and ropes, triggers, the traceable and the queries, and the C64 bounce scene in
 // double, fixed12 and fixed8.
 #include <cassert>
@@ -110,8 +110,8 @@ static void test_sweep_from_inside() {
 
 template <typename T> static double f(T v) { return scalar_traits<T>::to_float(v); }
 
-template <typename T> static world<T> floor_world() {
-	world<T> w;
+template <typename T> static lite::simulator<T> floor_simulator() {
+	lite::simulator<T> w;
 	w.add_static_box(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
 	return w;
 }
@@ -119,7 +119,7 @@ template <typename T> static world<T> floor_world() {
 // A perfectly elastic sphere dropped from 2 m keeps bouncing to 2 m.
 template <typename T> static void test_elastic_drop(const char * name, int dt_milli) {
 	using tr = scalar_traits<T>;
-	world<T> w = floor_world<T>();
+	lite::simulator<T> w = floor_simulator<T>();
 	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::half()), bounce::mv<T>(0, 0, 2000), tr::one());
 	double prev = 2, lo = 1e9, hi = 0;
 	bool rising = false;
@@ -148,7 +148,7 @@ template <typename T> static void test_elastic_drop(const char * name, int dt_mi
 // A box set on the floor stays there, without creeping or chattering.
 template <typename T> static void test_resting(const char * name) {
 	using tr = scalar_traits<T>;
-	world<T> w = floor_world<T>();
+	lite::simulator<T> w = floor_simulator<T>();
 	const uint8_t b = w.add_body(rounded_box<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 500), tr::one());
 	for (int t = 0; t < 600; ++t)
 		w.update(tr::from_milli(16));
@@ -162,7 +162,7 @@ template <typename T> static void test_resting(const char * name) {
 // taut, and the rope never stretches.
 template <typename T> static void test_links(const char * name) {
 	using tr = scalar_traits<T>;
-	world<T> w;
+	lite::simulator<T> w;
 	const uint8_t a = w.add_body(rounded_box<T>::sphere(tr::from_milli(100)), bounce::mv<T>(0, 0, 4000), tr::one());
 	w.add_anchor_spring(a, bounce::mv<T>(0, 0, 6000), tr::one(), tr::from_int(10));
 	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(100)), bounce::mv<T>(3000, 0, 5500), tr::one());
@@ -191,7 +191,7 @@ template <typename T> static void test_links(const char * name) {
 // A trigger reports overlaps and blocks nothing.
 template <typename T> static void test_trigger(const char * name) {
 	using tr = scalar_traits<T>;
-	world<T> w = floor_world<T>();
+	lite::simulator<T> w = floor_simulator<T>();
 	const uint8_t pad = w.add_body(rounded_box<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
 	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1000), tr::one());
 	w.set_restitution(b, T {}); // lands and stays
@@ -214,7 +214,7 @@ template <typename T> static void test_trigger(const char * name) {
 // pad touched, and some of them must be ticks whose end alone doesn't overlap it.
 template <typename T> static void test_trigger_mid_tick(const char * name) {
 	using tr = scalar_traits<T>;
-	world<T> w = floor_world<T>();
+	lite::simulator<T> w = floor_simulator<T>();
 	const uint8_t pad = w.add_body(rounded_box<T>::box(bounce::mv<T>(1000, 1000, 100)), bounce::mv<T>(0, 0, 100), T {}, body_static | body_trigger);
 	const uint8_t b = w.add_body(rounded_box<T>::sphere(tr::from_milli(300)), bounce::mv<T>(0, 0, 1500), tr::one());
 	static bool hit_floor;
@@ -240,7 +240,7 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 	using tr = scalar_traits<T>;
 	bounce::scene<T> s;
 	bounce::build(s);
-	auto & w = s.world;
+	auto & w = s.sim;
 	const uint8_t dyn[] = { s.box, s.pendulum, s.leash, s.octa, s.partner, s.bola_a, s.bola_b };
 	auto energy = [&] {
 		double e = 0;
@@ -297,9 +297,9 @@ template <typename T> static void test_bounce_scene(const char * name, int dt_mi
 	assert(pad_ticks > 0);
 }
 
-template <typename T> using traced_world = world<T, 16, 8, true>;
+template <typename T> using traced_simulator = lite::simulator<T, 16, 8, true>;
 
-// A traceable that is one box: the static box floor_world adds, as static geometry.
+// A traceable that is one box: the static box floor_simulator adds, as static geometry.
 template <typename T> struct box_traceable : lite::traceable<T> {
 	vec3<T> center, half;
 	int traces = 0;
@@ -326,7 +326,7 @@ template <typename T> struct hit_log {
 	int on_traceable = 0, on_bodies = 0;
 	static void cb(void * user, uint8_t, uint8_t b, T, const vec3<T> &) {
 		hit_log * log = static_cast<hit_log *>(user);
-		(b == world<T>::traceable_hit ? log->on_traceable : log->on_bodies)++;
+		(b == lite::simulator<T>::traceable_hit ? log->on_traceable : log->on_bodies)++;
 	}
 };
 
@@ -334,8 +334,8 @@ template <typename T> struct hit_log {
 // dropped on it, bouncing off it and each other, move bit for bit alike.
 template <typename T> static void test_traceable_floor(const char * name, int dt_milli) {
 	using tr = scalar_traits<T>;
-	world<T> a = floor_world<T>();
-	traced_world<T> b;
+	lite::simulator<T> a = floor_simulator<T>();
+	traced_simulator<T> b;
 	box_traceable<T> floor(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
 	b.set_traceable(&floor);
 	hit_log<T> log_a, log_b;
@@ -407,7 +407,7 @@ template <typename T> static void test_traceable_slant(const char * name) {
 	using tr = scalar_traits<T>;
 	int stuck = 0;
 	for (int k = 1; k <= 40; ++k) {
-		traced_world<T> w;
+		traced_simulator<T> w;
 		slant_traceable<T> wall;
 		w.set_traceable(&wall);
 		const T r = tr::from_milli(250);
@@ -431,7 +431,7 @@ template <typename T> static void test_traceable_slant(const char * name) {
 // and the body asked to be ignored, and the traceable where nothing is nearer.
 template <typename T> static void test_queries(const char * name) {
 	using tr = scalar_traits<T>;
-	traced_world<T> w;
+	traced_simulator<T> w;
 	box_traceable<T> floor(bounce::mv<T>(-3000, -3000, -1000), bounce::mv<T>(3000, 3000, 0));
 	w.set_traceable(&floor);
 	const uint8_t box = w.add_body(rounded_box<T>::box(bounce::mv<T>(500, 500, 500)), bounce::mv<T>(0, 0, 1000), T {});
@@ -445,21 +445,21 @@ template <typename T> static void test_queries(const char * name) {
 	assert(w.trace_solid(hit, ball, down) == box);
 	assert(std::fabs(f(hit.time) * 3 - (3 - 1.75)) < 0.01 && f(hit.normal.z) > 0.99 && hit.user_id == 0);
 	// Ignoring the box: the floor, the traceable, under it.
-	assert(w.trace_solid(hit, ball, down, box) == (world<T>::traceable_hit));
+	assert(w.trace_solid(hit, ball, down, box) == (lite::simulator<T>::traceable_hit));
 	assert(std::fabs(f(hit.time) * 3 - (3 - 0.25)) < 0.01 && hit.user_id == 7);
 	// A point beside the box, straight down: the floor.
 	segment<T> ray = down;
 	ray.origin.x = bounce::m<T>(1000);
-	assert(w.trace_segment(hit, ray) == (world<T>::traceable_hit));
+	assert(w.trace_segment(hit, ray) == (lite::simulator<T>::traceable_hit));
 	assert(std::fabs(f(hit.time) - 1) < 0.01 && hit.user_id == 7);
 	// Up from the floor's surface, leaving it: nothing.
 	segment<T> up;
 	up.origin = bounce::mv<T>(1000, 0, 250);
 	up.direction = bounce::mv<T>(0, 0, 1000);
-	assert(w.trace_solid(hit, ball, up) == (world<T>::none));
+	assert(w.trace_solid(hit, ball, up) == (lite::simulator<T>::none));
 	// With no traceable, the floor is gone.
 	w.set_traceable(nullptr);
-	assert(w.trace_solid(hit, ball, down, box) == (world<T>::none));
+	assert(w.trace_solid(hit, ball, down, box) == (lite::simulator<T>::none));
 	printf("    %-7s queries: bodies, triggers left out, ignore, the traceable\n", name);
 }
 
@@ -472,7 +472,7 @@ template <typename T> static void test_kinematic(const char * name) {
 	const T half = tr::from_milli(500);
 	{ // Touching, and moving away faster than the ball follows: the ball never enters it. (The
 	  // box first: on the first tick, a body that moved later would be the box.)
-		world<T> w;
+		lite::simulator<T> w;
 		const uint8_t box =
 		    w.add_body(rounded_box<T>::box(vec3<T>(half, half, half)), vec3<T>(tr::from_milli(750), T {}, T {}), T {});
 		const uint8_t ball =
@@ -487,7 +487,7 @@ template <typename T> static void test_kinematic(const char * name) {
 		}
 	}
 	{ // Coming at the ball: an elastic bounce off it, at their closing speed.
-		world<T> w;
+		lite::simulator<T> w;
 		const uint8_t ball =
 		    w.add_body(rounded_box<T>::sphere(tr::from_milli(250)), vec3<T>(), tr::one(), body_no_gravity);
 		const uint8_t box =

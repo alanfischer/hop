@@ -270,7 +270,7 @@ public:
 
 	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
 
-	// The level, as hop::lite::world::set_traceable gives it: static geometry, here a static solid
+	// The level, as hop::lite::simulator::set_traceable gives it: static geometry, here a static solid
 	// holding it (make_traceable), with a lite body's surface. Traces name it traceable_solid().
 	// nullptr takes it away. The simulator keeps the pointer: t must outlive it, or be cleared.
 	void set_traceable(simple_traceable<T> * t) {
@@ -290,7 +290,7 @@ public:
 	// The solid set_traceable made, or none: what a trace that met the level gives.
 	const solid_ptr & traceable_solid() const { return traceable_solid_; }
 
-	// Traces as hop::lite::world's, so a game's build against either. What mover, a solid of the
+	// Traces as hop::lite::simulator's, so a game's build against either. What mover, a solid of the
 	// simulator, would meet moving from seg.origin along seg.direction, leaving itself out; or a
 	// point, leaving out ignore. The solid met (traceable_solid() for the level), or none; the
 	// hit into hit. (A hit on geometry a manager gives, which has no solid, gives none.)
@@ -356,7 +356,7 @@ private:
 
 public:
 
-	// A body made and added in one call, as hop::lite::world::add_body makes one, so a game
+	// A body made and added in one call, as hop::lite::simulator::add_body makes one, so a game
 	// written for lite builds against a simulator: shape c centred on position, mass ≤ 0 or
 	// body_static for an immovable body, body_no_gravity for one gravity doesn't pull, and
 	// body_trigger for one that collides with nothing (nor moves). It gets lite's surface
@@ -407,7 +407,7 @@ public:
 		add_solid(s);
 		return s;
 	}
-	// An immovable box spanning [mins, maxs], as hop::lite::world::add_static_box.
+	// An immovable box spanning [mins, maxs], as hop::lite::simulator::add_static_box.
 	solid_ptr add_static_box(const vec3<T> & mins, const vec3<T> & maxs) {
 		rounded_box<T> c;
 		vec3<T> centre;
@@ -415,7 +415,7 @@ public:
 		return add_body(c, centre, T {}, body_static);
 	}
 
-	// Links made and added in one call, as hop::lite::world makes them: between two bodies'
+	// Links made and added in one call, as hop::lite::simulator makes them: between two bodies'
 	// centres, or from one's centre to a fixed point. A spring is the same law in both
 	// (stiffness·stretch, plus damping times the ends' relative speed, along the link).
 	//

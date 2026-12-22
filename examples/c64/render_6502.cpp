@@ -149,7 +149,7 @@ int main() {
 	c64r::scene_view before = c64r::project_scene(s);
 	for (int tick = 0; tick < TICKS; ++tick) {
 		t = CLOCK();
-		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
+		s.sim.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		c_physics += CLOCK() - t;
 		t = CLOCK();
 		const c64r::scene_view now = c64r::project_scene(s);

@@ -31,7 +31,7 @@ using T = bounce::demo_scalar;
 int main() {
 	static bounce::scene<T> s; // static: the 6502's stack is small
 	bounce::build(s);
-	auto & w = s.world;
+	auto & w = s.sim;
 	const T dt = T::from_milli(DT_MILLI);
 	unsigned long total = 0, worst = 0;
 	uint32_t run_hash = 0;

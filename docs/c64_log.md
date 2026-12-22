@@ -234,7 +234,7 @@ the compiler couldn't prove `j × 4` did, so it built a 16-bit pointer for every
 
 Dead ends, measured and dropped: storing `fixed12` natively in 24 bits (`_BitInt(24)`),
 which gained nothing because converting back to 32 bits for every multiply call ate the
-saving; and moving the world's arrays to static storage, which also gained nothing. A
+saving; and moving the simulator's arrays to static storage, which also gained nothing. A
 mysterious 32-bit integer multiply in the profile turned out to be the benchmark's own
 hash computation.
 
@@ -245,8 +245,8 @@ sweep, broadphase, narrowphase, push-out, respond), so the hot ones could be rep
 one by one. The split cost 8% by itself, because the compiler handles separate pieces
 less well than one big inlined function. Then the steps that are pure array
 traffic went to 6502 assembly through `HOP_LITE_*` hooks: broadphase, kick and bounds
-refresh. They read the world's arrays with absolute indexed loads (`lda px+1,y`), whose
-addresses are patched in when the world updates. A Python generator writes those 131
+refresh. They read the simulator's arrays with absolute indexed loads (`lda px+1,y`), whose
+addresses are patched in when the simulator updates. A Python generator writes those 131
 patch sites. That got back to 251,000 cycles per 100 ms tick.
 
 Why assembly wins here: the compiler keeps each 32-bit value in four zero-page
@@ -360,7 +360,7 @@ the 687k a tick went on erasing and drawing lines. In order:
   the box stayed as lines (16 lines a frame). Each buffer needs its own eight, since
   the VIC reads sprites from the bank it shows. The interrupt moves them as it switches
   buffers.
-- **The scene shipped built.** Building the world on the C64 was ~6 KB of code that ran
+- **The scene shipped built.** Building the simulator on the C64 was ~6 KB of code that ran
   once. The simulator builds it now and writes its non-zero bytes (932) for the program
   to copy in: 38,460 bytes to 35,928.
 - **Several frames a tick.** Frames between two ticks are interpolated; at first that
@@ -409,11 +409,11 @@ the scene at 40% of real time. `-DBOUNCE_FIXED12` still builds the `fixed12` ver
 The full demo tints a body yellow while it touches the trigger pad; the C64 version
 didn't, because nothing asked. The sprites' colours were set once at startup.
 
-lite has the test, `world::overlaps`. Calling it once a tick for each body went over
+lite has the test, `simulator::overlaps`. Calling it once a tick for each body went over
 memory by 319 bytes: in `fixed8` it is 1 KB of 6502 code, because every add and
 subtract saturates through 32 bits, and its loop another 400. The obvious rewrites were
 worse: the same arithmetic in the renderer came to 2 KB, and on raw integers still
-1.5 KB, most of it copying the bodies' indices to the stack and reaching each world
+1.5 KB, most of it copying the bodies' indices to the stack and reaching each simulator
 field through a pointer, all for colliders that never change. What fitted was
 different: the bodies' sizes, named once in `bounce_scene.h` and used by both the scene
 and the renderer, so each body's reach is worked out at compile time. The test runs
@@ -424,7 +424,7 @@ It also had to give lite's answers exactly. The first version, with exact square
 disagreed at tick 110: lite rounds each product to 1/256. Adding the millimetre sizes
 before converting them could round differently from lite's sum of converted ones,
 too. Both now follow lite. The host preview checks every tick against
-`world::overlaps`. The colours travel with the sprites' positions, and the interrupt
+`simulator::overlaps`. The colours travel with the sprites' positions, and the interrupt
 writes them at the same switch.
 
 One more lesson: the emulator check ran 9 frames, and no sprite's body touches the pad
@@ -451,7 +451,7 @@ The box joining the pad test found a bug in it. The early-out rejected any gap l
 than the radii, but in `fixed8` a gap of up to 11/256 m squares to zero, and the box
 and the pad both have radius 0, so lite counts the box as touching from 4 cm away. The
 cutoff is now worked out from the rounded squares. 2 million random positions per
-number type agree with `world::overlaps`.
+number type agree with `simulator::overlaps`.
 
 With every body a sprite, a frame draws only the four springs and ropes, 4 lines
 instead of 16, and a frame went from ~44,000 cycles to ~18,000. Four frames per 150 ms
@@ -468,13 +468,13 @@ miss those, because its step ends at an impact; lite's sweep carries on through 
 rest of the tick.
 
 So lite now records the triggers each body overlaps wherever its motion stops (each
-impact, a rope's pull, the tick's end), and `world::touched` reports them; the
+impact, a rope's pull, the tick's end), and `simulator::touched` reports them; the
 renderer uses that, and its own pad test is gone. The GIF's 80 ticks light 60 frames,
 not 20.
 
 Done the obvious way it cost 13,000 cycles a tick and 1 KB, past the memory left:
 `overlaps` in `fixed8` is ~900 bytes of 6502 code, every array reached through the
-world's pointer. Generated assembly for the whole test came out no smaller (each
+simulator's pointer. Generated assembly for the whole test came out no smaller (each
 unrolled byte operation is an absolute-indexed instruction and a patch site). What
 worked: `overlaps` now rules a pair out on any axis whose gap is past the radii
 before squaring, which is exactly "their bounds don't meet", so the broadphase, which

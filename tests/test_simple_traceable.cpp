@@ -1,4 +1,4 @@
-// hop::simple_traceable: one simple traceable, a floor, given as is to a hop::lite::world
+// hop::simple_traceable: one simple traceable, a floor, given as is to a hop::lite::simulator
 // and through make_traceable to a hop::simulator's shape. Their traces agree, an exact
 // trace that leaves the floor isn't blocked, a margin trace meets the inflated floor, and
 // a box dropped in the simulator comes to rest on it. In double and in fixed16.
@@ -57,7 +57,7 @@ template <typename T> static std::shared_ptr<solid<T>> box_solid(const vec3<T> &
 template <typename T> static void check(const char * name, double tol) {
 	floor_traceable<T> ground;
 
-	lite::world<T, 2, 1, true> lw;
+	lite::simulator<T, 2, 1, true> lw;
 	lw.set_traceable(&ground);
 
 	simulator<T> sim;

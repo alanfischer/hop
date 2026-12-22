@@ -12,12 +12,12 @@
 ; ---------------------------------------------------------------------------------
 ; fast_lite_bind8: patch every site with its array's address.
 ;
-;   void fast_lite_bind8(const hop::lite::world_arrays8 * arrays)   arrays: __rc2, __rc3
+;   void fast_lite_bind8(const hop::lite::simulator_arrays8 * arrays)   arrays: __rc2, __rc3
 ;   Clobbers __rc4 .. __rc9, A, X, Y.
 ;
 ; Nothing to do if the arrays are where they were last time (px tells: a world's
 ; arrays move together). Otherwise walk the site table: 4 bytes an entry, the site's
-; address, where its array's pointer is in world_arrays, and the byte offset.
+; address, where its array's pointer is in simulator_arrays, and the byte offset.
 	.section .text.fast_lite_bind8,"ax",@progbits
 	.globl fast_lite_bind8
 fast_lite_bind8:
@@ -49,7 +49,7 @@ fast_lite_bind8:
 	lda (__rc8),y
 	sta mos8(__rc5)
 	iny
-	lda (__rc8),y		; where the array's pointer is in world_arrays
+	lda (__rc8),y		; where the array's pointer is in simulator_arrays
 	tax
 	iny
 	lda (__rc8),y		; the byte offset
@@ -757,7 +757,7 @@ fl_site_79:
 	rts
 
 	.section .rodata.fast_lite8_sites,"a",@progbits
-fl_sites:		; site, array pointer offset in world_arrays, byte offset
+fl_sites:		; site, array pointer offset in simulator_arrays, byte offset
 	.short fl_site_0
 	.byte 4, 0
 	.short fl_site_1

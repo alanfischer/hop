@@ -41,8 +41,8 @@ constexpr size_mm pad_size { 1100, 1100, 100, 0 };
 constexpr int16_t pad_x = -1700, pad_y = -1700, pad_z = 100; // its center
 
 template <typename T> struct scene {
-	using world_t = hop::lite::world<T, 16, 8>;
-	world_t world;
+	using simulator_t = hop::lite::simulator<T, 16, 8>;
+	simulator_t sim;
 	uint8_t box, pendulum, leash, octa, partner, bola_a, bola_b, pad;
 	uint8_t first_wall;
 	hop::vec3<T> pendulum_anchor, leash_anchor;
@@ -54,7 +54,7 @@ template <typename T> hop::vec3<T> mv(int x, int y, int z) { return { m<T>(x), m
 template <typename T> void build(scene<T> & s) {
 	using namespace hop::lite;
 	using C = hop::rounded_box<T>;
-	auto & w = s.world;
+	auto & w = s.sim;
 	const T one = hop::scalar_traits<T>::one();
 
 	// The room: 6×6×6, floor at z = 0, walls a metre thick.
