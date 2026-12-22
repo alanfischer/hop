@@ -29,7 +29,9 @@ template <typename Sim> static void run(const char * engine) {
 			CHECK(b); // lite had room for it
 		const size_t links = w.constraints().size();
 		CHECK(links == (scene == playground::bounce ? 4u : 0u));
-		w.step(64);
+		// The pile's 216 bodies take most of the time, in a sanitized build above all.
+		const int brief = scene == playground::pile ? 8 : 1;
+		w.step(64 / brief);
 
 		// A body dragged 2 m up (the room's box, or the last body) and let go.
 		const int body = scene == playground::bounce ? w.sc.first_dynamic : n - 1;
@@ -39,7 +41,7 @@ template <typename Sim> static void run(const char * engine) {
 		CHECK(w.constraints().size() == links + 1);
 		const D3 to(from.x, from.y, from.z + 1);
 		w.drag(to);
-		w.step(128);
+		w.step(128 / brief);
 		if (scene == playground::spinners) // nothing else pulls on it: it follows the hand
 			CHECK(hop::length(at(w, body) - to) < 0.1);
 		w.release();
@@ -50,13 +52,13 @@ template <typename Sim> static void run(const char * engine) {
 		for (int i = 0; i < playground::max_balls + 3; ++i) {
 			const int ball = w.throw_ball({ 0, 0, 4 }, { 1, i * 0.1 - 1, 0 }, 22);
 			CHECK(ball == n + i % playground::max_balls && w.sc.bodies[ball]);
-			w.step(2);
+			w.step(brief == 1 ? 2 : 1);
 		}
 		w.grab(n, at(w, n)); // held as it is thrown again: let go of
 		for (int i = 0; i < playground::max_balls; ++i)
 			w.throw_ball({ 0, 0, 4 }, { 1, 0, 0 }, 5);
 		CHECK(w.held == -1);
-		w.step(256);
+		w.step(256 / brief);
 
 		int parked = 0;
 		double far = 0;
