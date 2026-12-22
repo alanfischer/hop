@@ -189,7 +189,7 @@ static void test_bvh_manager_basic() {
 	using tr = scalar_traits<T>;
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity(vec3<T>{});
+	{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>{}; sim->set_config(cfg); }
 
 	bvh_manager<T> mgr;
 	sim->set_manager(&mgr);
@@ -234,7 +234,7 @@ static void test_bvh_manager_mixed() {
 	using tr = scalar_traits<T>;
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity(vec3<T>{});
+	{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>{}; sim->set_config(cfg); }
 
 	bvh_manager<T> mgr;
 	sim->set_manager(&mgr);
@@ -320,7 +320,7 @@ static void test_bvh_manager_trace_segment() {
 	using tr = scalar_traits<T>;
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity(vec3<T>{});
+	{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>{}; sim->set_config(cfg); }
 
 	bvh_manager<T> mgr;
 	sim->set_manager(&mgr);
@@ -355,7 +355,7 @@ static void test_bvh_manager_trace_solid() {
 	using tr = scalar_traits<T>;
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity(vec3<T>{});
+	{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>{}; sim->set_config(cfg); }
 
 	bvh_manager<T> mgr;
 	sim->set_manager(&mgr);
@@ -547,7 +547,9 @@ static void test_bvh_manager_auto_register() {
 template <typename T>
 static void test_bvh_manager_static_moved() {
 	using tr = scalar_traits<T>;
-	auto sim = std::make_shared<simulator<T>>(vec3<T>{});
+	simulator_config<T> config;
+	config.gravity = vec3<T> {};
+	auto sim = std::make_shared<simulator<T>>(config);
 	bvh_manager<T> mgr;
 	sim->set_manager(&mgr);
 	std::vector<std::shared_ptr<solid<T>>> walls;

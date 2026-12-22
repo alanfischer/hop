@@ -1,6 +1,6 @@
 // One game, two engines: code written against hop::lite::simulator's add_body, its solids, its
-// links, set_gravity, its level and its traces builds unchanged against a hop::simulator, and the scene comes out
-// the same in both.
+// links, its settings (get_config and set_config), its level and its traces builds unchanged
+// against a hop::simulator, and the scene comes out the same in both.
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -86,8 +86,10 @@ template <typename Simulator> static void check_links(Simulator & w, const char 
 	};
 	run(10);
 	const double b1 = bob->get_position().z, t1 = top->get_position().z, l1 = low->get_position().z;
-	w.set_gravity(V(0, 0, -4.905)); // half
-	CHECK(w.get_gravity().z == -4.905);
+	auto config = w.get_config();
+	config.gravity = V(0, 0, -4.905); // half
+	w.set_config(config);
+	CHECK(w.get_config().gravity.z == -4.905);
 	run(10);
 	const double b2 = bob->get_position().z, t2 = top->get_position().z, l2 = low->get_position().z;
 	std::printf("  %-9s spring bob %.3f -> %.3f   rope top %.3f -> %.3f, low %.3f -> %.3f\n", name, b1, b2, t1, t2, l1, l2);
@@ -97,6 +99,25 @@ template <typename Simulator> static void check_links(Simulator & w, const char 
 	// The ropes hang their lengths below, give or take hop's stretch.
 	CHECK(std::fabs(t1 - 8) < 0.06 && std::fabs(l1 - 6) < 0.12);
 	CHECK(std::fabs(t2 - 8) < 0.06 && std::fabs(l2 - 6) < 0.12);
+}
+
+// The settings: one config, its fields the same names in both, set the same way.
+template <typename Simulator> static void check_config(Simulator & w) {
+	auto config = w.get_config();
+	CHECK(config.gravity.z == -9.81 && config.micro_collision_threshold == 1 && config.max_collision_iterations >= 1);
+	config.gravity = V(0, -20, 0);
+	config.micro_collision_threshold = 0.5;
+	config.max_collision_iterations = 0; // clamped to 1 in both
+	w.set_config(config);
+	CHECK(w.get_config().gravity.y == -20 && w.get_config().gravity.z == 0);
+	CHECK(w.get_config().micro_collision_threshold == 0.5 && w.get_config().max_collision_iterations == 1);
+	// And given at construction.
+	Simulator other(w.get_config());
+	CHECK(other.get_config().gravity.y == -20 && other.get_config().micro_collision_threshold == 0.5);
+	const auto ball = other.add_body(RB::sphere(0.5), V(0, 0, 0), 1);
+	for (int i = 0; i < 6; ++i)
+		other.update(1.0 / 60);
+	CHECK(ball->get_velocity().y < -1.9 && ball->get_velocity().y > -2.1 && std::fabs(ball->get_velocity().z) < 1e-12);
 }
 
 // The level and traces: one simple_traceable, a floor at z = 0, given and traced alike.
@@ -160,6 +181,12 @@ int main() {
 	check_links(lw2, "lite");
 	simulator<double, double> sim2;
 	check_links(sim2, "simulator");
+
+	std::printf("settings in both engines\n");
+	lite::simulator<double, 8, 4> lw4;
+	check_config(lw4);
+	simulator<double, double> sim4;
+	check_config(sim4);
 
 	std::printf("the level and traces in both engines\n");
 	lite::simulator<double, 8, 4, true> lw3;

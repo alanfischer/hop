@@ -409,6 +409,22 @@ HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, H
 // (b), their closing speed along the normal, and the normal (out of b, toward a).
 template <typename T> using hit_callback = void (*)(void * user, uint8_t a, uint8_t b, T speed, const vec3<T> & normal);
 
+// A simulator's settings: hop::simulator_config's names, for the settings lite has, so a
+// game sets them the same way on either simulator. Hand it to the constructor or to
+// simulator::set_config; to change one, take get_config(), change it and set_config() it
+// back.
+template <typename T> struct simulator_config {
+	using tr = scalar_traits<T>;
+	// Every body's acceleration but static ones, triggers and body_no_gravity.
+	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
+	// Closing speeds at or below this get no restitution bounce: a resting body settles
+	// instead of chattering.
+	T micro_collision_threshold = tr::one();
+	// How many times a body may hit something and sweep on within one tick (hop's
+	// default is 16; lite's bodies are few and its levels plain).
+	int max_collision_iterations = 4;
+};
+
 namespace detail {
 // A simulator's traceable, if it has one: nothing at all if not (an empty base).
 template <typename T, bool HasTraceable> struct traceable_slot {};
@@ -514,7 +530,8 @@ public:
 	static constexpr uint8_t near_trigger = 0x80;
 	static_assert(MaxBodies < 255 && MaxLinks < 255, "bodies and links are indexed by uint8_t");
 
-	simulator() {
+	simulator(const simulator_config<T> & config = {}) {
+		set_config(config);
 		if constexpr (HasTraceable) {
 			const uint8_t s = traceable_hit;
 			vx_[s] = vy_[s] = vz_[s] = ax_[s] = ay_[s] = az_[s] = inv_mass_[s] = T {};
@@ -523,19 +540,14 @@ public:
 		}
 	}
 
-	// Settings, all public: set them before the first update, or gravity through set_gravity.
-	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
-	// Gravity, at any time: from the next update. hop::simulator's set_gravity.
-	void set_gravity(const vec3<T> & g) {
-		gravity = g;
+	// Settings, at any time: from the next update. Counts are clamped to their valid range.
+	void set_config(const simulator_config<T> & config) {
+		config_ = config;
+		if (config_.max_collision_iterations < 1)
+			config_.max_collision_iterations = 1;
 		accel_valid_ = false;
 	}
-	const vec3<T> & get_gravity() const { return gravity; }
-	// Closing speeds at or below this get no restitution bounce (as hop's
-	// micro_collision_threshold): a resting body settles instead of chattering.
-	T micro_collision_threshold = tr::one();
-	// How many times a body may hit something and sweep on within one tick.
-	int max_sweeps = 4;
+	const simulator_config<T> & get_config() const { return config_; }
 
 	// Bodies -------------------------------------------------------------------------
 
@@ -748,6 +760,8 @@ public:
 	}
 
 private:
+	simulator_config<T> config_;
+
 	// A set of bodies, a bit each.
 	static_assert(MaxBodies <= 64, "touched() keeps a bit per body");
 	using body_set = std::conditional_t<(MaxBodies <= 8), uint8_t,
@@ -798,9 +812,9 @@ private:
 		for (uint8_t i = 0; i < count_; ++i) {
 			HOP_LITE_ASSUME(i < MaxBodies);
 			const bool f = falls(i);
-			ax_[i] = f ? gravity.x : T {};
-			ay_[i] = f ? gravity.y : T {};
-			az_[i] = f ? gravity.z : T {};
+			ax_[i] = f ? config_.gravity.x : T {};
+			ay_[i] = f ? config_.gravity.y : T {};
+			az_[i] = f ? config_.gravity.z : T {};
 		}
 		for (uint8_t l = 0; l < link_count_; ++l) {
 			HOP_LITE_ASSUME(l < MaxLinks);
@@ -887,7 +901,7 @@ private:
 			if (separating <= T {})
 				continue;
 			// The ends' velocities change by (1 + e)·separating, shared out the same way.
-			const T j = separating > micro_collision_threshold ? separating + separating : separating;
+			const T j = separating > config_.micro_collision_threshold ? separating + separating : separating;
 			const T ja = j * fa, jb = j * fb;
 			vx_[a] += nx * ja;
 			vy_[a] += ny * ja;
@@ -902,12 +916,12 @@ private:
 
 	HOP_LITE_STEP void kick(T h) {
 		if constexpr (platform_steps<T>::enabled) {
-			const basic_kick_job<typename platform_steps<T>::raw> job { h.raw, { (gravity.x * h).raw, (gravity.y * h).raw, (gravity.z * h).raw },
-				                                                        { gravity.x.raw, gravity.y.raw, gravity.z.raw }, count_, body_static | body_trigger };
+			const basic_kick_job<typename platform_steps<T>::raw> job { h.raw, { (config_.gravity.x * h).raw, (config_.gravity.y * h).raw, (config_.gravity.z * h).raw },
+				                                                        { config_.gravity.x.raw, config_.gravity.y.raw, config_.gravity.z.raw }, count_, body_static | body_trigger };
 			platform_steps<T>::kick(&job);
 			return;
 		}
-		const T gxh = gravity.x * h, gyh = gravity.y * h, gzh = gravity.z * h;
+		const T gxh = config_.gravity.x * h, gyh = config_.gravity.y * h, gzh = config_.gravity.z * h;
 		for (uint8_t i = 0; i < count_; ++i) {
 			HOP_LITE_ASSUME(i < MaxBodies);
 			if (flags_[i] & (body_static | body_trigger))
@@ -916,11 +930,11 @@ private:
 			// multiplies.
 			const T ax = ax_[i], ay = ay_[i], az = az_[i];
 			if (ax != T {})
-				vx_[i] += ax == gravity.x ? gxh : ax * h;
+				vx_[i] += ax == config_.gravity.x ? gxh : ax * h;
 			if (ay != T {})
-				vy_[i] += ay == gravity.y ? gyh : ay * h;
+				vy_[i] += ay == config_.gravity.y ? gyh : ay * h;
 			if (az != T {})
-				vz_[i] += az == gravity.z ? gzh : az * h;
+				vz_[i] += az == config_.gravity.z ? gzh : az * h;
 		}
 	}
 
@@ -949,7 +963,7 @@ private:
 		// call): narrowphase sets every field it reports, and best is read only once
 		// a hit has been copied into it.
 		sweep_hit<T> best, hit;
-		for (int pass = 0; pass < max_sweeps && left > T {}; ++pass) {
+		for (int pass = 0; pass < config_.max_collision_iterations && left > T {}; ++pass) {
 			const T scale = pass == 0 ? dt : dt * left; // left is 1 on the first pass
 			const vec3<T> d(vx_[i] * scale, vy_[i] * scale, vz_[i] * scale);
 			uint8_t best_j = none;
@@ -1094,7 +1108,7 @@ private:
 		// surface for good. One that creeps in slower than this is pushed out next tick.
 		if (hit.time == T {} && (d.x * hit.normal.x + d.y * hit.normal.y + d.z * hit.normal.z >= T {} ||
 		                         vx_[i] * hit.normal.x + vy_[i] * hit.normal.y + vz_[i] * hit.normal.z +
-		                                 micro_collision_threshold * tr::from_milli(1) >=
+		                                 config_.micro_collision_threshold * tr::from_milli(1) >=
 		                             T {})) {
 			if (hit.depth > T {})
 				push_out(i, traceable_hit, hit);
@@ -1201,7 +1215,7 @@ private:
 		// room for a spring's acceleration being a tick stale.) At hop's usual 16 ms it
 		// changes nothing: twice a tick of gravity is 0.31 m/s.
 		T e {};
-		if (-vn > micro_collision_threshold) {
+		if (-vn > config_.micro_collision_threshold) {
 			const T an = (ax_[i] - ax_[j]) * n.x + (ay_[i] - ay_[j]) * n.y + (az_[i] - az_[j]) * n.z;
 			const T pressed = an < T {} ? -(an + an) * dt : T {};
 			if (-vn > pressed)
@@ -1219,7 +1233,7 @@ private:
 		T correction {};
 		const bool fi = falls(i), fj = falls(j);
 		if (e > T {} && fi != fj) {
-			T gn = gravity.x * n.x + gravity.y * n.y + gravity.z * n.z;
+			T gn = config_.gravity.x * n.x + config_.gravity.y * n.y + config_.gravity.z * n.z;
 			if (fj)
 				gn = -gn;
 			correction = (dt * tr::half() - at) * (tr::one() + e) * gn;

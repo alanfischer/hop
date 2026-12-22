@@ -261,7 +261,7 @@ template <typename T> static void trace_solid_broadphase_is_oriented(const char 
 	printf("  trace_solid_broadphase_is_oriented[%s]: ", label);
 
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	// 1-unit target cube at the origin.
 	auto target = std::make_shared<solid<T>>();

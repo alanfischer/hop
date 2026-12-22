@@ -56,8 +56,10 @@ enum class solver_order {
 	coloured,
 };
 
-// Simulator tuning. Every field carries its default; most scenes change only the
-// first group. Hand it to the constructor or to simulator::set_config.
+// Simulator settings, gravity among them. Every field carries its default; most scenes
+// change only the first group. Hand it to the constructor or to simulator::set_config;
+// to change one field, take get_config(), change it and set_config() it back.
+// lite::simulator_config holds the same names for the settings lite has.
 // Q is the rotation scalar (see simulator<T, Q>): the one field it types is the
 // angular-velocity cap, whose default suits the type angular velocity is held in.
 template <typename T, typename Q = T> struct simulator_config {
@@ -65,6 +67,9 @@ template <typename T, typename Q = T> struct simulator_config {
 
 	// --- The ones people change ---
 
+	// Every body's acceleration but those with no gravity (body_no_gravity, or a zero
+	// solid::set_coefficient_of_gravity). Changing it wakes every body.
+	vec3<T> gravity { T {}, T {}, -tr::from_milli(9810) };
 	// The contact_mode add_solid gives a body still on contact_mode::inherit. A scene
 	// that wants one strategy throughout sets it here; mixed scenes set bodies
 	// individually (solid::set_contact_mode).
@@ -152,9 +157,7 @@ public:
 	using shape_class = shape<T, Q>;
 	using constraint_class = constraint<T, Q>;
 
-	simulator(const vec3<T> & gravity = { T {}, T {}, -tr::from_milli(9810) },
-	          const simulator_config<T, Q> & config = {}) {
-		set_gravity(gravity);
+	simulator(const simulator_config<T, Q> & config = {}) {
 		set_config(config);
 		collisions_.resize(64);
 		// Immovable world anchor: the partner for speculative contacts against
@@ -166,9 +169,15 @@ public:
 
 	~simulator() = default;
 
-	// Takes effect from the next update. Counts are clamped to their valid range.
+	// Takes effect from the next update. Counts are clamped to their valid range. A new
+	// gravity wakes every body, so none sleeps on through it.
 	void set_config(const simulator_config<T, Q> & config) {
+		const bool new_gravity = !(config.gravity.x == config_.gravity.x && config.gravity.y == config_.gravity.y &&
+		                           config.gravity.z == config_.gravity.z);
 		config_ = config;
+		if (new_gravity)
+			for (auto & s : solids_)
+				s->activate();
 		config_.solver_iterations = std::max(config_.solver_iterations, 1);
 		config_.max_collision_iterations = std::max(config_.max_collision_iterations, 1);
 		config_.angular_substeps_max = std::max(config_.angular_substeps_max, 1);
@@ -180,13 +189,6 @@ public:
 
 	void set_fluid_velocity(const vec3<T> & v) { fluid_velocity_ = v; }
 	const vec3<T> & get_fluid_velocity() const { return fluid_velocity_; }
-
-	void set_gravity(const vec3<T> & g) {
-		gravity_ = g;
-		for (auto & s : solids_)
-			s->activate();
-	}
-	const vec3<T> & get_gravity() const { return gravity_; }
 
 	// Attaching a manager tells it about every solid already added (manager::solid_added),
 	// and detaching one tells it they are gone, so the order of set_manager and
@@ -952,7 +954,6 @@ private:
 
 	simulator_config<T, Q> config_;
 	vec3<T> fluid_velocity_;
-	vec3<T> gravity_;
 	// Set by trace_solid_with_current_spacials: the un-blended normal of the
 	// contact's first collider (c.collider). When average_normals blends several
 	// colliders into c.normal, this still carries c.collider's true normal, which
@@ -2154,7 +2155,7 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 			const bool fixture = solid_ptr->has_infinite_mass() && is_zero(solid_ptr->velocity_) &&
 			                     is_zero(solid_ptr->angular_velocity_);
 			bool supported = false;
-			if (is_zero(gravity_) || fixture) {
+			if (is_zero(config_.gravity) || fixture) {
 				supported = true; // nothing to fall under, or nothing that can fall
 			} else {
 				for (int k = 0; k < solid_ptr->touch_count_; ++k) {
@@ -3276,7 +3277,7 @@ void simulator<T, Q>::update_acceleration(vec3<T> & result, solid<T, Q> * s, con
 	T zero_val {};
 	(void)dt;
 
-	mul(result, gravity_, s->coefficient_of_gravity_);
+	mul(result, config_.gravity, s->coefficient_of_gravity_);
 
 	if (s->mass_ != zero_val) {
 		constraint_link(constraint_force, s, x, v);
@@ -3370,7 +3371,7 @@ typename solid<T, Q>::touch * simulator<T, Q>::add_or_refresh_manifold(
 			bool have_score = false;
 			for (int i = 0; i < solid<T, Q>::max_touches; ++i) {
 				const int r = rank(s->touches_[i]);
-				T score = -dot(s->touches_[i].normal, gravity_);
+				T score = -dot(s->touches_[i].normal, config_.gravity);
 				if (!have_score || r < best_rank || (r == best_rank && score < best_score) ||
 				    (r == best_rank && score == best_score && s->touches_[i].last_tick < s->touches_[evict].last_tick)) {
 					evict = i;
@@ -5248,14 +5249,14 @@ void simulator<T, Q>::propagate_shock() {
 	// Speculative path only; needs a gravity direction to define "down" (a zero-g
 	// gas has no stacking chain to propagate, so skip it).
 	const bool have_gravity =
-	    gravity_.x != zero_val || gravity_.y != zero_val || gravity_.z != zero_val;
+	    config_.gravity.x != zero_val || config_.gravity.y != zero_val || config_.gravity.z != zero_val;
 	if (config_.shock_iterations > 0 && npairs > 0 && have_gravity) {
 		// A body is a standing anchor from the outset if it can't move (static /
 		// infinite mass) or is asleep (a settled lower layer supporting the rest).
 		auto pre_frozen = [zero_val](const solid<T, Q> * s, T inv_m) {
 			return inv_m <= zero_val || !s->active_;
 		};
-		// "Support depth" along gravity: dot(position, gravity_) grows the further a
+		// "Support depth" along gravity: dot(position, gravity) grows the further a
 		// body sits down the gravity vector, so the deeper body of a pair is the one
 		// nearer the anchor (it supports the other). Raw dot — unnormalized gravity
 		// scales every depth equally, leaving the ordering unchanged. Positions are
@@ -5278,8 +5279,8 @@ void simulator<T, Q>::propagate_shock() {
 			const contact_pair & p = contact_pairs_[k];
 			if (p.manifold_rows > 1)
 				continue;
-			T da = dot(p.a->position_, gravity_);
-			T db = dot(p.b->position_, gravity_);
+			T da = dot(p.a->position_, config_.gravity);
+			T db = dot(p.b->position_, config_.gravity);
 			shock_order_.push_back(k);
 			shock_key_[k] = tr::max_val(da, db);
 			shock_lo_[k] = da >= db ? p.a : p.b;
@@ -5411,7 +5412,7 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 		if (s->active_)
 			continue; // woken already this tick, with the load of a sleeper before it
 		vec3<T> r;
-		mul(r, gravity_, s->coefficient_of_gravity_ * s->mass_ * dt);
+		mul(r, config_.gravity, s->coefficient_of_gravity_ * s->mass_ * dt);
 		add(r, s->solve_push_);
 		add(r, s->sleep_push_);
 		// The contacts s rested on: the ones in the solve on its last awake tick or
@@ -5453,7 +5454,7 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 					// before: s has slept, at rest, without one that went then, and it is
 					// no news.
 					if (pass == 0 && !lost && slot.partner && slot.partner != &static_world_ &&
-					    slot.partner->inv_mass_ > zero_val && dot(pt.normal, gravity_) < zero_val &&
+					    slot.partner->inv_mass_ > zero_val && dot(pt.normal, config_.gravity) < zero_val &&
 					    std::max(slot.last_tick, slot.pair_built_tick) + config_.deactivate_count >= s->woke_tick_ &&
 					    !partner_at(slot, pt.impact))
 						lost = true;
@@ -5465,7 +5466,7 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 					// Still there: s slept through whatever its partners did since.
 					if (slot.partner != &static_world_ && !partner_at(slot, pt.impact))
 						continue;
-					if (pass == 0 && dot(pt.normal, gravity_) < zero_val) {
+					if (pass == 0 && dot(pt.normal, config_.gravity) < zero_val) {
 						support[supports++] = pt.impact;
 						on_face = on_face || slot.point_count > 1;
 					}
@@ -5536,7 +5537,7 @@ bool simulator<T, Q>::centre_over_support(const vec3<T> & c, const vec3<T> * pts
 	if (n == 0)
 		return false;
 	vec3<T> down;
-	normalize(down, gravity_);
+	normalize(down, config_.gravity);
 	// Two directions across gravity, from the world axis least along it.
 	vec3<T> axis;
 	const T ax = tr::abs(down.x), ay = tr::abs(down.y), az = tr::abs(down.z);
@@ -5628,7 +5629,7 @@ template <typename T, typename Q> void simulator<T, Q>::wake_with_load(solid<T, 
 			const auto & slot = b->touches_[k];
 			solid<T, Q> * p = slot.partner;
 			// The slot's normal points from p toward b: along gravity when p rests on b.
-			if (!p || p->wake_stamp_ == stamp || p->inv_mass_ <= T {} || !(dot(slot.normal, gravity_) > T {}))
+			if (!p || p->wake_stamp_ == stamp || p->inv_mass_ <= T {} || !(dot(slot.normal, config_.gravity) > T {}))
 				continue;
 			p->wake_stamp_ = stamp;
 			q.push_back(p);

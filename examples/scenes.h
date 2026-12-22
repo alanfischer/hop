@@ -86,7 +86,7 @@ template <typename Sim> scene<Sim> build_bounce(Sim & sim) {
 	using shape_t = typename Sim::shape_class;
 	using constraint_t = typename Sim::constraint_class;
 	scene<Sim> sc;
-	sim.set_gravity(v3<T>(0, 0, -9.81));
+	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
 
 	const T one = tr::one();
 	add_static_box(sim, sc, v3<T>(3, 3, 0.5), v3<T>(0, 0, -0.5), one);
@@ -149,7 +149,7 @@ template <typename Sim> scene<Sim> build_tumble(Sim & sim) {
 	using solid_t = typename Sim::solid_class;
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
-	sim.set_gravity(v3<T>(0, 0, -9.81));
+	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
 
 	auto floor = add_static_box(sim, sc, v3<T>(4, 4, 0.5), v3<T>(0, 0, -0.5), num<T>(0.3));
 	hop::quat<R> tilt;
@@ -201,7 +201,7 @@ template <typename Sim> scene<Sim> build_turntable(Sim & sim) {
 	using solid_t = typename Sim::solid_class;
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
-	sim.set_gravity(v3<T>(0, 0, -9.81));
+	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
 
 	// A walled pit round the table catches what it flings off.
 	add_static_box(sim, sc, v3<T>(5, 5, 0.5), v3<T>(0, 0, -1.5), num<T>(0.2));
@@ -256,7 +256,7 @@ template <typename Sim> scene<Sim> build_spinners(Sim & sim) {
 	using solid_t = typename Sim::solid_class;
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
-	sim.set_gravity(hop::vec3<T>());
+	{ auto cfg = sim.get_config(); cfg.gravity = hop::vec3<T>(); sim.set_config(cfg); }
 	auto spinner = [&](hop::vec3<T> half, hop::vec3<T> pos, hop::vec3<R> w) {
 		auto s = std::make_shared<solid_t>();
 		s->set_mass(hop::scalar_traits<T>::one());
@@ -368,7 +368,7 @@ template <typename Sim> scene<Sim> build_tower(Sim & sim, int layers = 13) {
 	using solid_t = typename Sim::solid_class;
 	using shape_t = typename Sim::shape_class;
 	scene<Sim> sc;
-	sim.set_gravity(v3<T>(0, 0, -9.81));
+	{ auto cfg = sim.get_config(); cfg.gravity = v3<T>(0, 0, -9.81); sim.set_config(cfg); }
 	add_static_box(sim, sc, v3<T>(12, 12, 0.5), v3<T>(0, 0, -0.5), num<T>(0.1));
 	sc.first_dynamic = static_cast<int>(sc.bodies.size());
 	const double len = 1.5, wide = 0.5, thick = 0.3, gap = 0.001;

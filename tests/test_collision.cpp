@@ -241,7 +241,7 @@ template <typename T> static void test_sphere_floor_bounce(const char * label) {
 // bounce, making an end-of-run reading phase-dependent.
 template <typename T> static float retained_energy(simulator<T> & sim, const solid<T> & body, int ticks) {
 	using tr = scalar_traits<T>;
-	const float g = -tr::to_float(sim.get_gravity().z);
+	const float g = -tr::to_float(sim.get_config().gravity.z);
 	auto energy = [&]() {
 		return 0.5f * tr::to_float(length_squared(body.get_velocity())) + g * tr::to_float(body.get_position().z);
 	};
@@ -314,7 +314,7 @@ template <typename T> static void test_box_box_collision(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  box_box_collision[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto box1 = std::make_shared<solid<T>>();
 	box1->set_mass(tr::one());
@@ -350,7 +350,7 @@ template <typename T> static void test_sphere_sphere_collision(const char * labe
 	using tr = scalar_traits<T>;
 	printf("  sphere_sphere_collision[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -464,7 +464,7 @@ template <typename T> static void test_scope_filtering(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  scope_filtering[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -500,7 +500,7 @@ template <typename T> static void test_constraint(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  constraint[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -536,7 +536,7 @@ template <typename T> static void test_spring_constraint(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  spring_constraint[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -576,7 +576,7 @@ template <typename T> static void test_constraint_anchors(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  constraint_anchors[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -725,7 +725,7 @@ template <typename T> static void test_spring_sleep_aware(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  spring_sleep_aware[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -763,7 +763,7 @@ template <typename T> static void test_rope_slack_sleeps(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  rope_slack_sleeps[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -797,7 +797,7 @@ template <typename T> static void test_add_remove_solid(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  add_remove_solid[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());
@@ -953,7 +953,7 @@ template <typename T> static void test_sphere_capsule_collision(const char * lab
 	using tr = scalar_traits<T>;
 	printf("  sphere_capsule_collision[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_infinite_mass();
@@ -988,7 +988,7 @@ template <typename T> static void test_capsule_capsule_perpendicular(const char 
 	using tr = scalar_traits<T>;
 	printf("  capsule_capsule_perpendicular[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto c1 = std::make_shared<solid<T>>();
 	c1->set_infinite_mass();
@@ -1026,7 +1026,7 @@ template <typename T> static void test_capsule_capsule_parallel(const char * lab
 	using tr = scalar_traits<T>;
 	printf("  capsule_capsule_parallel[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto c1 = std::make_shared<solid<T>>();
 	c1->set_mass(tr::one());
@@ -1171,7 +1171,7 @@ template <typename T> static void test_capsule_octahedron_no_passthrough(const c
 	using tr = scalar_traits<T>;
 	printf("  capsule_octahedron_no_passthrough[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto oct = std::make_shared<solid<T>>();
 	oct->set_infinite_mass();
@@ -1239,7 +1239,7 @@ template <typename T> static void test_sphere_convex_wedge(const char * label) {
 	using tr = scalar_traits<T>;
 	printf("  sphere_convex_wedge[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	T one = tr::one();
 	T zero = T {};
@@ -1313,7 +1313,7 @@ template <typename T> static void test_convex_solid_vs_sphere(const char * label
 	using tr = scalar_traits<T>;
 	printf("  convex_solid_vs_sphere[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto sph = std::make_shared<solid<T>>();
 	sph->set_infinite_mass();
@@ -1347,7 +1347,7 @@ template <typename T> static void test_convex_solid_vs_capsule(const char * labe
 	using tr = scalar_traits<T>;
 	printf("  convex_solid_vs_capsule[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto cap = std::make_shared<solid<T>>();
 	cap->set_infinite_mass();
@@ -1382,7 +1382,7 @@ template <typename T> static void test_convex_solid_vs_convex_solid(const char *
 	using tr = scalar_traits<T>;
 	printf("  convex_solid_vs_convex_solid[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto c1 = std::make_shared<solid<T>>();
 	c1->set_mass(tr::one());
@@ -1696,7 +1696,7 @@ template <typename T> static void test_longest_trace(const char * label) {
 	for (int rotated = 0; rotated < 2; ++rotated) {
 		for (int i = 0; i < 4; ++i) {
 			simulator<T> sim;
-			sim.set_gravity(V {});
+			{ auto cfg = sim.get_config(); cfg.gravity = V {}; sim.set_config(cfg); }
 			auto target = std::make_shared<solid<T>>();
 			target->set_infinite_mass();
 			target->set_position(V(1000, T(0.25), T(0.25)));
@@ -1734,7 +1734,7 @@ template <typename T> static void test_far_rounded_trace(const char * label) {
 	for (T dist : { T(10), T(1000), T(30000), T(99000) }) {
 		for (int i = 0; i < 2; ++i) {
 			simulator<T> sim;
-			sim.set_gravity(V {});
+			{ auto cfg = sim.get_config(); cfg.gravity = V {}; sim.set_config(cfg); }
 			auto target = std::make_shared<solid<T>>();
 			target->set_infinite_mass();
 			target->set_position(V(dist + 1, T(0.25), T(0.25)));
@@ -1762,7 +1762,7 @@ template <typename T> static void test_far_rounded_trace(const char * label) {
 
 		// Crossing spines: the capsule-capsule interior solve.
 		simulator<T> sim;
-		sim.set_gravity(V {});
+		{ auto cfg = sim.get_config(); cfg.gravity = V {}; sim.set_config(cfg); }
 		auto post = std::make_shared<solid<T>>();
 		post->set_infinite_mass();
 		post->set_position(V(dist, 0, 0));
@@ -1835,7 +1835,7 @@ template <typename T> static void test_collision_filter(const char * label) {
 	printf("  collision_filter[%s]: ", label);
 
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	// Two spheres heading toward each other
 	auto s1 = std::make_shared<solid<T>>();
@@ -1885,7 +1885,7 @@ template <typename T> static void test_collision_filter_bidirectional(const char
 	printf("  collision_filter_bidi[%s]: ", label);
 
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s1 = std::make_shared<solid<T>>();
 	s1->set_mass(tr::one());

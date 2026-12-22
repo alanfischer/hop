@@ -358,8 +358,8 @@ template <typename Ground> static void slide_keeps_speed(const char * name, Grou
 	using V = K::V;
 	for (double yaw : {0.0, 0.4}) {
 		hop::simulator<double> sim;
-		sim.set_gravity(V(0, -20, 0));
 		auto config = sim.get_config();
+		config.gravity = V(0, -20, 0);
 		config.default_contact_mode = hop::contact_mode::speculative;
 		sim.set_config(config);
 		auto world = std::make_shared<hop::solid<double>>();
@@ -421,8 +421,8 @@ static double corner_press(int kind, int walls) {
 	using V = K::V;
 	const float W = 3;
 	hop::simulator<float> sim;
-	sim.set_gravity(V(0, -20, 0));
 	auto cfg = sim.get_config();
+	cfg.gravity = V(0, -20, 0);
 	cfg.default_contact_mode = hop::contact_mode::speculative;
 	sim.set_config(cfg);
 	std::vector<V> v;

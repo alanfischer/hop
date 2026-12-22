@@ -48,8 +48,8 @@ template <typename T, typename Q> struct world {
 	explicit world(const options & o) {
 		using tr = scalar_traits<T>;
 		sim.set_manager(&bvh);
-		sim.set_gravity({ T {}, T {}, -tr::from_int(20) });
 		auto config = sim.get_config();
+		config.gravity = { T {}, T {}, -tr::from_int(20) };
 		config.default_contact_mode = contact_mode::speculative;
 		config.deactivate_count = 0;
 		config.solver_iterations = o.iterations;

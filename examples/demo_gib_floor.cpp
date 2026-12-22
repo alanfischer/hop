@@ -174,7 +174,7 @@ struct World {
 	void build(bool use_bsp) {
 		gibs.clear();
 		sim = hop::simulator<T, Q>();
-		sim.set_gravity(vec(0, -GRAVITY, 0));
+		{ auto cfg = sim.get_config(); cfg.gravity = vec(0, -GRAVITY, 0); sim.set_config(cfg); }
 		// hop-godot gives every dynamic body speculative contacts, so the demo must too
 		// or it is not reproducing the game's path.
 		auto config = sim.get_config();

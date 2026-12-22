@@ -409,7 +409,7 @@ static bool sane(const ragdoll & r) {
 // second half of a ten-second run, long after it has landed.
 static float resting_box_spin(float half, float tilt, bool * slept_out = nullptr) {
 	simulator<T, Q> sim;
-	sim.set_gravity(v3(0.0f, -20.0f, 0.0f));
+	{ auto cfg = sim.get_config(); cfg.gravity = v3(0.0f, -20.0f, 0.0f); sim.set_config(cfg); }
 	add_floor(sim);
 	auto b = std::make_shared<solid<T, Q>>();
 	const float m = 8.0f * half * half * half * kDensity;
@@ -453,7 +453,7 @@ static int run_tables() {
 	printf("Table 1: one corpse dropped from 1.2 m, thrown backwards at 4 m/s.\n");
 	printf("  %6s  %10s  %10s  %8s\n", "tick", "worst_err", "pelvis_y", "awake");
 	simulator<T, Q> sim;
-	sim.set_gravity(v3(0.0f, -20.0f, 0.0f));  // the game's world gravity
+	{ auto cfg = sim.get_config(); cfg.gravity = v3(0.0f, -20.0f, 0.0f); sim.set_config(cfg); }  // the game's world gravity
 	add_floor(sim);
 	ragdoll doll = build(sim, v3(0.0f, 1.2f, 0.0f), v3(0.0f, 1.0f, -4.0f));
 	float worst_settled = 0.0f;
@@ -550,7 +550,7 @@ static int run_tables() {
 		int never = 0;
 		for (int drop = 0; drop < kDrops; ++drop) {
 			simulator<T, Q> s3;
-			s3.set_gravity(v3(0.0f, -20.0f, 0.0f));
+			{ auto cfg = s3.get_config(); cfg.gravity = v3(0.0f, -20.0f, 0.0f); s3.set_config(cfg); }
 			add_floor(s3);
 			ragdoll d = drop_spread(s3, drop, limited);
 			std::vector<vec3<T>> mark;
@@ -673,8 +673,8 @@ static int run_tables() {
 		double pin_sum = 0.0, span_sum = 0.0, drag_sum = 0.0;
 		for (int drop = 0; drop < kDrops; ++drop) {
 			simulator<T, Q> s5;
-			s5.set_gravity(v3(0.0f, -20.0f, 0.0f));
 			auto config = s5.get_config();
+			config.gravity = v3(0.0f, -20.0f, 0.0f);
 			config.joint_projection = num(projection);
 			s5.set_config(config);
 			add_floor(s5);
@@ -740,7 +740,7 @@ static int run_tables() {
 		const bool limited = pass == 1;
 		for (int corpses : { 1, 2, 4, 8 }) {
 			simulator<T, Q> s2;
-			s2.set_gravity(v3(0.0f, -20.0f, 0.0f));
+			{ auto cfg = s2.get_config(); cfg.gravity = v3(0.0f, -20.0f, 0.0f); s2.set_config(cfg); }
 			add_floor(s2);
 			std::vector<ragdoll> dolls;
 			for (int i = 0; i < corpses; ++i)
@@ -827,8 +827,8 @@ struct scene {
 
 static void drop(scene & sc, int throw_index, bool limited, float projection) {
 	sc.sim = std::make_unique<simulator<T, Q>>();
-	sc.sim->set_gravity(v3(0.0f, -20.0f, 0.0f));
 	auto config = sc.sim->get_config();
+	config.gravity = v3(0.0f, -20.0f, 0.0f);
 	config.joint_projection = num(projection);
 	sc.sim->set_config(config);
 	add_floor(*sc.sim);

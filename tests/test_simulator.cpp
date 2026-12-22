@@ -12,7 +12,7 @@ template <typename T> static void test_gravity_drop() {
 	using tr = scalar_traits<T>;
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, -tr::from_milli(9810) });
+	{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_milli(9810) }; sim->set_config(cfg); }
 
 	// Create a solid with a sphere shape
 	auto s = std::make_shared<solid<T>>();
@@ -41,7 +41,7 @@ template <typename T> static void test_trigger_scope() {
 	using tr = scalar_traits<T>;
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, T {} }; sim->set_config(cfg); }
 
 	// Damage zone: a sphere tagged with trigger bit 0x4. Has zero collide_with
 	// so it's a pass-through volume — physics objects don't bounce off it.
@@ -148,8 +148,8 @@ template <typename T> static void test_speculative_manager_floor(const char * la
 
 	manager_floor<T> floor;
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, -tr::from_milli(9810) });
 	auto config = sim->get_config();
+	config.gravity = { T {}, T {}, -tr::from_milli(9810) };
 	config.default_contact_mode = hop::contact_mode::speculative;
 	sim->set_config(config);
 	sim->set_manager(&floor);
@@ -192,8 +192,8 @@ template <typename T> static void test_bouncy_ball_settles(const char * label) {
 
 	manager_floor<T> floor;
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, -tr::from_milli(9810) });
 	auto config = sim->get_config();
+	config.gravity = { T {}, T {}, -tr::from_milli(9810) };
 	config.default_contact_mode = hop::contact_mode::speculative;
 	sim->set_config(config);
 	sim->set_manager(&floor);
@@ -245,7 +245,7 @@ template <typename T> static void test_fixture_sleeps_driven_does_not(const char
 	printf("  fixture_sleeps_driven_does_not[%s]: ", label);
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, -tr::from_int(10) });
+	{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_int(10) }; sim->set_config(cfg); }
 	auto make_static = [&](const vec3<T> & at) {
 		auto s = std::make_shared<solid<T>>();
 		s->set_infinite_mass();
@@ -300,8 +300,8 @@ template <typename T> static void test_resting_body_sleeps(const char * label, f
 	// at this 16ms step, above deactivate_speed_, which is what turned the resting
 	// body's re-manufactured closing speed into a wake-up. Under ~12.5 m/s2 the tick's
 	// increment stays below the threshold and nothing here has anything to prove.
-	sim->set_gravity({ T {}, T {}, -tr::from_int(20) });
 	auto config = sim->get_config();
+	config.gravity = { T {}, T {}, -tr::from_int(20) };
 	config.default_contact_mode = hop::contact_mode::speculative;
 	sim->set_config(config);
 
@@ -352,8 +352,8 @@ template <typename T> static void test_box_stack_sleeps(const char * label, cont
 	printf("  box_stack_sleeps[%s %s]: ", label, mode_name);
 
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, -tr::from_int(20) });
 	auto config = sim.get_config();
+	config.gravity = { T {}, T {}, -tr::from_int(20) };
 	config.default_contact_mode = mode;
 	sim.set_config(config);
 
@@ -465,8 +465,8 @@ template <typename T> static void test_speculative_manager_response(const char *
 
 	claiming_floor<T> floor;
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, -tr::from_milli(9810) });
 	auto config = sim->get_config();
+	config.gravity = { T {}, T {}, -tr::from_milli(9810) };
 	config.default_contact_mode = hop::contact_mode::speculative;
 	sim->set_config(config);
 	sim->set_manager(&floor);
@@ -499,7 +499,7 @@ template <typename T> static void test_mixed_modes_push(const char * label) {
 	printf("  mixed_modes_push[%s]: ", label);
 
 	auto sim = std::make_shared<simulator<T>>();
-	sim->set_gravity({ T {}, T {}, T {} });  // zero-g: isolate the push
+	{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, T {} }; sim->set_config(cfg); }  // zero-g: isolate the push
 
 	// Character: sweep_slide, finite mass, at rest at the origin.
 	auto character = std::make_shared<solid<T>>();
@@ -554,7 +554,7 @@ template <typename T> static void test_angular_carry(const char * label) {
 
 	auto run = [](const vec3<T> & omega) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity({ T {}, T {}, -tr::from_int(10) });  // press the rider down for friction load
+		{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_int(10) }; sim->set_config(cfg); }  // press the rider down for friction load
 
 		// Platform: infinite mass, big sphere whose cap sits at z≈0, spun about z.
 		// Inelastic + frictional so the rider settles and the surface can grip it.
@@ -617,7 +617,7 @@ template <typename T> static void test_angular_carry_box(const char * label) {
 
 	auto run = [](const vec3<T> & omega) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity({ T {}, T {}, -tr::from_int(10) });
+		{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_int(10) }; sim->set_config(cfg); }
 
 		// Platform: large box, top face at z=0 (centre z=-10, half-extent 10 thick,
 		// 40 wide). Infinite mass, spun about z, inelastic + frictional.
@@ -673,7 +673,7 @@ template <typename T> static void test_angular_carry_box_capsule(const char * la
 
 	auto run = [](const vec3<T> & omega) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity({ T {}, T {}, -tr::from_int(10) });
+		{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_int(10) }; sim->set_config(cfg); }
 
 		auto platform = std::make_shared<solid<T>>();
 		platform->set_infinite_mass();
@@ -734,7 +734,7 @@ template <typename T> static void test_angular_carry_finite_inertia_rider(const 
 
 	auto run = [](const vec3<T> & omega) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity({ T {}, T {}, -tr::from_int(10) });
+		{ auto cfg = sim->get_config(); cfg.gravity = { T {}, T {}, -tr::from_int(10) }; sim->set_config(cfg); }
 
 		// Platform: wide, shallow box, top face at z=0, infinite mass, spun about z.
 		// Kept shallow (centre z=-0.5) so the platform's lever arm to the contact has
@@ -884,7 +884,7 @@ template <typename T> static void test_dynamic_spin(const char * label) {
 	const T z {};
 	auto make = [&](const vec3<T> & inertia, const vec3<T> & w0) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity(vec3<T>(z, z, z));
+		{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>(z, z, z); sim->set_config(cfg); }
 		auto s = std::make_shared<solid<T>>();
 		s->set_mass(tr::one());
 		if (inertia.x > z) s->set_inertia(inertia);
@@ -952,7 +952,7 @@ template <typename T> static void test_angular_damping(const char * label) {
 	const T z {};
 	auto make = [&](T damping, const vec3<T> & w0) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity(vec3<T>(z, z, z));
+		{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>(z, z, z); sim->set_config(cfg); }
 		auto s = std::make_shared<solid<T>>();
 		s->set_mass(tr::one());
 		s->set_inertia(vec3<T>(tr::one(), tr::one(), tr::one())); // isotropic: no precession to confuse |ω|
@@ -1014,7 +1014,7 @@ template <typename T> static void test_angular_impulse(const char * label) {
 	const T z {};
 	auto run = [&](T yoff) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity(vec3<T>(z, z, z));
+		{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>(z, z, z); sim->set_config(cfg); }
 		auto A = std::make_shared<solid<T>>();
 		A->set_mass(tr::one());
 		A->set_inertia(vec3<T>(tr::one(), tr::one(), tr::one()));
@@ -1084,8 +1084,8 @@ template <typename T> static void test_shock_angular_mass(const char * label) {
 	double worst = 0;
 	for (int s = 0; s < 3; ++s) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, -grav, z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, -grav, z);
 		config.default_contact_mode = contact_mode::speculative;
 		sim.set_config(config);
 		auto floor = std::make_shared<solid<T>>();
@@ -1135,8 +1135,8 @@ template <typename T> static void test_contact_arm_not_face_centre(const char * 
 	// landing without changing the surface the body actually meets.
 	auto land = [&](T extra, int spin_idx, vec3<T> & end_pos, T & end_speed) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, -tr::from_int(20), z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, -tr::from_int(20), z);
 		config.default_contact_mode = contact_mode::speculative;
 		sim.set_config(config);
 		auto floor = std::make_shared<solid<T>>();
@@ -1266,8 +1266,8 @@ template <typename T> static void test_friction_tangent_mass(const char * label)
 	double worst = 0;
 	for (int s = 0; s < 3; ++s) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, -grav, z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, -grav, z);
 		config.default_contact_mode = contact_mode::speculative;
 		sim.set_config(config);
 		auto floor = std::make_shared<solid<T>>();
@@ -1305,7 +1305,7 @@ template <typename T> static void test_constraint_anchor_torque(const char * lab
 	const T z {};
 	auto run = [&](T anchor_x) {
 		auto sim = std::make_shared<simulator<T>>();
-		sim->set_gravity(vec3<T>(z, z, z));
+		{ auto cfg = sim->get_config(); cfg.gravity = vec3<T>(z, z, z); sim->set_config(cfg); }
 		auto s = std::make_shared<solid<T>>();
 		s->set_mass(tr::one());
 		s->set_inertia(vec3<T>(tr::one(), tr::one(), tr::one()));
@@ -1396,7 +1396,7 @@ template <typename T> static void test_fast_spinner_no_tunnel(const char * label
 	printf("  fast_spinner_no_tunnel[%s]: ", label);
 	const T z {};
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(z, z, z));
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, z, z); sim.set_config(cfg); }
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->add_shape(std::make_shared<shape<T>>(
@@ -1453,8 +1453,8 @@ template <typename T> static void test_angular_substep_ccd(const char * label) {
 	const T z {};
 	auto run = [&](int substeps) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, z, z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, z, z);
 		config.angular_substeps_max = substeps;
 		sim.set_config(config);
 		auto blade = std::make_shared<solid<T>>(); // thin ±2 blade, pinned, spun fast about z
@@ -1500,8 +1500,8 @@ template <typename T> static void test_angular_substep_ccd(const char * label) {
 	// out of the blade's path.
 	auto passes = [&](int substeps) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, z, z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, z, z);
 		config.angular_substeps_max = substeps;
 		sim.set_config(config);
 		auto blade = std::make_shared<solid<T>>();
@@ -1597,7 +1597,7 @@ template <typename T> static void test_rigid_joint_chain(const char * label) {
 	const T z {};
 	const T half = tr::half();
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(z, -tr::from_int(20), z));  // hang along -y, not hop's default -z
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, -tr::from_int(20), z); sim.set_config(cfg); }  // hang along -y, not hop's default -z
 	auto link = [&](T y) {
 		auto s = joint_body(sim, tr::from_milli(100), half, y);
 		s->set_collide_with_scope(0);  // a hanging chain, nothing to hit
@@ -1647,8 +1647,8 @@ template <typename T> static void test_joint_projection_bounds_carry(const char 
 	const T half = tr::from_milli(100);  // a bone, 0.2 m end to end
 	auto carry = [&](T projection, float & penetration_out) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, -tr::from_int(20), z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, -tr::from_int(20), z);
 		config.joint_projection = projection;
 		sim.set_config(config);
 		// The slab the corpse is lying on: top face at y = 0.
@@ -1728,7 +1728,7 @@ template <typename T> static void test_joint_projection_wakes_a_quiet_rig(const 
 	const T half = tr::from_milli(100);
 	auto run = [&](T projection) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, z, z));  // nothing to fall: this is about the pass alone
+		{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, z, z); sim.set_config(cfg); }  // nothing to fall: this is about the pass alone
 		auto config = sim.get_config();
 		config.joint_projection = projection;
 		sim.set_config(config);
@@ -1771,8 +1771,8 @@ template <typename T> static void test_joint_projection_silent_when_satisfied(co
 	const T half = tr::half();
 	auto run = [&](T projection, vec3<T> & tail_out) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, -tr::from_int(20), z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, -tr::from_int(20), z);
 		config.joint_projection = projection;
 		sim.set_config(config);
 		std::vector<std::shared_ptr<solid<T>>> links;
@@ -1868,7 +1868,7 @@ static limit_arm_result<T> run_limit_arm(T swing_span, T twist_span, int ticks) 
 	using tr = scalar_traits<T>;
 	const T z {};
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(z, -tr::from_int(20), z));
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, -tr::from_int(20), z); sim.set_config(cfg); }
 	// The post: immovable, and the frame every angle below is measured against.
 	auto post = std::make_shared<solid<T>>();
 	post->set_infinite_mass();
@@ -1966,7 +1966,7 @@ template <typename T> static void test_twist_limit_holds(const char * label) {
 	const T z {};
 	const T span = tr::from_milli(524);  // 30 degrees
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(z, z, z));  // gravity is the swing's business, not the twist's
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, z, z); sim.set_config(cfg); }  // gravity is the swing's business, not the twist's
 	auto post = std::make_shared<solid<T>>();
 	post->set_infinite_mass();
 	post->set_coefficient_of_gravity(z);
@@ -2049,7 +2049,7 @@ template <typename T> static void test_joint_on_its_limit_sleeps(const char * la
 	const T z {};
 	const T span = tr::from_milli(524);  // 30 degrees
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(z, z, z));
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, z, z); sim.set_config(cfg); }
 	auto make = [&](T x) {
 		auto s = std::make_shared<solid<T>>();
 		s->set_mass(tr::one());
@@ -2128,7 +2128,7 @@ template <typename T> static void test_blocked_limit_gives_up(const char * label
 	const T closed = tr::from_milli(2);
 	auto run = [&](int standoff_ticks) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, -tr::from_int(20), z));
+		{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(z, -tr::from_int(20), z); sim.set_config(cfg); }
 		auto ground = std::make_shared<solid<T>>();
 		ground->set_infinite_mass();
 		ground->set_coefficient_of_gravity(z);
@@ -2214,8 +2214,8 @@ template <typename T> static void test_impact_reported_once(const char * label) 
 	const T z {};
 	for (contact_mode mode : { contact_mode::speculative, contact_mode::sweep_slide }) {
 		simulator<T> sim;
-		sim.set_gravity(vec3<T>(z, z, z));
 		auto config = sim.get_config();
+		config.gravity = vec3<T>(z, z, z);
 		config.default_contact_mode = mode;
 		sim.set_config(config);
 		auto make = [&](T x, T vx) {
@@ -2257,8 +2257,8 @@ template <typename T> static void test_sweep_contact_left_behind(const char * la
 	printf("  sweep_contact_left_behind[%s]: ", label);
 	const T z {};
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(z, z, z));
 	auto config = sim.get_config();
+	config.gravity = vec3<T>(z, z, z);
 	config.default_contact_mode = contact_mode::sweep_slide;
 	sim.set_config(config);
 	auto make = [&](T mass, T x, T half, T vx) {
@@ -2355,7 +2355,7 @@ template <typename T> static void test_mode_set_before_add_settles(const char * 
 	using tr = scalar_traits<T>;
 	printf("  mode_set_before_add_settles[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>(T {}, T {}, -tr::from_milli(9810)));
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(T {}, T {}, -tr::from_milli(9810)); sim.set_config(cfg); }
 
 	auto floor = std::make_shared<solid<T>>();
 	floor->set_infinite_mass();
@@ -2813,7 +2813,7 @@ template <typename T> static void test_full_contact_table_keeps_the_wall(const c
 	using tr = scalar_traits<T>;
 	printf("  full_contact_table_keeps_the_wall[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>());
+	{ auto cfg = sim.get_config(); cfg.gravity = vec3<T>(); sim.set_config(cfg); }
 	auto wall = std::make_shared<solid<T>>();
 	wall->set_infinite_mass();
 	wall->set_coefficient_of_gravity(T {});
@@ -2874,8 +2874,8 @@ template <typename T> static void test_commit_sweep_keeps_an_elastic_bounce(cons
 	using tr = scalar_traits<T>;
 	printf("  commit_sweep_keeps_an_elastic_bounce[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity(vec3<T>());
 	auto config = sim.get_config();
+	config.gravity = vec3<T>();
 	config.default_contact_mode = contact_mode::speculative;
 	config.micro_collision_threshold = T {};
 	sim.set_config(config);

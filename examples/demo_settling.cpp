@@ -23,7 +23,7 @@ template <typename T, typename Q> static void run() {
     SetTargetFPS(60);
 
     hop::simulator<T, Q> sim;
-    sim.set_gravity(vec<T>(0, 0, -10));
+    { auto cfg = sim.get_config(); cfg.gravity = vec<T>(0, 0, -10); sim.set_config(cfg); }
     
     // Increased iterations for the dense pile
     auto config = sim.get_config();

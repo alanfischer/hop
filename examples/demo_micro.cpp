@@ -77,7 +77,12 @@ template <typename T, typename Q> struct micro {
 	float look_z = 1, dist = 8;
 
 	explicit micro(std::string t) : title(std::move(t)), sim(std::make_unique<hop::simulator<T, Q>>()) {}
-	micro(std::string t, hop::vec3<T> gravity) : title(std::move(t)), sim(std::make_unique<hop::simulator<T, Q>>(gravity)) {}
+	micro(std::string t, hop::vec3<T> gravity) : title(std::move(t)), sim(std::make_unique<hop::simulator<T, Q>>(with_gravity(gravity))) {}
+	static hop::simulator_config<T, Q> with_gravity(const hop::vec3<T> & g) {
+		hop::simulator_config<T, Q> c;
+		c.gravity = g;
+		return c;
+	}
 };
 
 template <typename... A> static std::string fmt(const char * f, A... a) {

@@ -40,7 +40,7 @@ template <typename T> static void test_sphere_local_position_equivalence(const c
 
 	// Setup A: sphere offset via local_position, solid at origin
 	simulator<T> simA;
-	simA.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = simA.get_config(); cfg.gravity = { T {}, T {}, T {} }; simA.set_config(cfg); }
 	auto sA = std::make_shared<solid<T>>();
 	sA->set_mass(tr::one());
 	material<T> sA_mat;
@@ -67,7 +67,7 @@ template <typename T> static void test_sphere_local_position_equivalence(const c
 
 	// Setup B: sphere at solid origin, solid at (3,0,0)
 	simulator<T> simB;
-	simB.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = simB.get_config(); cfg.gravity = { T {}, T {}, T {} }; simB.set_config(cfg); }
 	auto sB = std::make_shared<solid<T>>();
 	sB->set_mass(tr::one());
 	material<T> sB_mat;
@@ -102,7 +102,7 @@ template <typename T> static void test_box_local_position_equivalence(const char
 	printf("  box_local_position_equivalence[%s]: ", label);
 
 	simulator<T> simA;
-	simA.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = simA.get_config(); cfg.gravity = { T {}, T {}, T {} }; simA.set_config(cfg); }
 	auto sA = std::make_shared<solid<T>>();
 	sA->set_mass(tr::one());
 	material<T> sA_mat;
@@ -131,7 +131,7 @@ template <typename T> static void test_box_local_position_equivalence(const char
 	float xA = tr::to_float(sA->get_position().x);
 
 	simulator<T> simB;
-	simB.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = simB.get_config(); cfg.gravity = { T {}, T {}, T {} }; simB.set_config(cfg); }
 	auto sB = std::make_shared<solid<T>>();
 	sB->set_mass(tr::one());
 	material<T> sB_mat;
@@ -170,7 +170,7 @@ template <typename T> static void test_dumbbell_collides_both_sides(const char *
 	using tr = scalar_traits<T>;
 	printf("  dumbbell_collides_both_sides[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	// Dumbbell at origin, not moving
 	auto dumb = std::make_shared<solid<T>>();
@@ -207,7 +207,7 @@ template <typename T> static void test_dumbbell_collides_both_sides(const char *
 
 	// Test 2: ball approaches from right side, should hit the right sphere at x≈2.5
 	simulator<T> sim2;
-	sim2.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim2.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim2.set_config(cfg); }
 	auto dumb2 = std::make_shared<solid<T>>();
 	dumb2->set_infinite_mass();
 	dumb2->set_coefficient_of_gravity(T {});
@@ -293,7 +293,7 @@ template <typename T> static void test_compound_segment_trace(const char * label
 	using tr = scalar_traits<T>;
 	printf("  compound_segment_trace[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	auto s = std::make_shared<solid<T>>();
 	s->set_infinite_mass();
@@ -380,7 +380,7 @@ template <typename T> static void test_capsule_vs_convex_preserves_collider(cons
 	using tr = scalar_traits<T>;
 	printf("  capsule_vs_convex_preserves_collider[%s]: ", label);
 	simulator<T> sim;
-	sim.set_gravity({ T {}, T {}, T {} });
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
 
 	// Target: infinite-mass convex cube at x=5
 	auto target = std::make_shared<solid<T>>();

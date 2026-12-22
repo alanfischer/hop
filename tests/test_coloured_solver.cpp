@@ -41,7 +41,8 @@ template <typename T> static outcome run(solver_order order, contact_mode mode, 
 	simulator_config<T> config;
 	config.default_contact_mode = mode;
 	config.contact_order = order;
-	simulator<T> sim(vec(0, 0, -10), config);
+	config.gravity = vec(0, 0, -10);
+	simulator<T> sim(config);
 	bvh_manager<T> bvh;
 	sim.set_manager(&bvh);
 	auto wall = [&](vec3<T> lo, vec3<T> hi) {
@@ -133,7 +134,8 @@ template <typename T> static outcome run_boxes(solver_order order, int ticks) {
 	config.default_contact_mode = contact_mode::speculative;
 	config.contact_order = order;
 	config.deactivate_count = 0; // keep it solving
-	simulator<T> sim(vec3<T>(T {}, T {}, -tr::from_int(20)), config);
+	config.gravity = vec3<T>(T {}, T {}, -tr::from_int(20));
+	simulator<T> sim(config);
 	bvh_manager<T> bvh;
 	sim.set_manager(&bvh);
 	const auto pile = scenes::build_box_pile(sim, 3, 3, 10);
