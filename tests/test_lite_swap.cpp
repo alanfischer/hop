@@ -1,4 +1,4 @@
-// One game, two engines: code written against hop::lite::world's add_body, its solids, its
+// One game, two engines: code written against hop::lite::simulator's add_body, its solids, its
 // links, set_gravity, its level and its traces builds unchanged against a hop::simulator, and the scene comes out
 // the same in both.
 #include <cassert>
@@ -21,11 +21,11 @@ static int failures = 0;
 		}                                                              \
 	} while (0)
 
-// The game: only what the two share. World is a lite::world or a hop::simulator.
-template <typename World> struct game {
-	typename World::solid_ptr floor, ball, crate, pill, ghost;
+// The game: only what the two share. Simulator is a lite::simulator or a hop::simulator.
+template <typename Simulator> struct game {
+	typename Simulator::solid_ptr floor, ball, crate, pill, ghost;
 
-	void setup(World & w) {
+	void setup(Simulator & w) {
 		floor = w.add_static_box(V(-20, -20, -1), V(20, 20, 0));
 		ball = w.add_body(RB::sphere(0.5), V(0, 0, 3), 1);
 		crate = w.add_body(RB::box(V(0.5, 0.5, 0.5)), V(4, 0, 2), 2);
@@ -35,14 +35,14 @@ template <typename World> struct game {
 		crate->set_restitution(0);
 		pill->set_velocity(V(1, 0, 0));
 	}
-	void run(World & w, double seconds) {
+	void run(Simulator & w, double seconds) {
 		for (int i = 0; i < int(seconds / 0.05 + 0.5); ++i)
 			w.update(0.05);
 	}
 };
 
-template <typename World> static void check_scene(World & w, const char * name) {
-	game<World> g;
+template <typename Simulator> static void check_scene(Simulator & w, const char * name) {
+	game<Simulator> g;
 	g.setup(w);
 	// Every body exists, the floor too: in lite it is index 0, which must still be a body.
 	CHECK(g.floor && g.ball && g.crate && g.pill && g.ghost);
@@ -66,7 +66,7 @@ template <typename World> static void check_scene(World & w, const char * name) 
 
 // Links and gravity: the same calls, and the same rest positions (a rope a little longer in
 // hop, whose rope is a stiff spring and lite's a hard limit).
-template <typename World> static void check_links(World & w, const char * name) {
+template <typename Simulator> static void check_links(Simulator & w, const char * name) {
 	const auto bob = w.add_body(RB::sphere(0.25), V(0, 0, 8), 1);
 	const auto top = w.add_body(RB::sphere(0.25), V(5, 0, 8), 1);
 	const auto low = w.add_body(RB::sphere(0.25), V(5, 0, 6), 1);
@@ -74,7 +74,7 @@ template <typename World> static void check_links(World & w, const char * name) 
 	const auto rope = w.add_anchor_rope(top, V(5, 0, 10), 2);
 	const auto tie = w.add_rope(top, low, 2);
 	CHECK(spring && rope && tie);
-	CHECK(spring->get_type() == World::constraint_type::spring && rope->get_type() == World::constraint_type::rope);
+	CHECK(spring->get_type() == Simulator::constraint_type::spring && rope->get_type() == Simulator::constraint_type::rope);
 	CHECK(spring->get_start_solid()->get_position().x == 0 && !spring->get_end_solid());
 	CHECK(spring->get_end_point().z == 10 && tie->get_end_solid()->get_position().z == 6);
 	CHECK(spring->get_rest_length() == 1 && spring->get_spring_constant() == 50 && spring->get_damping_constant() == 4);
@@ -118,7 +118,7 @@ struct floor_level : simple_traceable<double> {
 	}
 };
 
-template <typename World> static void check_traces(World & w) {
+template <typename Simulator> static void check_traces(Simulator & w) {
 	floor_level level;
 	w.set_traceable(&level);
 	w.traceable_solid()->set_restitution(0.5);
@@ -150,19 +150,19 @@ template <typename World> static void check_traces(World & w) {
 
 int main() {
 	std::printf("one game in both engines:\n");
-	lite::world<double, 8, 4> lw;
+	lite::simulator<double, 8, 4> lw;
 	check_scene(lw, "lite");
 	simulator<double, double> sim;
 	check_scene(sim, "simulator");
 
 	std::printf("links and gravity in both engines:\n");
-	lite::world<double, 8, 4> lw2;
+	lite::simulator<double, 8, 4> lw2;
 	check_links(lw2, "lite");
 	simulator<double, double> sim2;
 	check_links(sim2, "simulator");
 
 	std::printf("the level and traces in both engines\n");
-	lite::world<double, 8, 4, true> lw3;
+	lite::simulator<double, 8, 4, true> lw3;
 	check_traces(lw3);
 	simulator<double, double> sim3;
 	check_traces(sim3);
@@ -185,8 +185,8 @@ int main() {
 	CHECK(lw.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
 	CHECK(!sim.add_body(RB { V(0.5, 0.5, 0.5), 0.1 }, V(0, 0, 5), 1));
 
-	// A lite solid is its index wherever one is taken, and none when the world is full.
-	lite::world<double, 2, 1> small;
+	// A lite solid is its index wherever one is taken, and none when the simulator is full.
+	lite::simulator<double, 2, 1> small;
 	const auto a = small.add_body(RB::sphere(1), V(0, 0, 0), 1);
 	const auto b = small.add_body(RB::sphere(1), V(3, 0, 0), 1);
 	CHECK(a == 0 && b == 1 && a && b);

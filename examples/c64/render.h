@@ -89,7 +89,7 @@ inline void add_outline(outline_list & out, const outline & o, view at) { add_ou
 enum : uint8_t { box, pendulum, leash, octa, partner, bola_a, bola_b, n_bodies };
 
 // Where each moving body is on screen, worked out once a physics tick, and which touched
-// the trigger pad during it, a bit per body (on_pad): lite's world::touched, which
+// the trigger pad during it, a bit per body (on_pad): lite's simulator::touched, which
 // catches a body that bounces on the floor through the pad and is out of it again by
 // the tick's end. Their sprites turn yellow, as the full demo tints its bodies.
 struct scene_view {
@@ -97,7 +97,7 @@ struct scene_view {
 	uint8_t on_pad;
 };
 
-// The scene's world index of each moving body, in the order above.
+// The scene's simulator index of each moving body, in the order above.
 struct body_indices {
 	uint8_t of[n_bodies];
 	template <typename Scene>
@@ -109,8 +109,8 @@ template <typename Scene> scene_view project_scene(const Scene & s) {
 	scene_view v;
 	v.on_pad = 0;
 	for (uint8_t i = 0; i < n_bodies; ++i) {
-		v.body[i] = project(s.world.get_position(index.of[i]));
-		if (s.world.touched(s.pad, index.of[i])) v.on_pad |= uint8_t(1 << i);
+		v.body[i] = project(s.sim.get_position(index.of[i]));
+		if (s.sim.touched(s.pad, index.of[i])) v.on_pad |= uint8_t(1 << i);
 	}
 	return v;
 }

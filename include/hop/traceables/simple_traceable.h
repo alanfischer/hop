@@ -27,7 +27,7 @@ template <typename T> struct simple_trace_hit : simple_sweep_hit<T> {
 };
 
 // Static geometry, in the smallest form hop takes: hop::traceable (hop/traceable.h) with
-// everything optional cut away. hop::lite's world takes it as is (lite::traceable is this),
+// everything optional cut away. hop::lite's simulator takes it as is (lite::traceable is this),
 // and a hop::simulator through make_traceable (simple_traceable_adapter.h), so one level
 // serves both:
 //   - one hit a trace: no out[] or max_out, and no margin;

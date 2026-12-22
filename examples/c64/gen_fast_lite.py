@@ -33,7 +33,7 @@ def variant(T, sfx, w, stride):
 VARIANTS = [variant('fixed12', '', w=3, stride=4), variant('fixed8', '8', w=2, stride=2)]
 V = VARIANTS[0]  # the one being written
 
-# hop::lite::world_arrays: pointer offsets in the struct (2 bytes each on the 6502).
+# hop::lite::simulator_arrays: pointer offsets in the struct (2 bytes each on the 6502).
 VIEW = ['px', 'py', 'pz', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'ex', 'ey', 'ez',
         'lox', 'hix', 'loy', 'hiy', 'loz', 'hiz', 'flags']
 
@@ -54,12 +54,12 @@ BIND = '''\
 ; ---------------------------------------------------------------------------------
 ; fast_lite_bind{sfx}: patch every site with its array's address.
 ;
-;   void fast_lite_bind{sfx}(const hop::lite::world_arrays{sfx} * arrays)   arrays: __rc2, __rc3
+;   void fast_lite_bind{sfx}(const hop::lite::simulator_arrays{sfx} * arrays)   arrays: __rc2, __rc3
 ;   Clobbers __rc4 .. __rc9, A, X, Y.
 ;
 ; Nothing to do if the arrays are where they were last time (px tells: a world's
 ; arrays move together). Otherwise walk the site table: 4 bytes an entry, the site's
-; address, where its array's pointer is in world_arrays, and the byte offset.
+; address, where its array's pointer is in simulator_arrays, and the byte offset.
 	.section .text.fast_lite_bind{sfx},"ax",@progbits
 	.globl fast_lite_bind{sfx}
 fast_lite_bind{sfx}:
@@ -91,7 +91,7 @@ fast_lite_bind{sfx}:
 	lda (__rc8),y
 	sta mos8(__rc5)
 	iny
-	lda (__rc8),y		; where the array's pointer is in world_arrays
+	lda (__rc8),y		; where the array's pointer is in simulator_arrays
 	tax
 	iny
 	lda (__rc8),y		; the byte offset
@@ -505,7 +505,7 @@ def write(variant):
             line = f'fl_site_{n}:\n' + line[:m.start()] + repl + line[m.end():]
         lines.append(line)
     body = '\n'.join(lines)
-    table = [f'\t.section .rodata.fast_lite{V["sfx"]}_sites,"a",@progbits', 'fl_sites:\t\t; site, array pointer offset in world_arrays, byte offset']
+    table = [f'\t.section .rodata.fast_lite{V["sfx"]}_sites,"a",@progbits', 'fl_sites:\t\t; site, array pointer offset in simulator_arrays, byte offset']
     for n, view_off, off in sites:
         table.append(f'\t.short fl_site_{n}')
         table.append(f'\t.byte {view_off}, {off}')

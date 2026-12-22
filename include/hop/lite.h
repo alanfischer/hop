@@ -26,7 +26,7 @@
 //   - Optionally, one traceable: static geometry beyond the bodies (a BSP's hulls, a
 //     heightfield) that they are swept against too. lite::traceable is hop's
 //     simple_traceable (hop/traceables/simple_traceable.h): hop::traceable cut to what
-//     lite has, which a hop::simulator takes too (make_traceable). A world without one
+//     lite has, which a hop::simulator takes too (make_traceable). A simulator without one
 //     never calls it.
 //
 // It is written for the 6502 as much as C++ allows: fixed capacity, bodies stored
@@ -325,7 +325,7 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 // A point already inside reports time 0, the way out (normal) and how deep it is.
 namespace detail {
 // sweep_point_rounded_box on arrays, into `out` (which must start as a miss): what
-// the world calls, without copying vectors or a returned hit (copies are dear on an
+// the simulator calls, without copying vectors or a returned hit (copies are dear on an
 // 8-bit CPU).
 template <typename T> void sweep_rb(sweep_hit<T> & out, const T * P, const T * D, const T * H, T r) {
 	if (rb_inside(out, P, H, r))
@@ -345,21 +345,21 @@ template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, co
 	return out;
 }
 
-// Platform steps. A fixed12 or fixed8 world can hand some of its steps to platform
+// Platform steps. A fixed12 or fixed8 simulator can hand some of its steps to platform
 // routines (on the 6502, assembly: see examples/c64), which must give exactly the
 // results of the C++ they replace. Define the hook macros to their names, all four:
 //
-//   HOP_LITE_BIND(const world_arrays *)        called at the start of every update,
-//                                              with where the world's arrays are
-//   HOP_LITE_BROADPHASE(const broadphase_job *) → uint8_t, as world::broadphase
-//   HOP_LITE_KICK(const kick_job *)            as world::kick
-//   HOP_LITE_REFRESH_BOUNDS(uint8_t i)         as world::refresh_bounds
+//   HOP_LITE_BIND(const simulator_arrays *)      called at the start of every update,
+//                                                with where the simulator's arrays are
+//   HOP_LITE_BROADPHASE(const broadphase_job *)  → uint8_t, as simulator::broadphase
+//   HOP_LITE_KICK(const kick_job *)              as simulator::kick
+//   HOP_LITE_REFRESH_BOUNDS(uint8_t i)           as simulator::refresh_bounds
 //
 // and HOP_LITE_BIND8, _BROADPHASE8, _KICK8, _REFRESH_BOUNDS8 likewise for a fixed8
-// world (world_arrays8, broadphase_job8, kick_job8).
+// simulator (simulator_arrays8, broadphase_job8, kick_job8).
 //
-// A world's arrays, as raw values R: int32_t for fixed12 (24 bits), int16_t for fixed8.
-template <typename R> struct basic_world_arrays {
+// A simulator's arrays, as raw values R: int32_t for fixed12 (24 bits), int16_t for fixed8.
+template <typename R> struct basic_simulator_arrays {
 	R *px, *py, *pz, *vx, *vy, *vz, *ax, *ay, *az, *ex, *ey, *ez;
 	R *lox, *hix, *loy, *hiy, *loz, *hiz;
 	uint8_t * flags;
@@ -376,14 +376,14 @@ template <typename R> struct basic_kick_job {
 	R h, gh[3], g[3];
 	uint8_t count, skip;
 };
-using world_arrays = basic_world_arrays<int32_t>;
+using simulator_arrays = basic_simulator_arrays<int32_t>;
 using broadphase_job = basic_broadphase_job<int32_t>;
 using kick_job = basic_kick_job<int32_t>;
-using world_arrays8 = basic_world_arrays<int16_t>;
+using simulator_arrays8 = basic_simulator_arrays<int16_t>;
 using broadphase_job8 = basic_broadphase_job<int16_t>;
 using kick_job8 = basic_kick_job<int16_t>;
 
-// The hooks a world of T calls, if any were defined for it.
+// The hooks a simulator of T calls, if any were defined for it.
 template <typename T> struct platform_steps {
 	static constexpr bool enabled = false;
 };
@@ -392,7 +392,7 @@ template <typename T> struct platform_steps {
 		static constexpr bool enabled = true;                                                 \
 		using raw = R;                                                                        \
 		static_assert(sizeof(T) == sizeof(R), #T " is its raw " #R);                          \
-		static void bind(const basic_world_arrays<R> * a) { BIND(a); }                        \
+		static void bind(const basic_simulator_arrays<R> * a) { BIND(a); }                    \
 		static uint8_t broadphase(const basic_broadphase_job<R> * j) { return BROADPHASE(j); } \
 		static void kick(const basic_kick_job<R> * j) { KICK(j); }                            \
 		static void refresh_bounds(uint8_t i) { REFRESH_BOUNDS(i); }                          \
@@ -410,7 +410,7 @@ HOP_LITE_PLATFORM_STEPS(fixed8, int16_t, HOP_LITE_BIND8, HOP_LITE_BROADPHASE8, H
 template <typename T> using hit_callback = void (*)(void * user, uint8_t a, uint8_t b, T speed, const vec3<T> & normal);
 
 namespace detail {
-// A world's traceable, if it has one: nothing at all if not (an empty base).
+// A simulator's traceable, if it has one: nothing at all if not (an empty base).
 template <typename T, bool HasTraceable> struct traceable_slot {};
 template <typename T> struct traceable_slot<T, true> {
 protected:
@@ -419,8 +419,8 @@ protected:
 };
 } // namespace detail
 
-// A body of a world, as add_body gives it: the world and the body's index, whose methods
-// read and write the body's slots in the world's arrays. It stands where a hop::simulator
+// A body of a simulator, as add_body gives it: the simulator and the body's index, whose
+// methods read and write the body's slots in the simulator's arrays. It stands where a hop::simulator
 // hands out a solid (a std::shared_ptr<hop::solid>), with the methods of hop::solid's that
 // lite has, under the same names, and an operator-> to itself; so `b->set_velocity(v)` and
 // `if (!b)` read the same in a game written for either.
@@ -428,21 +428,21 @@ protected:
 // Where they differ: the getters return a copy (lite keeps a body's x, y and z in three
 // arrays, so there is nothing to refer to), so a body's position read before an update is
 // where it was, not where it is. A body is never removed, so a solid stays good as long as
-// its world. It converts to the body's index, so it goes wherever one does: the world's
-// own get_position(i) and the like, add_spring, a game's uint8_t.
+// its simulator. It converts to the body's index, so it goes wherever one does: the
+// simulator's own get_position(i) and the like, add_spring, a game's uint8_t.
 //
 // Copied about, it is a pointer and a byte; it compiles away where it is only passed to
 // something inlined. On the 6502, keep a body as its index, and make a solid of it
-// (world::get_solid) where its methods are wanted.
-template <typename World> class solid {
+// (simulator::get_solid) where its methods are wanted.
+template <typename Simulator> class solid {
 public:
-	using scalar_type = typename World::scalar_type;
+	using scalar_type = typename Simulator::scalar_type;
 
-	// No body: as a null std::shared_ptr. Its index is World::none.
+	// No body: as a null std::shared_ptr. Its index is Simulator::none.
 	solid() = default;
-	solid(World * w, uint8_t i) : w_(w), i_(i) {}
+	solid(Simulator * w, uint8_t i) : w_(w), i_(i) {}
 
-	explicit operator bool() const { return i_ != World::none; }
+	explicit operator bool() const { return i_ != Simulator::none; }
 	operator uint8_t() const { return i_; }
 	// A solid is its own pointer: b->get_position() as for a hop::solid's shared_ptr.
 	const solid * operator->() const { return this; }
@@ -455,31 +455,31 @@ public:
 	rounded_box<scalar_type> get_rounded_box() const { return w_->get_shape(i_); }
 
 private:
-	World * w_ = nullptr;
-	uint8_t i_ = World::none;
+	Simulator * w_ = nullptr;
+	uint8_t i_ = Simulator::none;
 };
 
-// A link of a world, as add_spring and the rest give it: the world and the link's index, as
-// a lite::solid is a body's. It stands where a hop::simulator hands out a constraint (a
+// A link of a simulator, as add_spring and the rest give it: the simulator and the link's
+// index, as a lite::solid is a body's. It stands where a hop::simulator hands out a constraint (a
 // std::shared_ptr<hop::constraint>), with the methods of hop::constraint's that lite has,
 // under the same names, and an operator-> to itself. It converts to the link's index.
-template <typename World> class constraint {
+template <typename Simulator> class constraint {
 public:
-	using scalar_type = typename World::scalar_type;
+	using scalar_type = typename Simulator::scalar_type;
 	using type = link_type; // hop::constraint::type's counterpart: spring or rope
 
-	// No link: as a null std::shared_ptr. Its index is World::none.
+	// No link: as a null std::shared_ptr. Its index is Simulator::none.
 	constraint() = default;
-	constraint(World * w, uint8_t l) : w_(w), l_(l) {}
+	constraint(Simulator * w, uint8_t l) : w_(w), l_(l) {}
 
-	explicit operator bool() const { return l_ != World::none; }
+	explicit operator bool() const { return l_ != Simulator::none; }
 	operator uint8_t() const { return l_; }
 	const constraint * operator->() const { return this; }
 
 	type get_type() const { return w_->get_link_type(l_); }
-	lite::solid<World> get_start_solid() const { return w_->get_solid(w_->link_body_a(l_)); }
+	lite::solid<Simulator> get_start_solid() const { return w_->get_solid(w_->link_body_a(l_)); }
 	// No body (an empty solid) for a link to a fixed point, as hop's nullptr.
-	lite::solid<World> get_end_solid() const { return w_->get_solid(w_->link_body_b(l_)); }
+	lite::solid<Simulator> get_end_solid() const { return w_->get_solid(w_->link_body_b(l_)); }
 	// The fixed point a link to one ends at; zero for a link between bodies, as in hop.
 	vec3<scalar_type> get_end_point() const { return w_->link_anchor(l_); }
 	scalar_type get_rest_length() const { return w_->link_rest_length(l_); }
@@ -487,22 +487,22 @@ public:
 	scalar_type get_damping_constant() const { return w_->link_damping(l_); }
 
 private:
-	World * w_ = nullptr;
-	uint8_t l_ = World::none;
+	Simulator * w_ = nullptr;
+	uint8_t l_ = Simulator::none;
 };
 
-// HasTraceable: the world can be given a traceable (set_traceable). Without one a world
-// has no trace of it, so a 6502 build pays nothing for it.
+// HasTraceable: the simulator can be given a traceable (set_traceable). Without one a
+// simulator has no trace of it, so a 6502 build pays nothing for it.
 template <typename T, int MaxBodies = 16, int MaxLinks = 8, bool HasTraceable = false>
-class world : public detail::traceable_slot<T, HasTraceable> {
+class simulator : public detail::traceable_slot<T, HasTraceable> {
 public:
 	using tr = scalar_traits<T>;
 	using scalar_type = T;
 	// What add_body gives: a body (see lite::solid). hop::simulator::solid_ptr's counterpart.
-	using solid_ptr = lite::solid<world>;
+	using solid_ptr = lite::solid<simulator>;
 	// What add_spring and the rest give: a link (see lite::constraint). hop::simulator::
 	// constraint_ptr's counterpart.
-	using constraint_ptr = lite::constraint<world>;
+	using constraint_ptr = lite::constraint<simulator>;
 	using constraint_type = link_type; // hop::simulator::constraint_type's counterpart
 	static constexpr uint8_t none = 0xFF;
 	// The traceable's index, where a body's would be: from trace_solid and trace_segment,
@@ -514,7 +514,7 @@ public:
 	static constexpr uint8_t near_trigger = 0x80;
 	static_assert(MaxBodies < 255 && MaxLinks < 255, "bodies and links are indexed by uint8_t");
 
-	world() {
+	simulator() {
 		if constexpr (HasTraceable) {
 			const uint8_t s = traceable_hit;
 			vx_[s] = vy_[s] = vz_[s] = ax_[s] = ay_[s] = az_[s] = inv_mass_[s] = T {};
@@ -540,7 +540,7 @@ public:
 	// Bodies -------------------------------------------------------------------------
 
 	// mass ≤ 0 (or body_static) makes the body immovable. No body (an empty solid, whose
-	// index is none) when the world is full.
+	// index is none) when the simulator is full.
 	solid_ptr add_body(const rounded_box<T> & c, const vec3<T> & position, T mass, uint8_t flags = 0) {
 		if (count_ >= MaxBodies)
 			return {};
@@ -604,7 +604,7 @@ public:
 
 	// A spring between two bodies' centers: force stiffness·(length − rest_length)
 	// along it, plus damping times the ends' relative velocity.
-	// Each gives the link (a lite::constraint), or none when the world has no room for it.
+	// Each gives the link (a lite::constraint), or none when the simulator has no room for it.
 	constraint_ptr add_spring(uint8_t a, uint8_t b, T rest_length, T stiffness, T damping = T {}) {
 		return get_constraint(add_link_impl(link_type::spring, a, b, vec3<T>(), rest_length, stiffness, damping));
 	}
@@ -643,11 +643,11 @@ public:
 	// The traceable ------------------------------------------------------------------
 
 	// Static geometry every moving body is swept against too, as against a static body;
-	// nullptr for none. The world keeps the pointer, not the traceable: it must outlive
-	// the world, or be cleared. Its bound is read now. Only for a world made with
+	// nullptr for none. The simulator keeps the pointer, not the traceable: it must outlive
+	// the simulator, or be cleared. Its bound is read now. Only for a simulator made with
 	// HasTraceable.
 	void set_traceable(lite::traceable<T> * t) {
-		static_assert(HasTraceable, "make the world with HasTraceable = true to give it a traceable");
+		static_assert(HasTraceable, "make the simulator with HasTraceable = true to give it a traceable");
 		this->traceable_ = t;
 		if (t)
 			t->get_bound(this->traceable_bound_);
@@ -666,7 +666,7 @@ public:
 	                                    uint8_t ignore = none) {
 		return get_solid(trace<false>(result, c, seg, ignore));
 	}
-	// The same for a body of the world as the mover, its shape, leaving itself out:
+	// The same for a body of the simulator as the mover, its shape, leaving itself out:
 	// hop::simulator::trace_solid's counterpart.
 	solid_ptr trace_solid(trace_hit<T> & result, solid_ptr mover, const segment<T> & seg) {
 		return trace_solid(result, get_shape(mover), seg, mover);
@@ -691,7 +691,7 @@ public:
 			using R = typename platform_steps<T>::raw;
 			static_assert(MaxBodies * sizeof(R) <= 256, "arrays are indexed by a byte");
 			auto raw = [](T * a) { return reinterpret_cast<R *>(a); };
-			const basic_world_arrays<R> arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
+			const basic_simulator_arrays<R> arrays { raw(px_), raw(py_), raw(pz_), raw(vx_), raw(vy_), raw(vz_), raw(ax_), raw(ay_), raw(az_),
 				                                 raw(ex_), raw(ey_), raw(ez_), raw(lox_), raw(hix_), raw(loy_), raw(hiy_), raw(loz_), raw(hiz_),
 				                                 flags_ };
 			platform_steps<T>::bind(&arrays);
@@ -928,7 +928,7 @@ private:
 	HOP_LITE_STEP void refresh_bounds(uint8_t i) {
 		HOP_LITE_ASSUME(i < MaxBodies);
 		if constexpr (platform_steps<T>::enabled) {
-			if (in_update_) { // only while update has the platform steps bound to this world
+			if (in_update_) { // only while update has the platform steps bound to this simulator
 				platform_steps<T>::refresh_bounds(i);
 				return;
 			}
@@ -1271,7 +1271,7 @@ private:
 
 	bool flip_ = false;
 	bool accel_valid_ = false;
-	bool in_update_ = false; // platform steps are bound to this world's arrays
+	bool in_update_ = false; // platform steps are bound to this simulator's arrays
 	hit_callback<T> hit_cb_ = nullptr;
 	void * hit_user_ = nullptr;
 };

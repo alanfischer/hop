@@ -156,7 +156,7 @@ int main() {
 	c64r::scene_view before = c64r::project_scene(s);
 	uint8_t back = 1;
 	for (;;) {
-		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
+		s.sim.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
 		c64r::between frames(before, now);
 		for (uint8_t k = 1; k <= c64r::frames_per_tick; ++k) {

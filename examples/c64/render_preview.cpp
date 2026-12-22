@@ -2,8 +2,8 @@
 // writes each frame shown: its 8000-byte C64 bitmap, then its sprites (the 26 register
 // bytes of c64r::sprite_regs, then each sprite's 63 bytes). preview.py turns them into
 // a GIF. Also checks that erasing a frame (drawing its lines again) leaves exactly the
-// room behind, and that every body on the trigger pad at a tick's end (world::overlaps)
-// is among those lite says touched it during the tick (world::touched).
+// room behind, and that every body on the trigger pad at a tick's end (simulator::overlaps)
+// is among those lite says touched it during the tick (simulator::touched).
 //
 //   c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
 //   ./render_preview frames.bin [ticks] && python3 preview.py frames.bin preview.gif
@@ -40,12 +40,12 @@ int main(int argc, char ** argv) {
 	long max_lines = 0, pad_frames = 0, mid_tick_only = 0;
 	int first_pad_tick = -1;
 	for (int t = 0; t < ticks; ++t) {
-		s.world.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
+		s.sim.update(bounce::demo_scalar::from_milli(c64r::tick_milli));
 		const c64r::scene_view now = c64r::project_scene(s);
 		const c64r::body_indices index(s);
 		uint8_t at_end = 0; // the bodies on the pad at the tick's end
 		for (uint8_t i = 0; i < c64r::n_bodies; ++i)
-			if (s.world.overlaps(s.pad, index.of[i])) at_end |= uint8_t(1 << i);
+			if (s.sim.overlaps(s.pad, index.of[i])) at_end |= uint8_t(1 << i);
 		if (at_end & ~now.on_pad) { // the tick's end is one of the moments touched tests
 			fprintf(stderr, "tick %d: a body on the pad at the tick's end didn't touch it\n", t);
 			return 1;
