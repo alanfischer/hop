@@ -56,13 +56,13 @@
 		<label for="pos">numbers</label>
 		<select id="pos" title="The position scalar: positions, velocities, masses"></select>
 		<label for="rot">rotations</label>
-		<select id="rot" title="The rotation scalar: orientations and spin"></select>
+		<select id="rot" title="The rotation scalar: orientations and spin. hop::lite has none: nothing turns"></select>
 	</div>
 	<div class="row">
 		<label for="engine">engine</label>
 		<select id="engine" title="hop, or hop::lite, its small translation-only simulator for 8-bit machines, running the same scene"></select>
 		<label for="mode">contacts</label>
-		<select id="mode" title="How bodies are kept out of each other: speculative contacts solved together, or each body swept to its first hit and slid along it"></select>
+		<select id="mode" title="How bodies are kept out of each other: speculative contacts solved together, or each body swept to its first hit and slid along it. hop::lite has its own: each body swept to its first hit, and bounced off it"></select>
 	</div>
 	<div class="row">
 		<button id="pause" title="Space">pause</button>
