@@ -288,7 +288,7 @@ still the way to spin accurately in `fixed12`.
 
 The C64 (`hop::lite`, `fixed8` and `fixed12`) is unchanged, cycle for cycle: its
 6502 multiply is a table lookup a product, which a wider sum would only slow, so
-`lite.h` keeps its sums written out.
+`hop::lite` keeps its sums written out.
 
 ## GCC 13 miscompiles this
 

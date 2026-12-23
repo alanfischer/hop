@@ -17,7 +17,7 @@ import re
 def variant(T, sfx, w, stride):
     """A world of T: its array slots `stride` bytes, holding `w`-byte values (any byte
     past them only sign extension), and its names suffixed `sfx` (as lite's hooks).
-    The job structs' layouts follow from the slot size: see lite.h."""
+    The job structs' layouts follow from the slot size: see hop/lite/platform.h."""
     st = stride
     return dict(file=f'fast_lite{sfx}_6502.s', T=T, sfx=sfx, w=w, stride=st, ext=st > w, bits=8 * w,
                 R=f'int{8 * st}', mul=f'fast_mul{T[len("fixed"):]}_6502',

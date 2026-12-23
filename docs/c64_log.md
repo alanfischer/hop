@@ -497,5 +497,5 @@ check drew 64 lines a batch where 20 do.
 | correctness | positions bit-identical to a PC run, every tick; frames, sprites and colours bit-identical to the host preview; the pad lit wherever lite saw a body touch it |
 | vs. full hop | ~230 KB of executed code and an estimated 3–6 s per tick |
 
-The code is in `include/hop/lite.h`, `include/hop/fixed8.h`, `include/hop/fixed12.h` and
+The code is in `include/hop/lite.h` (and `include/hop/lite/`), `include/hop/fixed8.h`, `include/hop/fixed12.h` and
 `examples/c64/`.
