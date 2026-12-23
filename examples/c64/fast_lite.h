@@ -12,20 +12,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Declared before lite.h, which names them in templates.
-namespace hop {
-namespace lite {
-template <typename R> struct basic_simulator_arrays;
-template <typename R> struct basic_broadphase_job;
-template <typename R> struct basic_kick_job;
-using simulator_arrays = basic_simulator_arrays<int32_t>;
-using broadphase_job = basic_broadphase_job<int32_t>;
-using kick_job = basic_kick_job<int32_t>;
-using simulator_arrays8 = basic_simulator_arrays<int16_t>;
-using broadphase_job8 = basic_broadphase_job<int16_t>;
-using kick_job8 = basic_kick_job<int16_t>;
-} // namespace lite
-} // namespace hop
+// The types the hooks take, declared on their own: lite's simulator names the hooks in
+// platform_steps, so they must be declared before the rest of lite.h.
+#include <hop/lite/platform.h>
 extern "C" void fast_lite_bind(const hop::lite::simulator_arrays * arrays);
 extern "C" uint8_t fast_broadphase_6502(const hop::lite::broadphase_job * job);
 extern "C" void fast_kick_6502(const hop::lite::kick_job * job);

@@ -432,7 +432,14 @@ include/hop/
   fixed32.h              # 32.32 fixed-point type
   scalar_traits.h        # scalar_traits for float, double and each fixed-point type
   material.h             # a body's surface: restitution and friction
-  lite.h                 # hop::lite, the translation-only simulator for 8-bit targets (not in hop.h)
+  lite.h                 # hop::lite, the translation-only simulator for 8-bit targets (not in hop.h): includes lite/
+  lite/                  # hop::lite's parts, as hop's own files are
+    config.h             # the names lite shares with hop, link_type and simulator_config
+    sweep.h              # sweep_point_rounded_box, the one pair test
+    solid.h              # lite::solid, a body as add_body gives it
+    constraint.h         # lite::constraint, a link as add_spring and the rest give it
+    simulator.h          # lite::simulator
+    platform.h           # HOP_LITE_ build switches and the types the platform hooks take
   body_flags.h           # body_static, body_trigger, body_no_gravity: add_body's flags, lite's and the simulator's
   simulator.h            # physics simulation loop
   solid.h                # dynamic/static physics body
