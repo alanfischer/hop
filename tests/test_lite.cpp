@@ -88,6 +88,33 @@ static void test_sweep_matches_brute_force() {
 	assert(hits > 1000 && misses > 1000);
 }
 
+// A move can enter the grown box past one side of a thin core and touch the rounding on
+// the other. Fixed cases, since std::rand differs between platforms.
+template <typename T> static void test_sweep_across_thin_core(double tol) {
+	using tr = scalar_traits<T>;
+	const struct {
+		int h[3], r, p[3], d[3]; // in thousandths
+		double t;
+	} cases[] = {
+		// Was reported late, inside the shape.
+		{ { 858, 45, 71 }, 580, { 1252, -897, 1190 }, { -7, 2265, -1625 }, 0.425331 },
+		{ { 34, 536, 286 }, 528, { 411, -2034, -598 }, { -1259, 3416, -456 }, 0.377477 },
+		// Was missed altogether.
+		{ { 173, 680, 192 }, 593, { -801, -1470, -1675 }, { 204, 466, 2149 }, 0.868564 },
+	};
+	for (const auto & c : cases) {
+		for (int mirror = 0; mirror < 8; ++mirror) {
+			const int x = mirror & 1 ? -1 : 1, y = mirror & 2 ? -1 : 1, z = mirror & 4 ? -1 : 1;
+			const auto hit = sweep_point_rounded_box(bounce::mv<T>(c.p[0] * x, c.p[1] * y, c.p[2] * z),
+			                                         bounce::mv<T>(c.d[0] * x, c.d[1] * y, c.d[2] * z),
+			                                         bounce::mv<T>(c.h[0], c.h[1], c.h[2]), tr::from_milli(c.r));
+			assert(hit.hit);
+			assert(std::fabs(tr::to_float(hit.time) - c.t) < tol);
+		}
+	}
+	printf("  sweep across a thin core: OK\n");
+}
+
 static void test_sweep_from_inside() {
 	// Inside a box core: out through the nearest face.
 	auto hit = sweep_point_rounded_box(V(0.9, 0.2, 0), V(0, 0, 1), V(1, 1, 1), 0.25);
@@ -655,6 +682,9 @@ int main() {
 	test_ignored_calls();
 	printf("test_lite:\n");
 	test_sweep_matches_brute_force();
+	test_sweep_across_thin_core<double>(1e-4);
+	test_sweep_across_thin_core<fixed16>(2e-3);
+	test_sweep_across_thin_core<fixed12>(2e-2);
 	test_sweep_from_inside();
 	printf("  elastic drop:\n");
 	test_elastic_drop<double>("double", 16);

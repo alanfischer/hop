@@ -152,9 +152,10 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 	// Edges and corners. With no rounding there are none: a box meets a box face first.
 	if (r == zero)
 		return;
-	// Every rounded feature the move can reach from here belongs to one corner of the
-	// core: on each axis, the side p is already past, or else the side it is heading
-	// for. Try that corner's sphere and its three edges' cylinders.
+	// Until the move crosses the whole core on some axis, every rounded feature it can
+	// reach belongs to one corner: on each axis, the side p is already past, or else the
+	// side it is heading for. Try that corner's sphere and its three edges' cylinders.
+	// (A move that does cross, as through a thin core's shadow, tries the next corner: below.)
 	T C[3];
 	for (int i = 0; i < 3; ++i) {
 		const bool neg = tr::abs(Q[i]) > H[i] ? Q[i] < zero : D[i] < zero;
@@ -181,48 +182,73 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 		end = end * tr::half();
 	}
 
-	T best_t = end + end;  // in scaled time; anything past `end` is a miss
-	int best_feature = -2;         // -1: corner sphere, 0..2: edge along that axis
+	T best_t;         // in scaled time; anything past `end` is a miss
+	int best_feature; // -1: corner sphere, 0..2: edge along that axis
 	const T rr = r * r;
-	// Each feature's quadratic sums the same per-axis products, less its own axis.
-	T ss[3], rs[3], rel2[3];
-	for (int i = 0; i < 3; ++i) {
-		const T rel = P[i] - C[i];
-		ss[i] = s[i] * s[i];
-		rs[i] = rel * s[i];
-		rel2[i] = rel * rel;
-	}
-	// Sphere at the corner, then cylinders along each axis (skipping the axis' own
-	// coordinate), each as a quadratic a·t² + 2b·t + c = 0 for its earliest root.
-	for (int f = -1; f < 3; ++f) {
-		if (f >= 0 && H[f] == zero)
-			continue; // a zero-length edge is just the corner
-		T a = zero, b = zero, c = -rr;
+	for (;;) {
+		best_t = end + end;
+		best_feature = -2;
+		// Each feature's quadratic sums the same per-axis products, less its own axis.
+		T ss[3], rs[3], rel2[3];
 		for (int i = 0; i < 3; ++i) {
-			if (i == f)
-				continue;
-			a += ss[i];
-			b += rs[i];
-			c += rel2[i];
+			const T rel = P[i] - C[i];
+			ss[i] = s[i] * s[i];
+			rs[i] = rel * s[i];
+			rel2[i] = rel * rel;
 		}
-		if (b >= zero || a == zero)
-			continue; // not closing on this feature
-		const T disc = b * b - a * c;
-		if (disc < zero)
-			continue;
-		T t = (-b - tr::sqrt(disc)) / a;
-		if (t < zero)
-			t = zero;
-		if (t >= best_t)
-			continue;
-		if (f >= 0) {
-			// The cylinder is only the edge between the corner and its neighbour.
-			const T along = P[f] + s[f] * t;
-			if (tr::abs(along) > H[f])
+		// Sphere at the corner, then cylinders along each axis (skipping the axis' own
+		// coordinate), each as a quadratic a·t² + 2b·t + c = 0 for its earliest root.
+		for (int f = -1; f < 3; ++f) {
+			if (f >= 0 && H[f] == zero)
+				continue; // a zero-length edge is just the corner
+			T a = zero, b = zero, c = -rr;
+			for (int i = 0; i < 3; ++i) {
+				if (i == f)
+					continue;
+				a += ss[i];
+				b += rs[i];
+				c += rel2[i];
+			}
+			if (b >= zero || a == zero)
+				continue; // not closing on this feature
+			const T disc = b * b - a * c;
+			if (disc < zero)
 				continue;
+			T t = (-b - tr::sqrt(disc)) / a;
+			if (t < zero)
+				t = zero;
+			if (t >= best_t)
+				continue;
+			if (f >= 0) {
+				// The cylinder is only the edge between the corner and its neighbour.
+				const T along = P[f] + s[f] * t;
+				if (tr::abs(along) > H[f])
+					continue;
+			}
+			best_t = t;
+			best_feature = f;
 		}
-		best_t = t;
-		best_feature = f;
+		// Did the move cross the core on some axis first, from C's side out past the
+		// other? From there on the features are the other side's, so a contact found
+		// later than that isn't the first one. Take the earliest crossing and try again.
+		// Each axis crosses at most once.
+		T cross_t = best_feature == -2 || best_t > end ? end : best_t;
+		int cross = -1;
+		for (int i = 0; i < 3; ++i) {
+			if (H[i] == zero || (C[i] < zero) == (D[i] < zero) || D[i] == zero)
+				continue; // no other side, or already heading for C's
+			const T to = P[i] + D[i];
+			if (C[i] < zero ? to <= H[i] : to >= -H[i])
+				continue; // the whole move stops short of the other side
+			const T t = (-C[i] - P[i]) / s[i];
+			if (t < cross_t) {
+				cross_t = t;
+				cross = i;
+			}
+		}
+		if (cross < 0)
+			break;
+		C[cross] = -C[cross];
 	}
 	if (best_feature == -2 || best_t > end)
 		return;
