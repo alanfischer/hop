@@ -140,7 +140,7 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FC7`, `$8540–$9662` | the program (34 KB with llvm-mos SDK v22.0.0, `main` first; the rest spills past screen B, 2,461 bytes short of bitmap B) |
+| `$0801–$7FC7`, `$8540–$9662` | the program (34 KB with llvm-mos SDK v22.0.0, `main` first; the rest spills past screen B, 2,461 bytes short of bitmap B; 2,411 with v23.5.0) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -241,13 +241,12 @@ scene executes alone, and an estimated 3–6 s per tick.
 
 ## Building
 
-Get the [llvm-mos SDK v22.0.0](https://github.com/llvm-mos/llvm-mos-sdk/releases/tag/v22.0.0)
-and put its `bin/` on `PATH` (or set `LLVM_MOS` to the SDK directory). Later releases
-(v22.1.0 through v23.5.0, the newest in December 2026) make each C++ function about 10%
-bigger, as their compiler saves more of its zero-page registers around calls, and the
-physics about 5% slower (141,800 cycles a tick). With them `bounce.prg` doesn't fit at
-`-O2`, so `./build.sh c64` builds it at `-Os` and says so, and `./build.sh render`
-doesn't fit the simulator's memory. Then:
+Get the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk/releases) and put its
+`bin/` on `PATH` (or set `LLVM_MOS` to the SDK directory). The figures here are
+[v22.0.0](https://github.com/llvm-mos/llvm-mos-sdk/releases/tag/v22.0.0)'s; everything
+also builds and matches with v23.5.0, the newest in December 2026. From v22.1.0 on, the
+compiler saves more of its zero-page registers around calls: each C++ function comes out
+about 10% bigger and the physics about 5% slower (141,800 cycles a tick). Then:
 
 ```bash
 ./build.sh
@@ -276,7 +275,7 @@ builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on
 then runs it on `emu6502.py` until it has flipped buffers 150 times (past several
 frames with a body on the trigger pad) and checks that each frame shown is the host
 preview's, bit for bit, sprites and their colours included; it prints the cycles
-between the frames shown (78,623 at a frame every 4 refreshes; 79,155 at `-Os` with SDK v23.5.0). To watch it without a C64:
+between the frames shown (78,623 at a frame every 4 refreshes; 78,624 with SDK v23.5.0). To watch it without a C64:
 
 ```bash
 c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview

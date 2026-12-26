@@ -59,21 +59,8 @@ if [ "$1" = c64 ]; then
 	# The multiply's tables are filled at startup, into RAM under the KERNAL; c64.ld
 	# lays out memory around the two bitmaps.
 	scene_image
-	c64_link() {
-		mos-c64-clang++ $1 -I"$OUT" -DC64R_ASM -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 bounce_c64.cpp $MOS_SRC draw_6502.s c64_start.s \
-			-Tc64.ld -Wl,--enable-non-contiguous-regions -Wl,-Map,"$OUT/bounce.map" -o "$OUT/bounce.prg"
-	}
-	# At -O2 the program fits with llvm-mos SDK v22.0.0; later releases make its code
-	# ~10% bigger (see README.md), and then it's built at -Os.
-	if c64_link "$MOS_FLAGS" 2> "$OUT/bounce_link.txt"; then
-		cat "$OUT/bounce_link.txt" >&2
-	elif grep -q "will not fit in region" "$OUT/bounce_link.txt"; then
-		echo "bounce.prg doesn't fit at -O2 with this llvm-mos (v22.0.0's does): building it at -Os"
-		c64_link "$(echo "$MOS_FLAGS" | sed 's/ -O2 / -Os /')"
-	else
-		cat "$OUT/bounce_link.txt" >&2
-		exit 1
-	fi
+	mos-c64-clang++ $MOS_FLAGS -I"$OUT" -DC64R_ASM -Wa,-defsym,FM_TABLES_AT_RUNTIME=1 bounce_c64.cpp $MOS_SRC draw_6502.s c64_start.s \
+		-Tc64.ld -Wl,--enable-non-contiguous-regions -Wl,-Map,"$OUT/bounce.map" -o "$OUT/bounce.prg"
 	echo "$OUT/bounce.prg: $(wc -c < "$OUT/bounce.prg") bytes"
 	# Run it on a small emulated C64 and compare what it shows with the host preview.
 	$CXX -std=c++17 -O2 -I../../include render_preview.cpp -o "$OUT/render_preview"
