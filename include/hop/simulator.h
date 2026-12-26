@@ -1486,7 +1486,7 @@ private:
 	// The per-row impulse steps the phases share.
 	void contact_point_vrel(const contact_pair & p, vec3<T> & vrel) const;
 	static void apply_linear(solver_body & sa, solver_body & sb, const vec3<T> & delta, T inv_a, T inv_b);
-	void apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b);
+	void apply_pair_impulse(contact_pair & p, const vec3<T> & delta);
 	void apply_normal_impulse(contact_pair & p, T effective, T inv_a, T inv_b);
 	void apply_friction_rows(contact_pair & p, T d1, T d2);
 	void solve_normal(contact_pair & p, T inv_a, T inv_b, T inv_sum);
@@ -3871,14 +3871,14 @@ inline void simulator<T, Q>::apply_linear(solver_body & sa, solver_body & sb, co
 	}
 }
 
-// Apply a constraint impulse `delta` split across the pair — the general
-// split-impulse step shared by the friction sweep and shock phase.
+// Apply a constraint impulse `delta` split across the pair by its own inverse
+// masses — the general split-impulse step of the warm start and friction visits.
 template <typename T, typename Q>
-inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b) {
+inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> & delta) {
 	solver_body & sa = solver_bodies_[p.index_a];
 	solver_body & sb = solver_bodies_[p.index_b];
 	solver_changed_ = true;
-	apply_linear(sa, sb, delta, inv_a, inv_b);
+	apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
 	// The same impulse torques each finite-inertia body about the contact
 	// point. Δω_a -= Iₐ⁻¹(rₐ × J); Δω_b += I_b⁻¹(r_b × J) (delta is a's-convention
 	// J; b receives +J). No-op for inv_inertia==0 bodies (the gate keeps the
@@ -4369,7 +4369,7 @@ void simulator<T, Q>::warm_start_contacts() {
 			if (p.at1 != zero_val || p.at2 != zero_val)
 				apply_friction_rows(p, p.at1, p.at2);
 		} else if (!is_zero(p.accum_t)) {
-			apply_pair_impulse(p, p.accum_t, p.inv_ma, p.inv_mb);
+			apply_pair_impulse(p, p.accum_t);
 		}
 	}
 }
@@ -4402,7 +4402,7 @@ HOP_FORCE_INLINE void simulator<T, Q>::friction_visit(contact_pair & p) {
 			vec3<T> undo;
 			neg(undo, p.accum_t);
 			p.accum_t.reset();
-			apply_pair_impulse(p, undo, p.inv_ma, p.inv_mb);
+			apply_pair_impulse(p, undo);
 		}
 		return;
 	}
@@ -4439,7 +4439,7 @@ HOP_FORCE_INLINE void simulator<T, Q>::friction_visit(contact_pair & p) {
 	sub(delta, new_accum_t, p.accum_t);
 	p.accum_t.set(new_accum_t);
 	if (!is_zero(delta)) {
-		apply_pair_impulse(p, delta, p.inv_ma, p.inv_mb);
+		apply_pair_impulse(p, delta);
 	}
 }
 
@@ -4647,7 +4647,7 @@ void simulator<T, Q>::build_colouring(bool wide_rows) {
 					vec3<T> undo;
 					neg(undo, r.accum_t);
 					r.accum_t.reset();
-					apply_pair_impulse(r, undo, r.inv_ma, r.inv_mb);
+					apply_pair_impulse(r, undo);
 				}
 			}
 			k += len - 1;
