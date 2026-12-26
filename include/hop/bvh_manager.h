@@ -285,13 +285,10 @@ public:
 		// (see rebuild_iteration_order).
 		if (order_dirty_)
 			rebuild_iteration_order();
-		if (dynamic_dirty_ || ++ticks_since_dynamic_rebuild_ >= dynamic_rebuild_period) {
-			rebuild_dynamic();
-			ticks_since_dynamic_rebuild_ = 0;
-		} else {
-			dynamic_bvh_.refit([](solid<T, Q> * s) { return s->get_world_bound(); });
-			dynamic_moved_ = false;
-		}
+		if (dynamic_dirty_ || ++ticks_since_dynamic_rebuild_ >= dynamic_rebuild_period)
+			rebuild_dynamic(); // also resets ticks_since_dynamic_rebuild_
+		else
+			refit_dynamic();
 	}
 	void post_update(T dt) override {}
 	void pre_update(solid<T, Q> * s, T dt) override {}
