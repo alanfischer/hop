@@ -217,10 +217,10 @@ template <> struct scalar_traits<fixed16> {
 
 	// Polynomial sin (from toadlet mathfixed)
 	static constexpr fixed16 sin(fixed16 f) {
-		constexpr int32_t two_pi_raw = 411774;
-		constexpr int32_t pi_raw = 205887;
-		constexpr int32_t half_pi_raw = 102943;
-		constexpr int32_t one_raw = 65536;
+		constexpr int32_t two_pi_raw = two_pi().raw;
+		constexpr int32_t pi_raw = pi().raw;
+		constexpr int32_t half_pi_raw = half_pi().raw;
+		constexpr int32_t one_raw = one().raw;
 
 		if (f.raw < 0)
 			f.raw = ((f.raw % two_pi_raw) + two_pi_raw);
@@ -250,10 +250,10 @@ template <> struct scalar_traits<fixed16> {
 
 	// Polynomial cos (from toadlet mathfixed)
 	static fixed16 cos(fixed16 f) {
-		constexpr int32_t two_pi_raw = 411774;
-		constexpr int32_t pi_raw = 205887;
-		constexpr int32_t half_pi_raw = 102943;
-		constexpr int32_t one_raw = 65536;
+		constexpr int32_t two_pi_raw = two_pi().raw;
+		constexpr int32_t pi_raw = pi().raw;
+		constexpr int32_t half_pi_raw = half_pi().raw;
+		constexpr int32_t one_raw = one().raw;
 
 		if (f.raw < 0)
 			f.raw = ((f.raw % two_pi_raw) + two_pi_raw);
@@ -280,26 +280,12 @@ template <> struct scalar_traits<fixed16> {
 		return fixed16::from_raw(result * sign);
 	}
 
-	// Polynomial asin (from toadlet mathfixed)
-	static fixed16 asin(fixed16 f) {
-		constexpr int32_t one_raw = 65536;
-		constexpr int32_t half_pi_raw = 102943;
-		int32_t f_root = sqrt(fixed16::from_raw(one_raw - f.raw)).raw;
-		int32_t result = -1228;
-		result = static_cast<int32_t>((static_cast<int64_t>(result) * f.raw) >> 16);
-		result += 4866;
-		result = static_cast<int32_t>((static_cast<int64_t>(result) * f.raw) >> 16);
-		result -= 13901;
-		result = static_cast<int32_t>((static_cast<int64_t>(result) * f.raw) >> 16);
-		result += 102939;
-		result = half_pi_raw - static_cast<int32_t>((static_cast<int64_t>(f_root) * result) >> 16);
-		return fixed16::from_raw(result);
-	}
+	// asin(f) = π/2 − acos(f): the same polynomial, subtracted from π/2.
+	static fixed16 asin(fixed16 f) { return fixed16::from_raw(half_pi().raw - acos(f).raw); }
 
 	// Polynomial acos (from toadlet mathfixed)
 	static fixed16 acos(fixed16 f) {
-		constexpr int32_t one_raw = 65536;
-		int32_t f_root = sqrt(fixed16::from_raw(one_raw - f.raw)).raw;
+		int32_t f_root = sqrt(fixed16::from_raw(one().raw - f.raw)).raw;
 		int32_t result = -1228;
 		result = static_cast<int32_t>((static_cast<int64_t>(result) * f.raw) >> 16);
 		result += 4866;
@@ -423,10 +409,10 @@ template <> struct scalar_traits<fixed32> {
 
 	// Polynomial sin — same minimax approximation as fixed16, rescaled to Q32.32.
 	static fixed32 sin(fixed32 f) {
-		constexpr int64_t two_pi_raw = 26986075410LL;
-		constexpr int64_t pi_raw = 13493037705LL;
-		constexpr int64_t half_pi_raw = 6746518852LL;
-		constexpr int64_t one_raw = 4294967296LL;
+		constexpr int64_t two_pi_raw = two_pi().raw;
+		constexpr int64_t pi_raw = pi().raw;
+		constexpr int64_t half_pi_raw = half_pi().raw;
+		constexpr int64_t one_raw = one().raw;
 
 		if (f.raw < 0)
 			f.raw = ((f.raw % two_pi_raw) + two_pi_raw);
@@ -456,10 +442,10 @@ template <> struct scalar_traits<fixed32> {
 
 	// Polynomial cos — same minimax approximation as fixed16, rescaled to Q32.32.
 	static fixed32 cos(fixed32 f) {
-		constexpr int64_t two_pi_raw = 26986075410LL;
-		constexpr int64_t pi_raw = 13493037705LL;
-		constexpr int64_t half_pi_raw = 6746518852LL;
-		constexpr int64_t one_raw = 4294967296LL;
+		constexpr int64_t two_pi_raw = two_pi().raw;
+		constexpr int64_t pi_raw = pi().raw;
+		constexpr int64_t half_pi_raw = half_pi().raw;
+		constexpr int64_t one_raw = one().raw;
 
 		if (f.raw < 0)
 			f.raw = ((f.raw % two_pi_raw) + two_pi_raw);
@@ -486,26 +472,12 @@ template <> struct scalar_traits<fixed32> {
 		return fixed32::from_raw(result * sign);
 	}
 
-	// Polynomial asin — same approximation as fixed16, rescaled to Q32.32.
-	static fixed32 asin(fixed32 f) {
-		constexpr int64_t one_raw = 4294967296LL;
-		constexpr int64_t half_pi_raw = 6746518852LL;
-		int64_t f_root = sqrt(fixed32::from_raw(one_raw - f.raw)).raw;
-		int64_t result = -(1228LL << 16);
-		result = detail::mul_shr32(result, f.raw);
-		result += 4866LL << 16;
-		result = detail::mul_shr32(result, f.raw);
-		result -= 13901LL << 16;
-		result = detail::mul_shr32(result, f.raw);
-		result += 102939LL << 16;
-		result = half_pi_raw - detail::mul_shr32(f_root, result);
-		return fixed32::from_raw(result);
-	}
+	// asin(f) = π/2 − acos(f): the same polynomial, subtracted from π/2.
+	static fixed32 asin(fixed32 f) { return fixed32::from_raw(half_pi().raw - acos(f).raw); }
 
 	// Polynomial acos — same approximation as fixed16, rescaled to Q32.32.
 	static fixed32 acos(fixed32 f) {
-		constexpr int64_t one_raw = 4294967296LL;
-		int64_t f_root = sqrt(fixed32::from_raw(one_raw - f.raw)).raw;
+		int64_t f_root = sqrt(fixed32::from_raw(one().raw - f.raw)).raw;
 		int64_t result = -(1228LL << 16);
 		result = detail::mul_shr32(result, f.raw);
 		result += 4866LL << 16;
