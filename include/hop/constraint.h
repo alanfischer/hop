@@ -125,16 +125,12 @@ public:
 	constraint & operator=(const constraint &) = delete;
 
 	void destroy() {
-		if (start_solid_) {
+		if (start_solid_)
 			start_solid_->activate();
-			start_solid_->internal_remove_constraint(this);
-			start_solid_ = nullptr;
-		}
-		if (end_solid_) {
+		detach(start_solid_);
+		if (end_solid_)
 			end_solid_->activate();
-			end_solid_->internal_remove_constraint(this);
-			end_solid_ = nullptr;
-		}
+		detach(end_solid_);
 	}
 
 	void reset() {
@@ -168,38 +164,19 @@ public:
 
 	void set_start_solid(std::shared_ptr<solid<T, Q>> s) {
 		activate_endpoints();
-		if (start_solid_) {
-			start_solid_->internal_remove_constraint(this);
-			start_solid_ = nullptr;
-		}
-		if (s) {
-			s->internal_add_constraint(this);
-			s->activate();
-			start_solid_ = s;
-		}
+		attach(start_solid_, s);
 	}
 	solid<T, Q> * get_start_solid() const { return start_solid_.get(); }
 
 	void set_end_solid(std::shared_ptr<solid<T, Q>> s) {
 		activate_endpoints();
-		if (end_solid_) {
-			end_solid_->internal_remove_constraint(this);
-			end_solid_ = nullptr;
-		}
-		if (s) {
-			s->internal_add_constraint(this);
-			s->activate();
-			end_solid_ = s;
-		}
+		attach(end_solid_, s);
 	}
 	solid<T, Q> * get_end_solid() const { return end_solid_.get(); }
 
 	void set_end_point(const vec3<T> & p) {
 		activate_endpoints();
-		if (end_solid_) {
-			end_solid_->internal_remove_constraint(this);
-			end_solid_ = nullptr;
-		}
+		detach(end_solid_);
 		end_point_ = p;
 	}
 	const vec3<T> & get_end_point() const { return end_point_; }
@@ -446,6 +423,23 @@ private:
 			start_solid_->activate();
 		if (end_solid_)
 			end_solid_->activate();
+	}
+
+	// Drop the solid in `slot` (start_solid_ or end_solid_), which stops listing this.
+	void detach(std::shared_ptr<solid<T, Q>> & slot) {
+		if (slot) {
+			slot->internal_remove_constraint(this);
+			slot = nullptr;
+		}
+	}
+	// Replace the solid in `slot` with s (none if null), which starts listing this and wakes.
+	void attach(std::shared_ptr<solid<T, Q>> & slot, const std::shared_ptr<solid<T, Q>> & s) {
+		detach(slot);
+		if (s) {
+			s->internal_add_constraint(this);
+			s->activate();
+			slot = s;
+		}
 	}
 
 	void internal_set_simulator(simulator<T, Q> * s) { simulator_ = s; }
