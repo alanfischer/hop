@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <hop/hop.h>
+#include <hop/traceables/trimesh_traceable.h>
+#include <cmath>
 #include <memory>
 
 using namespace hop;
@@ -391,6 +393,91 @@ template <typename T> static void bench_manifold_pile(const char * label) {
 }
 
 // ----------------------------------------------------------------------------
+// Scenario 6: bodies on a mesh — 150 boxes, spheres and capsules dropped onto a
+// rolling 48x48 trimesh (4,608 triangles), the shape of a game level. Exercises the
+// traceable path: the mesh's BVH, the per-triangle sweeps (a box against a triangle is
+// a CSO build), and, in speculative mode, the manifold probes onto the mesh.
+// ----------------------------------------------------------------------------
+
+template <typename T> static void setup_mesh_scene(simulator<T> & sim, bool speculative) {
+	using tr = scalar_traits<T>;
+	auto cfg = sim.get_config();
+	cfg.gravity = { T {}, T {}, -tr::from_milli(9810) };
+	if (speculative)
+		cfg.default_contact_mode = contact_mode::speculative;
+	sim.set_config(cfg);
+
+	// Hills of ±0.6 m, a little noise so no two cells are alike, a bowl to keep bodies on.
+	const int n = 48;
+	std::vector<vec3<T>> verts;
+	std::vector<typename trimesh_traceable<T>::triangle> tris;
+	for (int j = 0; j <= n; ++j)
+		for (int i = 0; i <= n; ++i) {
+			const double x = i - n / 2, y = j - n / 2;
+			const double z = 0.6 * std::sin(x * 0.35) * std::cos(y * 0.3) + 0.002 * ((i * 7 + j * 13) % 11) +
+			                 0.6 * (x * x + y * y) / (n * n);
+			verts.push_back({ tr::from_milli(int(x * 1000)), tr::from_milli(int(y * 1000)), tr::from_milli(int(z * 1000)) });
+		}
+	for (int j = 0; j < n; ++j)
+		for (int i = 0; i < n; ++i) {
+			const int a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+			tris.push_back({ a, b, d });
+			tris.push_back({ a, d, c });
+		}
+	auto mesh = std::make_unique<trimesh_traceable<T>>();
+	mesh->build(verts.data(), static_cast<int>(verts.size()), tris.data(), static_cast<int>(tris.size()));
+	auto ground = std::make_shared<solid<T>>();
+	ground->set_infinite_mass();
+	ground->set_coefficient_of_gravity(T {});
+	ground->add_shape(std::make_shared<shape<T>>(std::move(mesh)));
+	sim.add_solid(ground);
+
+	for (int k = 0; k < 150; ++k) {
+		auto s = std::make_shared<solid<T>>();
+		s->set_mass(tr::one());
+		switch (k % 3) {
+		case 0: s->add_shape(std::make_shared<shape<T>>(sphere<T>{ vec3<T>{}, tr::from_milli(400) })); break;
+		case 1:
+			s->add_shape(std::make_shared<shape<T>>(aa_box<T>(tr::from_milli(350))));
+			s->set_inertia({ tr::from_milli(80), tr::from_milli(80), tr::from_milli(80) });
+			break;
+		default:
+			s->add_shape(std::make_shared<shape<T>>(
+			    capsule<T>{ vec3<T>{}, { T {}, T {}, tr::from_milli(600) }, tr::from_milli(250) }));
+			s->set_inertia({ tr::from_milli(80), tr::from_milli(80), tr::from_milli(40) });
+		}
+		const int gx = k % 10, gy = (k / 10) % 10, gz = k / 100;
+		s->set_position({ tr::from_milli(1700 * (gx - 5) + 300), tr::from_milli(1700 * (gy - 5) + 100),
+		                  tr::from_milli(3000 + 1500 * gz) });
+		s->set_velocity({ tr::from_milli(((k * 37) % 7 - 3) * 400), tr::from_milli(((k * 53) % 5 - 2) * 500), T {} });
+		sim.add_solid(s);
+	}
+}
+
+template <typename T> static void bench_mesh(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("[mesh %s]\n", label);
+	// The drop, the landing and the rolling: most bodies are still moving at tick 300.
+	bench::episodes("sweep_slide, ticks 1-300", 3, 300, [] {
+		auto sim = std::make_shared<simulator<T>>();
+		setup_mesh_scene(*sim, false);
+		return [sim] { sim->update(tr::from_milli(16)); };
+	});
+	bench::episodes("speculative, ticks 1-300", 3, 300, [] {
+		auto sim = std::make_shared<simulator<T>>();
+		setup_mesh_scene(*sim, true);
+		return [sim] { sim->update(tr::from_milli(16)); };
+	});
+	bench::episodes("sweep_slide + bvh, ticks 1-300", 3, 300, [] {
+		auto mgr = std::make_shared<bvh_manager<T>>();
+		auto sim = std::make_shared<simulator<T>>();
+		sim->set_manager(mgr.get());
+		setup_mesh_scene(*sim, false);
+		return [sim, mgr] { sim->update(tr::from_milli(16)); };
+	});
+}
+
+// ----------------------------------------------------------------------------
 
 // `hop_bench [scenario [repeat]]` runs only the scenarios whose name contains
 // `scenario`, `repeat` times over — long enough to sit under a sampling profiler.
@@ -424,6 +511,9 @@ int main(int argc, char ** argv) {
 
 		if (wanted("manifold_pile float")) bench_manifold_pile<float>("float");
 		if (wanted("manifold_pile fixed16")) bench_manifold_pile<fixed16>("fixed16");
+
+		if (wanted("mesh float")) bench_mesh<float>("float");
+		if (wanted("mesh fixed16")) bench_mesh<fixed16>("fixed16");
 	}
 
 	printf("\ndone\n");
