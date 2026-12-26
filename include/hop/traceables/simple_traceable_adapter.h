@@ -45,8 +45,6 @@ public:
 
 	explicit simple_traceable_adapter(simple_traceable<T> * t) : traceable_(t) {}
 
-	simple_traceable<T> * get_simple() const { return traceable_; }
-
 	void get_bound(aa_box<T> & result) override { traceable_->get_bound(result); }
 
 	void trace_segment(collision<T, Q> & result, const vec3<T> & position, const mat3<Q> & orientation,
@@ -74,10 +72,11 @@ public:
 		(void)orientation;
 		if (max_out < 1)
 			return 0;
-		// The mover as a rounded box, and where its centre sits from its position.
+		// The mover as a rounded box, and where its centre sits from its position: one
+		// unturned sphere, box or axis-aligned capsule exactly; otherwise the bound.
 		rounded_box<T> c;
 		vec3<T> centre;
-		mover_shape(c, centre, s);
+		s->get_rounded_box(c, centre);
 		c.radius += margin;
 
 		segment<T> local = seg;
@@ -110,9 +109,6 @@ public:
 	}
 
 private:
-	// One unturned sphere, box or axis-aligned capsule exactly; otherwise the bound.
-	static void mover_shape(rounded_box<T> & c, vec3<T> & centre, solid<T, Q> * s) { s->get_rounded_box(c, centre); }
-
 	static void point_at(vec3<T> & p, const segment<T> & seg, T t) {
 		mul(p, seg.direction, t);
 		add(p, seg.origin);
