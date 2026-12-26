@@ -147,7 +147,7 @@ template <typename To, typename From> inline To scalar_cast(From v) {
 	if constexpr (std::is_same_v<To, From>)
 		return v;
 	else if constexpr (is_fixed_scalar_v<To> && is_fixed_scalar_v<From>) {
-		if constexpr (sizeof(From::raw) <= 4 && sizeof(To::raw) <= 4)
+		if constexpr (detail::narrow_product<From, To>)
 			return detail::raw_to64<To>(detail::round_shift64(v.raw, From::bits - To::bits));
 		else
 			return detail::raw_to<To>(detail::round_shift(detail::wide::from(v.raw), From::bits - To::bits));
