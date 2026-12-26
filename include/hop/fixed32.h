@@ -141,22 +141,10 @@ struct fixed32 {
 
 	constexpr fixed32 operator%(fixed32 b) const { return from_raw(raw % b.raw); }
 
-	constexpr fixed32 & operator+=(fixed32 b) {
-		raw += b.raw;
-		return *this;
-	}
-	constexpr fixed32 & operator-=(fixed32 b) {
-		raw -= b.raw;
-		return *this;
-	}
-	constexpr fixed32 & operator*=(fixed32 b) {
-		*this = *this * b;
-		return *this;
-	}
-	constexpr fixed32 & operator/=(fixed32 b) {
-		*this = *this / b;
-		return *this;
-	}
+	constexpr fixed32 & operator+=(fixed32 b) { return *this = *this + b; }
+	constexpr fixed32 & operator-=(fixed32 b) { return *this = *this - b; }
+	constexpr fixed32 & operator*=(fixed32 b) { return *this = *this * b; }
+	constexpr fixed32 & operator/=(fixed32 b) { return *this = *this / b; }
 
 	// Comparison operators
 	constexpr bool operator==(fixed32 b) const { return raw == b.raw; }
