@@ -1006,6 +1006,22 @@ template <typename T, typename Q> inline bool shape_world_rotation(mat3<Q> & R, 
 	return R != mat3<Q>();
 }
 
+// Fill col from a conservative-advancement sweep: on a hit its time, normal and depth,
+// with col.point at s1's reference position then; otherwise a miss (time one).
+template <typename T, typename Q>
+inline void fill_from_sweep(collision<T, Q> & col, const segment<T> & seg, const gjk_sweep_result<T> & res, bool hit) {
+	if (hit) {
+		col.time = res.time;
+		col.normal.set(res.normal);
+		col.depth = res.depth;
+		vec3<T> travel;
+		mul(travel, seg.direction, res.time);
+		add(col.point, seg.origin, travel);
+	} else {
+		col.time = scalar_traits<T>::one();
+	}
+}
+
 template <typename T, typename Q>
 inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
                                   solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
@@ -1191,16 +1207,7 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 	}
 	if (!res.valid)
 		return false;
-	if (res.hit) {
-		col.time = res.time;
-		col.normal.set(res.normal);
-		col.depth = res.depth;
-		vec3<T> travel;
-		mul(travel, seg.direction, res.time);
-		add(col.point, seg.origin, travel);
-	} else {
-		col.time = tr::one();
-	}
+	fill_from_sweep(col, seg, res, res.hit);
 	return true;
 }
 
@@ -1702,16 +1709,7 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
 	// >0 separated (the true surface gap), ~0 touching, <0 penetrating.
 	gjk_sweep_result<T> res;
 	sweep_cso(res, cso, seg.direction, margin, epsilon, discovery);
-	if (res.valid && res.hit) {
-		col.time = res.time;
-		col.normal.set(res.normal);
-		col.depth = res.depth;
-		vec3<T> travel;
-		mul(travel, seg.direction, res.time);
-		add(col.point, seg.origin, travel);
-	} else {
-		col.time = tr::one();
-	}
+	fill_from_sweep(col, seg, res, res.valid && res.hit);
 }
 
 // True when any of the pair's solid orientations or shape local rotations is
