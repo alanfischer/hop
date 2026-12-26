@@ -670,7 +670,11 @@ namespace detail {
 // Bits in x, from 1 for x == 1; x > 0.
 inline int bit_length(uint32_t x) {
 #if defined(__GNUC__)
-	return 32 - __builtin_clz(x);
+	// unsigned long is at least 32 bits; unsigned int may be 16 (the 6502).
+	if constexpr (sizeof(unsigned) >= sizeof(uint32_t))
+		return 32 - __builtin_clz(x);
+	else
+		return static_cast<int>(8 * sizeof(unsigned long)) - __builtin_clzl(x);
 #else
 	int n = 0;
 	for (; x; x >>= 1)
