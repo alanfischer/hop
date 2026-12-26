@@ -109,7 +109,6 @@ inline bool gjk_origin_inside_face(const vec3<T> & a, const vec3<T> & b, const v
 template <typename T>
 inline void gjk_closest_tetra(const vec3<T> & a_in, const vec3<T> & b_in, const vec3<T> & c_in,
                               const vec3<T> & d_in, T bary[4], bool & inside) {
-	using tr = scalar_traits<T>;
 	const T zero {};
 
 	// Scale the simplex to a safe magnitude before the closest-point math. The

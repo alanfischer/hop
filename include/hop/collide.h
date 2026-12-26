@@ -2354,7 +2354,6 @@ inline int witnesses_against_face(contact_point<T> * out, int max_out,
                                   const shape<T, Q> * sh1, const mat3<Q> & R1, const vec3<T> & base1, int shape_index_1,
                                   const shape<T, Q> * sh2, const mat3<Q> & R2, const vec3<T> & base2, int shape_index_2,
                                   const vec3<T> & n, const vec3<T> & origin, T keep_gap, T epsilon) {
-	using tr = scalar_traits<T>;
 	if (max_out <= 0)
 		return 0;
 	vec3<T> witness[manifold_face<T>::max_verts];
