@@ -1364,6 +1364,16 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 template <typename T> constexpr T cso_same_distance() { return scalar_traits<T>::from_milli(1); }
 template <typename T> constexpr T cso_same_normal() { return scalar_traits<T>::from_milli(999); }
 
+// N's support distance along n, h_N(n) = sup_B(n) + sup_A(−n): the distance of its
+// tangent plane with normal n.
+template <typename T>
+inline T cso_support(const world_polytope<T> & A, const world_polytope<T> & B, const vec3<T> & n) {
+	T a_along, a_against, b_along, b_against;
+	A.support_pair(n, a_along, a_against);
+	B.support_pair(n, b_along, b_against);
+	return b_along + a_against;
+}
+
 // Add N's tangent planes along n and −n, each unless one of the first `scan` planes
 // of `out` already is it. One pass serves both signs: a plane's normal dotted with −n
 // is that dot negated.
@@ -1421,14 +1431,8 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 	out.planes.clear();
 	out.vertices.clear();
 	out.planes.reserve(A.normals.size() + B.normals.size() + A.edges.size() * B.edges.size() * 2);
-	auto add_both = [&](const vec3<T> & n, bool negative_first, size_t scan) {
-		add_cso_plane_pair(out, A, B, n, negative_first, scan);
-	};
 	auto add_one = [&](const vec3<T> & n) {
-		T a_along, a_against, b_along, b_against;
-		A.support_pair(n, a_along, a_against);
-		B.support_pair(n, b_along, b_against);
-		const T d = b_along + a_against;
+		const T d = cso_support(A, B, n);
 		for (const auto & p : out.planes) {
 			if (dot(p.normal, n) > cso_same_normal<T>() && tr::abs(p.distance - d) <= cso_same_distance<T>())
 				return;
@@ -1440,7 +1444,7 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 	// B's need no scan at all, A's only one over B's.
 	if (B.is_box) {
 		for (const auto & eb : B.edges)
-			add_both(eb, false, 0);
+			add_cso_plane_pair(out, A, B, eb, false, 0);
 	} else {
 		for (const auto & nb : B.normals)
 			add_one(nb);
@@ -1448,7 +1452,7 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 	if (A.is_box) {
 		const size_t b_planes = out.planes.size();
 		for (const auto & ea : A.edges)
-			add_both(ea, true, b_planes);
+			add_cso_plane_pair(out, A, B, ea, true, b_planes);
 	} else {
 		for (const auto & na : A.normals)
 			add_one(-na);
@@ -1534,12 +1538,10 @@ inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, c
 			// N = S_B ⊖ S_A: B's face normals as they are, A's negated (as in
 			// build_polytope_cso), each at h_N(n) = sup_B(n) + sup_A(−n).
 			const vec3<T> n = box_is_target ? f : -f;
-			T a_along, a_against, b_along, b_against;
-			A.support_pair(n, a_along, a_against);
-			B.support_pair(n, b_along, b_against);
+			const T d = cso_support(A, B, n);
 			out.planes.clear();
 			out.vertices.clear();
-			out.planes.push_back(plane<T>(n, b_along + a_against));
+			out.planes.push_back(plane<T>(n, d));
 			return true;
 		}
 		// The edge case: inside along one axis, beyond the centre on the other two. The
@@ -1566,10 +1568,7 @@ inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, c
 		out.vertices.clear();
 		for (int i = 0; i < 2; ++i) {
 			const vec3<T> n = box_is_target ? face[i] : -face[i];
-			T a_along, a_against, b_along, b_against;
-			A.support_pair(n, a_along, a_against);
-			B.support_pair(n, b_along, b_against);
-			out.planes.push_back(plane<T>(n, b_along + a_against));
+			out.planes.push_back(plane<T>(n, cso_support(A, B, n)));
 		}
 		// edge_A × edge_B, in that order, as build_polytope_cso crosses them
 		const vec3<T> & e = box.edges[along];
