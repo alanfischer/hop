@@ -2144,6 +2144,18 @@ inline int reduce_manifold(contact_point<T> * pts, int count, int keep) {
 	return nchosen;
 }
 
+// The tail every manifold builder shares: reduce the nscratch candidates in scratch to
+// what fits (max_out, and max_manifold_points) and copy them to out. Returns how many.
+template <typename T>
+inline int keep_manifold(contact_point<T> * out, int max_out, contact_point<T> * scratch, int nscratch) {
+	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
+	const int kept = reduce_manifold(scratch, nscratch, cap);
+	int written = 0;
+	for (; written < kept && written < max_out; ++written)
+		out[written] = scratch[written];
+	return written;
+}
+
 // The manifold between one polytope shape pair, given the separating normal the existing
 // narrowphase already computed. `n` runs from s2 toward s1 (partner → self), the
 // convention a touch slot stores. Points are produced in the frame of `origin` (the
@@ -2191,7 +2203,6 @@ inline int clip_manifold(contact_point<T> * out, int max_out,
 	else
 		neg(point_normal, ref.normal);
 
-	int written = 0;
 	contact_point<T> scratch[manifold_face<T>::max_verts * 2];
 	int nscratch = 0;
 	for (int i = 0; i < nclipped && nscratch < static_cast<int>(sizeof(scratch) / sizeof(scratch[0])); ++i) {
@@ -2204,10 +2215,7 @@ inline int clip_manifold(contact_point<T> * out, int max_out,
 	}
 	if (nscratch == 0)
 		return 0;
-	const int kept = reduce_manifold(scratch, nscratch, max_out < max_manifold_points ? max_out : max_manifold_points);
-	for (int i = 0; i < kept && written < max_out; ++i)
-		out[written++] = scratch[i];
-	return written;
+	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
 // The manifold between a polytope mover and a TRACEABLE — the path that matters for a
@@ -2335,11 +2343,7 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 	}
 	if (nscratch == 0)
 		return 0;
-	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
-	const int kept = reduce_manifold(scratch, nscratch, cap);
-	for (int i = 0; i < kept; ++i)
-		out[i] = scratch[i];
-	return kept;
+	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
 // A capsule lying on its side against a polytope: the partner's face is the reference,
@@ -2400,11 +2404,7 @@ inline int witnesses_against_face(contact_point<T> * out, int max_out,
 	}
 	if (nscratch < 2)
 		return 0;  // one point is what the single-contact path already gives
-	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
-	const int kept = reduce_manifold(scratch, nscratch, cap);
-	for (int i = 0; i < kept; ++i)
-		out[i] = scratch[i];
-	return kept;
+	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
 // A manifold seen from the other side of its pair: the same points, normals reversed.
@@ -2577,10 +2577,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 	}
 	if (nscratch == 0)
 		return 0;
-	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
-	const int kept = reduce_manifold(scratch, nscratch, cap);
-	for (int i = 0; i < kept; ++i)
-		out[i] = scratch[i];
+	const int kept = keep_manifold(out, max_out, scratch, nscratch);
 	if (flip)
 		flip_manifold_normals(out, kept);
 	return kept;
