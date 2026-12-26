@@ -447,7 +447,6 @@ void trace_inverted_convex(collision<T, Q> & col,
 	add(tmp.origin, lp_delta);
 	add(tmp.origin, sh2_offset);
 	collision<T, Q> icol;
-	icol.time = tr::one();
 	trace_convex_solid(icol, tmp, inflated_cs, epsilon);
 	if (icol.time < tr::one()) {
 		col.time = icol.time;
