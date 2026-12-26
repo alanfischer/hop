@@ -981,8 +981,7 @@ private:
 	                                                   const contact_point<T> * pts,
 	                                                   int count,
 	                                                   const vec3<T> & swept_center,
-	                                                   T impact_speed,
-	                                                   int tick);
+	                                                   T impact_speed);
 	// Find an existing cache slot for (s, partner) or nullptr.
 	// The first slot `s` holds for `partner`, whichever surface.
 	typename solid<T, Q>::touch * find_touch(solid<T, Q> * s, solid<T, Q> * partner);
@@ -2107,7 +2106,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				cp.normal.set(pair_normal);
 				cp.separation = separation;
 				cp.id = 0;  // the swept path has one contact per partner; no feature to name
-				auto * slot = add_or_refresh_manifold(0, solid_ptr, hit_solid, &cp, 1, c.point, impact_speed, current_tick_);
+				auto * slot = add_or_refresh_manifold(0, solid_ptr, hit_solid, &cp, 1, c.point, impact_speed);
 				sub(slot->offset, old_pos, hit_solid->position_);
 				// Wake the partner if it was sleeping — pass B needs it
 				// participating in the solver to redistribute force properly. On the
@@ -2589,8 +2588,8 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		// ext_dv_unearned_ stays 1 on this path: it discovers contacts without moving, so
 		// none of the tick's external increment has been earned by travel.
 		auto * refreshed = add_or_refresh_manifold(surface, solid_ptr, partner, manifold, manifold_count,
-		                                           col.point, impact_speed, current_tick_);
-		if (refreshed && manifold_is_shared)
+		                                           col.point, impact_speed);
+		if (manifold_is_shared) // never null: a slot is always found, appended or evicted
 			refreshed->manifold_tick = current_tick_;
 
 		// Wake a real sleeping partner so it participates in the solve (the world
@@ -3450,7 +3449,8 @@ uint32_t simulator<T, Q>::surface_key(solid<T, Q> * s, solid<T, Q> * partner, co
 template <typename T, typename Q>
 typename solid<T, Q>::touch * simulator<T, Q>::add_or_refresh_manifold(
     uint32_t surface, solid<T, Q> * s, solid<T, Q> * partner, const contact_point<T> * pts, int count,
-    const vec3<T> & swept_center, T impact_speed, int tick) {
+    const vec3<T> & swept_center, T impact_speed) {
+	const int tick = current_tick_;
 	const T zero_val {};
 	if (count > max_manifold_points)
 		count = max_manifold_points;
