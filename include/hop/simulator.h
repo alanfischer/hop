@@ -1797,11 +1797,9 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	vec3<T> new_pos;
 	vec3<T> vel;
 	vec3<T> temp;
-	vec3<T> t;
 	vec3<T> left_over;
 	vec3<T> dx1, dx2, dv1, dv2;
 	segment<T> path;
-	T cor {}, impulse {}, one_over_mass {}, one_over_hit_mass {};
 	int loop = 0;
 	solid<T, Q> * hit_solid = nullptr;
 	collision<T, Q> c;
