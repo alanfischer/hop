@@ -175,7 +175,6 @@ public:
 	vec3<T> get_position(uint8_t i) const { return { px_[i], py_[i], pz_[i] }; }
 	vec3<T> get_velocity(uint8_t i) const { return { vx_[i], vy_[i], vz_[i] }; }
 	rounded_box<T> get_shape(uint8_t i) const { return { vec3<T>(hx_[i], hy_[i], hz_[i]), r_[i] }; }
-	[[deprecated("use get_shape")]] rounded_box<T> get_collider(uint8_t i) const { return get_shape(i); }
 	void set_position(uint8_t i, const vec3<T> & p) {
 		accel_valid_ = false;
 		px_[i] = p.x;
