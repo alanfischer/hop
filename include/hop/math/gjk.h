@@ -4,8 +4,11 @@
 #include <hop/math/vec3.h>
 #include <hop/scalar_traits.h>
 
-// GJK closest-point distance + conservative-advancement sweep, used by the
-// shape-vs-convex_solid collision pairs (wired up in collide.h).
+// GJK closest-point distance + conservative-advancement sweep. GJK gives the
+// edge and vertex contacts of a sphere or capsule against a convex_solid
+// (trace_pair_gjk in collide.h, where a box and a convex face take analytic
+// closest points instead); conservative_advance also drives collide.h's CSO
+// sweep and the triangle sweeps.
 //
 // The plane-inflation path (build_convex_box_minkowski + trace_convex_solid)
 // is exact on faces but reports a *face* normal at every contact, and inflating

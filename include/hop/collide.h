@@ -16,8 +16,14 @@
 // editor tooling, query layers, or alternate broad phases). The simulator
 // composes these with its spatial collection and manager hooks.
 //
-// Two layers live here:
+// What lives here:
 //   - Shape-vs-segment primitives: trace_aa_box / sphere / capsule / convex.
+//   - Rounded×polytope sweeps (trace_pair_gjk): analytic closest points for a
+//     box or a convex face, GJK for a convex's edges and vertices.
+//   - Oriented polytope×polytope sweeps through a configuration-space obstacle
+//     (build_polytope_cso, sweep_cso, trace_pair_oriented_polytope).
+//   - Contact manifolds: clipping a resting pair into up to max_manifold_points
+//     points (manifold_for_solids and helpers).
 //   - Solid-pair dispatchers: test_segment / test_solid pick the right
 //     primitive for each shape pair and fold per-shape hits into `result`.
 //
@@ -62,8 +68,7 @@ void trace_aa_box(collision<T, Q> & c, const segment<T> & seg, const aa_box<T> &
 		// already leaving. Without it, riders in a rotating cockpit wedge into its walls
 		// and are lifted.
 		//
-		// A ZERO-length segment skips the test, so it costs point queries nothing --
-		// which is the only thing intersect_point ever needed from this branch.
+		// A ZERO-length segment (a point query) skips the test and is always reported.
 		// Set before the guard below: the flag says the segment BEGAN here, which is true
 		// whichever way it is now heading. After the guard it would mean "began here and I
 		// chose to report it", which is not what collision::started_inside documents and
@@ -666,7 +671,7 @@ inline void rounded_contact_point(const solid<T, Q> * s, const shape<T, Q> * sh,
 
 // Core (radius-excluded) support point of a primitive shape in its OWN local
 // frame. Sphere/capsule contribute only their skeleton (point/segment); their
-// radius is handled by gjk_sweep as a combined margin. Shape-type dispatch that
+// radius is added back as conservative_advance's combined_radius. Shape-type dispatch that
 // keeps math/gjk.h shape-agnostic.
 template <typename T, typename Q>
 inline void gjk_local_support(vec3<T> & out, const shape<T, Q> * sh, const vec3<T> & dir) {
@@ -741,21 +746,6 @@ inline bool gjk_eligible_pair(shape_type a, shape_type b) {
 	return (is_rounded_shape(a) && is_polytope_shape(b)) || (is_polytope_shape(a) && is_rounded_shape(b));
 }
 
-// GJK closest-point sweep for a rounded-shape (sphere / capsule) vs polytope
-// (convex_solid or box) pair. Replaces the plane-inflation / AABB-expansion path
-// with a vertex-based conservative advancement: correct edge/vertex contact
-// normals (so a capsule rides up a thin ledge instead of hitting a fabricated
-// vertical wall) and bounded (an ill-formed or unbounded plane set can't
-// phantom-block, since the support function uses the finite vertex hull). A=s1
-// sweeps by seg.direction; B=s2 is static. Fills `col` (col.point is s1's
-// reference position at impact, matching the rest of test_solid) and returns
-// true. Returns false on deep core penetration, so the caller falls back to the
-// robust inflate/AABB path for recovery.
-//
-// test_solid dispatches here once, for the pairs gjk_eligible_pair() selects
-// (one rounded shape, one polytope). On a false return the caller's per-pair
-// fallback chain runs the cheap plane-inflation / AABB path; the `use_gjk` flag
-// on test_solid forces that path globally.
 // Analytic core closest point between a rounded shape (sphere center / capsule
 // spine) and an oriented box, in the form conservative_advance's closest functor
 // wants: `dist` is the core separation, `n` the unit axis outward from the box
@@ -1023,6 +1013,15 @@ HOP_FORCE_INLINE void fill_from_sweep(collision<T, Q> & col, const segment<T> & 
 	}
 }
 
+// Swept trace for a rounded-shape (sphere / capsule) vs polytope (box or convex_solid)
+// pair: conservative advancement on the closest points of the two cores, which gives
+// true edge/vertex contact normals (a capsule rides up a thin ledge instead of hitting
+// a fabricated vertical wall). A box's closest point is analytic everywhere; a
+// convex's is analytic on a face and GJK on its edges and vertices (see below). A=s1
+// sweeps by seg.direction; B=s2 is static. Fills `col` (col.point is s1's reference
+// position at impact, matching the rest of test_solid) and returns true. Returns false
+// on deep core penetration, so the caller falls back to the plane-inflation / AABB
+// path for recovery; the `use_gjk` flag on test_solid forces that path globally.
 template <typename T, typename Q>
 inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
                                   solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
@@ -2886,10 +2885,10 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				take(out, sh2->get_traceable()->trace_solid(out, 1 + room, s1, tr_origin, R, seg, margin, query), room > 0);
 				modify_scope = true;
 			}
-			// Accurate GJK for the rounded×polytope pairs (one decision, not a guard
-			// pasted into each branch). trace_pair_gjk is shape-agnostic — it reads
-			// both shapes via the support functions — so the eligible set is named
-			// once here. It declines (returns false) on deep core penetration, and
+			// Accurate sweep for the rounded×polytope pairs (one decision, not a guard
+			// pasted into each branch). trace_pair_gjk handles every pair
+			// gjk_eligible_pair names, so the eligible set is named once here.
+			// It declines (returns false) on deep core penetration, and
 			// is skipped when narrowphase is set cheap; either way we fall through to
 			// the per-pair fallback chain below.
 			else if (use_gjk && gjk_eligible_pair(sh1->get_type(), sh2->get_type())
