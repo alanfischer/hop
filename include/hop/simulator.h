@@ -1795,16 +1795,15 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 
 	old_pos.set(solid_ptr->position_);
 
-	// Integration
+	// Integration. Every integrator's first stage is the same Euler step from old_pos.
+	integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 	if (config_.integrator == integrator_type::euler) {
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		mul(new_pos, dx1, dt);
 		add(new_pos, old_pos);
 		mul(vel, dv1, dt);
 		add(vel, solid_ptr->velocity_);
 	} else if (config_.integrator == integrator_type::improved) {
 		T hdt = dt / two;
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, dt, dx2, dv2);
@@ -1823,7 +1822,6 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		}
 		const T qdt = heun_qdt_;
 		const T ttdt = heun_ttdt_;
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, ttdt, dx2, dv2);
@@ -1838,7 +1836,6 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	} else if (config_.integrator == integrator_type::runge_kutta) {
 		T hdt = dt / two;
 		T sdt = dt / tr::from_int(6);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, hdt, dx2, dv2);
