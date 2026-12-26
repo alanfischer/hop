@@ -1314,9 +1314,7 @@ private:
 		vec3<T> v_bias;              // angular surface-velocity bias added to (v_b - v_a): ω_b×r_b - ω_a×r_a (kinematic carry; zero when neither body spins)
 		T accum_n {};                // accumulated normal impulse magnitude (>= 0)
 		vec3<T> accum_t;             // accumulated friction impulse (a-side convention)
-		T impact_speed {};           // approach speed at TOI, for restitution
 		T separation {};             // signed gap along normal (0 touching, <0 penetrating); for the speculative target
-		T vn0 {};                    // relative normal velocity entering the solve, before the warm start
 		T cor {};                    // combined restitution
 		T mu_s {};                   // combined static friction (cone limit while sticking)
 		T mu_d {};                   // combined dynamic friction (cone limit while sliding)
@@ -1519,7 +1517,6 @@ private:
 	// impulse clamp is per-iteration, so there is nothing to carry across ticks, and
 	// hop bodies already hold last tick's impulses in their velocity.
 	struct joint_row {
-		constraint<T, Q> * c = nullptr;
 		solid<T, Q> * a = nullptr;
 		solid<T, Q> * b = nullptr;      // null when the far end is a fixed world point
 		int index_a {};
@@ -3602,7 +3599,6 @@ void simulator<T, Q>::build_joint_rows(int nsolids, T dt) {
 			continue;
 
 		joint_row r;
-		r.c = c;
 		r.a = a;
 		r.b = b;
 		r.index_a = a->solver_body_index_;
@@ -4187,7 +4183,6 @@ void simulator<T, Q>::build_contact_pairs(int nsolids) {
 				} else {
 					p.accum_t.set(pt.accum_t);
 				}
-				p.impact_speed = src.impact_speed;  // per-partner: wake / callback gating only
 				p.separation = pt.separation;  // carried from the authoritative side's point (same as normal/impact)
 				// Combine the two bodies' coefficients of restitution. When the
 				// bodies' modes differ the higher-precedence one governs (larger
@@ -4355,7 +4350,7 @@ void simulator<T, Q>::prepare_contact_pairs(T dt) {
 	for (auto & p : contact_pairs_) {
 		vec3<T> vrel0;
 		contact_point_vrel(p, vrel0);
-		p.vn0 = dot(vrel0, p.normal);
+		const T vn0 = dot(vrel0, p.normal);
 		// Restitution is paid on the speed the bodies were ALREADY closing at, not on
 		// the speed this tick's gravity just handed them. Pass A integrates v += a·dt
 		// before the solve, so vn0 arrives g·dt hotter than the approach really was, and
@@ -4376,7 +4371,7 @@ void simulator<T, Q>::prepare_contact_pairs(T dt) {
 		mul(dv_ext, p.b->ext_dv_, p.b->ext_dv_unearned_);
 		mul(dv_a, p.a->ext_dv_, p.a->ext_dv_unearned_);
 		sub(dv_ext, dv_a); // same b − a convention as vrel
-		const T vn_rest = p.vn0 - dot(dv_ext, p.normal);
+		const T vn_rest = vn0 - dot(dv_ext, p.normal);
 		// Restitution target and the λ mass-scale are constant across all GS
 		// sweeps for this pair, so derive them once here rather than per
 		// iteration in the hot loop below.
