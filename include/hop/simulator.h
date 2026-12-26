@@ -165,8 +165,7 @@ public:
 	// Takes effect from the next update. Counts are clamped to their valid range. A new
 	// gravity wakes every body, so none sleeps on through it.
 	void set_config(const simulator_config<T, Q> & config) {
-		const bool new_gravity = !(config.gravity.x == config_.gravity.x && config.gravity.y == config_.gravity.y &&
-		                           config.gravity.z == config_.gravity.z);
+		const bool new_gravity = config.gravity != config_.gravity;
 		config_ = config;
 		if (new_gravity)
 			for (auto & s : solids_)
@@ -197,7 +196,7 @@ public:
 	manager<T, Q> * get_manager() const { return manager_; }
 
 	// Solid management
-	void add_solid(std::shared_ptr<solid<T, Q>> s) {
+	void add_solid(solid_ptr s) {
 		for (auto & existing : solids_) {
 			if (existing == s)
 				return;
@@ -217,7 +216,7 @@ public:
 			manager_->solid_added(s.get());
 	}
 
-	void remove_solid(std::shared_ptr<solid<T, Q>> s) {
+	void remove_solid(solid_ptr s) {
 		// Purge any cached references to this solid from every other body's
 		// contact cache so the solver doesn't dereference a dead partner.
 		auto * dead = s.get();
@@ -265,7 +264,7 @@ public:
 		solids_.erase(std::remove(solids_.begin(), solids_.end(), s), solids_.end());
 	}
 
-	const std::vector<std::shared_ptr<solid<T, Q>>> & get_solids() const { return solids_; }
+	const std::vector<solid_ptr> & get_solids() const { return solids_; }
 
 	// The level, as hop::lite::simulator::set_traceable gives it: static geometry, here a static solid
 	// holding it (make_traceable), with a lite body's surface. Traces name it traceable_solid().
@@ -433,7 +432,7 @@ public:
 	// Order is a CONTRACT for one thing: joint projection walks constraints as they were
 	// added, so a chain must be added parent-before-child (which a ragdoll builder does
 	// anyway). Tail-first still bounds every joint, but repairs one joint per tick.
-	void add_constraint(typename constraint<T, Q>::ptr c) {
+	void add_constraint(constraint_ptr c) {
 		for (auto & existing : constraints_) {
 			if (existing == c)
 				return;
@@ -442,13 +441,13 @@ public:
 		c->internal_set_simulator(this);
 	}
 
-	void remove_constraint(typename constraint<T, Q>::ptr c) {
+	void remove_constraint(constraint_ptr c) {
 		c->internal_set_simulator(nullptr);
 		constraints_.erase(std::remove(constraints_.begin(), constraints_.end(), c), constraints_.end());
 	}
 
 	// In the order they were added (see add_constraint).
-	const std::vector<typename constraint<T, Q>::ptr> & get_constraints() const { return constraints_; }
+	const std::vector<constraint_ptr> & get_constraints() const { return constraints_; }
 
 	// Triggers and hits, as hop::lite::simulator's.
 
@@ -515,18 +514,18 @@ public:
 			return s;
 		};
 
-		// Pass A: integrate every body, dispatching on its contact mode. A
+		// The integrate pass: integrate every body, dispatching on its contact mode. A
 		// sweep_slide body resolves and commits its position now (integrate -> sweep
 		// -> snap -> slide); a speculative body integrates velocity and discovers
 		// contacts at its frame-start position without moving — its position is
-		// committed in Pass B. `any_speculative` records whether the NGS position
+		// committed in the commit pass. `any_speculative` records whether the NGS position
 		// pass and shock propagation have work to do; a scene with no speculative
 		// body skips both.
 		bool any_speculative = false;
 		// Each integration path accumulates into ext_dv_ (the angular-CCD loop below
 		// calls update_solid several times), so it starts the tick at zero — and for
 		// every body BEFORE any of them integrates, not one at a time as each comes up.
-		// Pass A's wake test reads a partner's ext_dv_ to take this tick's gravity back
+		// The integrate pass's wake test reads a partner's ext_dv_ to take this tick's gravity back
 		// out of the approach. A partner later in the order hasn't integrated yet: its
 		// velocity_ is last tick's solved one, so its share of the increment is zero.
 		// Reset lazily, it still held last tick's g·dt, which cancelled the caller's own,
@@ -617,19 +616,19 @@ public:
 			// Remove residual penetration the velocity solve leaves under load as a
 			// pseudo-position correction (no velocity change → no energy added). Acts
 			// on speculative bodies only — sweep_slide bodies placed themselves in
-			// Pass A — so a speculative body takes the whole correction against a
+			// the integrate pass — so a speculative body takes the whole correction against a
 			// sweep_slide partner. commit_solid folds the correction into the move.
 			correct_positions();
 		}
 		// ...and then the one thing that pass cannot do: close a joint whose ends are both
-		// held. Outside the any_speculative gate on purpose — Pass A skips sleeping bodies,
+		// held. Outside the any_speculative gate on purpose — the integrate pass skips sleeping bodies,
 		// so an all-asleep scene never sets the flag, and waking a rig that went quiet
 		// stretched is the one useful thing to do there. Nothing is written in that case:
 		// a body that can take a correction is a body that integrated.
 		project_joints();
 		if (any_speculative) {
-			// Pass B: commit each speculative body's position; sweep_slide bodies
-			// already committed (and ran post_update) in Pass A.
+			// The commit pass: commit each speculative body's position; sweep_slide bodies
+			// already committed (and ran post_update) in the integrate pass.
 			for (size_t ii = 0; ii < num; ++ii) {
 				solid<T, Q> * s = select(ii);
 				if (!s || !s->uses_speculative_solve()) continue;
@@ -653,31 +652,31 @@ private:
 	// is recorded, adding increments and motion no single sub-step's fraction accounts
 	// for; crediting there injects energy (float grows unboundedly, 2.5x over 425 bounces).
 	// Those bodies leave the share at 1 and pay the full, conservative subtraction.
-	// Crediting them properly needs Pass A to accumulate the earned increment itself.
-	void update_solid(solid<T, Q> * solid_ptr, T dt, bool whole_tick = true);
-	// Speculative path (contact_mode::speculative). Pass A integrates velocity and
-	// discovers contacts without moving the body; Pass B commits the position from
+	// Crediting them properly needs the integrate pass to accumulate the earned increment itself.
+	void update_solid(solid<T, Q> * body, T dt, bool whole_tick = true);
+	// Speculative path (contact_mode::speculative). The integrate pass integrates velocity and
+	// discovers contacts without moving the body; the commit pass commits the position from
 	// the solved velocity and handles deactivation.
-	void integrate_and_discover(solid<T, Q> * solid_ptr, T dt);
-	void commit_solid(solid<T, Q> * solid_ptr, T dt);
+	void integrate_and_discover(solid<T, Q> * body, T dt);
+	void commit_solid(solid<T, Q> * body, T dt);
 	// Dynamic rotation step: integrate angular_velocity from torque/inertia and
 	// orientation from angular_velocity. Exact no-op for the default body
-	// (inv_inertia == 0). Called in Pass A by both contact modes, after the linear
+	// (inv_inertia == 0). Called in the integrate pass by both contact modes, after the linear
 	// integration.
-	void integrate_angular(solid<T, Q> * solid_ptr, T dt);
-	// Pass A tail shared by update_solid and integrate_and_discover: cap and store the
+	void integrate_angular(solid<T, Q> * body, T dt);
+	// The integrate pass's tail, shared by update_solid and integrate_and_discover: cap and store the
 	// integrated velocity v (capped in place), record what external acceleration added
 	// (measured after the cap, so it is the real change; solve_contacts subtracts it
 	// back out of its restitution target), then spin the body and refresh its
 	// world_bound_ and manager entry so the broad phase that follows sees the new pose.
-	HOP_FORCE_INLINE void store_integrated_velocity(solid<T, Q> * solid_ptr, vec3<T> & v, T dt) {
+	HOP_FORCE_INLINE void store_integrated_velocity(solid<T, Q> * body, vec3<T> & v, T dt) {
 		cap_vec3(v, config_.max_velocity_component);
-		accumulate_ext_dv(solid_ptr, v);
-		solid_ptr->velocity_.set(v);
-		solid_ptr->clear_force();
-		integrate_angular(solid_ptr, dt);
+		accumulate_ext_dv(body, v);
+		body->velocity_.set(v);
+		body->clear_force();
+		integrate_angular(body, dt);
 		if (manager_)
-			manager_->intra_update(solid_ptr, dt);
+			manager_->intra_update(body, dt);
 	}
 	// Iterative non-linear Gauss–Seidel position solver (speculative pipeline):
 	// removes residual penetration as a pseudo-position correction, re-deriving
@@ -693,7 +692,7 @@ private:
 	// Shared deactivation/sleep logic: given the body's about-to-be-committed
 	// position, decide whether it qualifies to sleep this tick. Used by both the
 	// default and speculative pipelines.
-	void try_deactivate(solid<T, Q> * solid_ptr, const vec3<T> & new_pos, T dt);
+	void try_deactivate(solid<T, Q> * body, const vec3<T> & new_pos, T dt);
 	bool joints_allow_sleep(const solid<T, Q> * s) const;
 	void sleep_with_partners(solid<T, Q> * s);
 
@@ -1064,9 +1063,9 @@ private:
 	hit_callback hit_cb_ = nullptr; // set_hit_callback's
 	void * hit_user_ = nullptr;
 	std::vector<trigger_zone> zones_; // the solids with trigger_ set
-	std::vector<std::shared_ptr<solid<T, Q>>> solids_;
+	std::vector<solid_ptr> solids_;
 	solid_ptr traceable_solid_; // set_traceable's
-	std::vector<typename constraint<T, Q>::ptr> constraints_;
+	std::vector<constraint_ptr> constraints_;
 	std::vector<solid<T, Q> *> spacial_collection_;
 	int num_spacial_collection_ = 0;
 
@@ -1102,35 +1101,35 @@ private:
 		return amount;
 	}
 
-	// Speculative commit: move `solid_ptr` from `from` toward `to` against immovable
+	// Speculative commit: move `body` from `from` toward `to` against immovable
 	// solids and the manager's static geometry only, sliding along what it meets the
 	// way sweep_slide does, and remove the velocity into each surface it is stopped by.
 	// A surface the body starts inside is the position pass's to push it out of, so it
 	// does not stop the move — the move just may not go deeper into it. Dynamic
 	// partners are the solve's business, not this clamp's. `to` comes back as the
 	// committed position.
-	void clamp_to_static(solid<T, Q> * solid_ptr, const vec3<T> & from, vec3<T> & to) {
+	void clamp_to_static(solid<T, Q> * body, const vec3<T> & from, vec3<T> & to) {
 		const T zero = T {};
 		const T one = tr::one();
 		vec3<T> rem;
 		sub(rem, to, from);
 		// One gather covers every sub-sweep: sliding only shortens the remaining move.
-		aa_box<T> box(solid_ptr->world_bound_);
-		sub(box, solid_ptr->position_);
+		aa_box<T> box(body->world_bound_);
+		sub(box, body->position_);
 		add(box, from);
 		const T m = tr::max_val(tr::abs(rem.x), tr::max_val(tr::abs(rem.y), tr::abs(rem.z))) + config_.epsilon;
 		grow(box, m);
 		num_spacial_collection_ =
 		    find_anchors_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
-		const int bits = solid_ptr->collide_with_scope_;
+		const int bits = body->collide_with_scope_;
 		const trace_query query {bits};
 
 		auto stop_into = [&](const vec3<T> & n) { // remove the velocity into n
-			const T vn = dot(solid_ptr->velocity_, n);
+			const T vn = dot(body->velocity_, n);
 			if (vn < zero) {
 				vec3<T> cut;
 				mul(cut, n, vn);
-				sub(solid_ptr->velocity_, cut);
+				sub(body->velocity_, cut);
 			}
 		};
 		// Every plane met so far; the remaining move is clipped against all of them, and
@@ -1180,18 +1179,18 @@ private:
 			};
 			for (int i = 0; i < num_spacial_collection_ && !blocked; ++i) {
 				solid<T, Q> * s2 = spacial_collection_[i];
-				if (s2 == solid_ptr || s2->inv_mass_ > zero || (bits & s2->collision_scope_) == 0)
+				if (s2 == body || s2->inv_mass_ > zero || (bits & s2->collision_scope_) == 0)
 					continue;
-				if (!solid_ptr->should_collide(s2) || !s2->should_collide(solid_ptr))
+				if (!body->should_collide(s2) || !s2->should_collide(body))
 					continue;
 				col.reset();
 				col.time = one;
-				test_solid(col, solid_ptr, path, s2, query);
+				test_solid(col, body, path, s2, query);
 				consider(col);
 			}
 			if (manager_ && !blocked) {
 				col.reset();
-				manager_->trace_solid(&col, 1, solid_ptr, path, query, zero);
+				manager_->trace_solid(&col, 1, body, path, query, zero);
 				consider(col);
 			}
 			if (blocked) {
@@ -1277,7 +1276,7 @@ private:
 	// external static geometry with no owning solid.
 	solid<T, Q> static_world_;
 
-	// Pass B (post-integration contact solver) working set. The pair list is
+	// Contact-solve (solve_contacts) working set. The pair list is
 	// rebuilt every tick from the union of all active solids' touch caches,
 	// canonicalized so each (a,b) appears once with a < b. Allocations amortize
 	// after the first tick since the vector is cleared, not destroyed.
@@ -1324,7 +1323,7 @@ private:
 		bool b_asleep = false;
 		// Rows this contact was split into: the authoritative slot's point_count, the
 		// same for every row of one manifold. Read by the shock phase — see the walk
-		// for why it wants single-point contacts. Capped at max_manifold_points (8),
+		// for why it wants single-point contacts. At most max_manifold_points (4 by default, 8 at most),
 		// and placed here so it lands in the flags' existing padding.
 		uint8_t manifold_rows = 1;
 		vec3<T> r_a, r_b;            // contact point − body position (impact lever arm)
@@ -1488,7 +1487,7 @@ private:
 		bool free = false;          // awake and speculative: takes correction
 	};
 	std::vector<position_body> position_bodies_;
-	// Pass-B rigid-joint working set, rebuilt each tick from constraints_.
+	// Contact-solve rigid-joint working set, rebuilt each tick from constraints_.
 	// A row is a ball-socket between two anchors: all 3 DOF, no accumulator — the
 	// impulse clamp is per-iteration, so there is nothing to carry across ticks, and
 	// hop bodies already hold last tick's impulses in their velocity.
@@ -1675,15 +1674,14 @@ inline void sync_friction_rows(Pair & p) {
 // Integrate angular velocity (Euler's equation, body frame) and orientation
 // (exponential step, world frame). Exact no-op when inv_inertia == 0 (the default)
 // or when global angular integration is off.
-template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<T, Q> * solid_ptr, T dt) {
-	using tr = scalar_traits<T>;
-	if (!config_.angular_integration || !solid_ptr->rotates_dynamically())
+template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<T, Q> * body, T dt) {
+	if (!config_.angular_integration || !body->rotates_dynamically())
 		return;
 
 	// Off-center constraint anchors torque the body via their lever arm.
 	// Added to torque_ here (once per step) alongside any game-applied torque, then
 	// consumed below. Center anchors contribute zero, so this is inert without them.
-	accumulate_constraint_torque(solid_ptr);
+	accumulate_constraint_torque(body);
 
 	// Euler's equation in the body frame, where the principal-axis inertia is
 	// diagonal: ω̇_b = I⁻¹·(τ_b − ω_b × (I·ω_b)). ω is stored world-frame (matching
@@ -1694,12 +1692,12 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// resolution. Inertias and torque stay in T; their products with a spin round once
 	// into Q.
 	using qtr = scalar_traits<Q>;
-	const mat3<Q> & R = solid_ptr->orientation_;
+	const mat3<Q> & R = body->orientation_;
 	const Q qdt = scalar_cast<Q>(dt);
-	const vec3<T> & I = solid_ptr->inertia_;
-	const vec3<T> & inv_I = solid_ptr->inv_inertia_;
+	const vec3<T> & I = body->inertia_;
+	const vec3<T> & inv_I = body->inv_inertia_;
 	vec3<Q> wb;
-	mul_transposed(wb, R, solid_ptr->angular_velocity_);
+	mul_transposed(wb, R, body->angular_velocity_);
 
 	// The two halves are stepped apart because they answer to different invariants.
 	//
@@ -1727,9 +1725,9 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// Applied torque is the half that genuinely changes energy, so it is added after
 	// the projection rather than through it. (None, the usual case without off-center
 	// anchors, would only add a zero.)
-	if (solid_ptr->torque_ != vec3<T>()) {
+	if (body->torque_ != vec3<T>()) {
 		vec3<T> tb;
-		mul_transposed(tb, R, solid_ptr->torque_);
+		mul_transposed(tb, R, body->torque_);
 		vec3<Q> dwt;
 		mul_as(dwt, inv_I, tb); // I⁻¹·τ
 		mul(dwt, qdt);
@@ -1742,8 +1740,8 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	// into it: that projection restores an energy invariant exactly, and this removes
 	// energy on purpose. Writing angular_velocity_ below is a plain member write, so a
 	// body damped down to a standstill still accumulates deactivation ticks.
-	if (solid_ptr->coefficient_of_angular_damping_ > T {}) {
-		const T fade = tr::one() - solid_ptr->coefficient_of_angular_damping_ * dt;
+	if (body->coefficient_of_angular_damping_ > T {}) {
+		const T fade = tr::one() - body->coefficient_of_angular_damping_ * dt;
 		if (fade > T {})
 			mul(wb, scalar_cast<Q>(fade));
 		else
@@ -1754,7 +1752,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	mul(w, R, wb);
 	if (config_.max_angular_velocity_component > Q {})
 		cap_vec3(w, config_.max_angular_velocity_component);
-	solid_ptr->angular_velocity_.set(w);
+	body->angular_velocity_.set(w);
 
 	// Exponential orientation step (drift-free for constant ω): q ← dq · q, with dq
 	// built from the world-frame axis/angle. set_orientation_from_quat renormalizes,
@@ -1766,14 +1764,14 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 		quat<Q> dq;
 		set_quat_from_axis_angle(dq, unit_as<Q>(w, speed), mul_as<Q>(speed, dt));
 		quat<Q> q;
-		mul(q, dq, solid_ptr->orientation_q_);
+		mul(q, dq, body->orientation_q_);
 		normalize(q);
-		solid_ptr->set_orientation_from_quat(q);
+		body->set_orientation_from_quat(q);
 	}
-	solid_ptr->clear_torque();
+	body->clear_torque();
 }
 
-template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q> * solid_ptr, T dt, bool whole_tick) {
+template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q> * body, T dt, bool whole_tick) {
 	vec3<T> old_pos;
 	vec3<T> new_pos;
 	vec3<T> vel;
@@ -1790,26 +1788,26 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	const T two = tr::two();
 	const T three = tr::three();
 
-	old_pos.set(solid_ptr->position_);
+	old_pos.set(body->position_);
 
 	// Integration. Every integrator's first stage is the same Euler step from old_pos.
-	integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
+	integration_step(body, old_pos, body->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 	if (config_.integrator == integrator_type::euler) {
 		mul(new_pos, dx1, dt);
 		add(new_pos, old_pos);
 		mul(vel, dv1, dt);
-		add(vel, solid_ptr->velocity_);
+		add(vel, body->velocity_);
 	} else if (config_.integrator == integrator_type::improved) {
 		T hdt = dt / two;
 		new_pos.set(dx1);
 		vel.set(dv1);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, dt, dx2, dv2);
+		integration_step(body, old_pos, body->velocity_, dx1, dv1, dt, dx2, dv2);
 		add(new_pos, dx2);
 		mul(new_pos, hdt);
 		add(new_pos, old_pos);
 		add(vel, dv2);
 		mul(vel, hdt);
-		add(vel, solid_ptr->velocity_);
+		add(vel, body->velocity_);
 	} else if (config_.integrator == integrator_type::heun) {
 		if (dt != heun_dt_) {
 			// Every body steps by the same dt: divide once, not once a body.
@@ -1821,7 +1819,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		const T ttdt = heun_ttdt_;
 		new_pos.set(dx1);
 		vel.set(dv1);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, ttdt, dx2, dv2);
+		integration_step(body, old_pos, body->velocity_, dx1, dv1, ttdt, dx2, dv2);
 		mul(dx2, three);
 		add(new_pos, dx2);
 		mul(new_pos, qdt);
@@ -1829,32 +1827,32 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		mul(dv2, three);
 		add(vel, dv2);
 		mul(vel, qdt);
-		add(vel, solid_ptr->velocity_);
+		add(vel, body->velocity_);
 	} else if (config_.integrator == integrator_type::runge_kutta) {
 		T hdt = dt / two;
 		T sdt = dt / tr::from_int(6);
 		new_pos.set(dx1);
 		vel.set(dv1);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, hdt, dx2, dv2);
+		integration_step(body, old_pos, body->velocity_, dx1, dv1, hdt, dx2, dv2);
 		mul(temp, dx2, two);
 		add(new_pos, temp);
 		mul(temp, dv2, two);
 		add(vel, temp);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx2, dv2, hdt, dx1, dv1);
+		integration_step(body, old_pos, body->velocity_, dx2, dv2, hdt, dx1, dv1);
 		mul(temp, dx1, two);
 		add(new_pos, temp);
 		mul(temp, dv1, two);
 		add(vel, temp);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, dt, dx2, dv2);
+		integration_step(body, old_pos, body->velocity_, dx1, dv1, dt, dx2, dv2);
 		add(new_pos, dx2);
 		mul(new_pos, sdt);
 		add(new_pos, old_pos);
 		add(vel, dv2);
 		mul(vel, sdt);
-		add(vel, solid_ptr->velocity_);
+		add(vel, body->velocity_);
 	}
 
-	store_integrated_velocity(solid_ptr, vel, dt);
+	store_integrated_velocity(body, vel, dt);
 
 	bool first = true;
 
@@ -1862,7 +1860,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	cap_vec3(new_pos, config_.max_position_component);
 
 	// Collect spacials
-	if (solid_ptr->collide_with_scope_ != 0) {
+	if (body->collide_with_scope_ != 0) {
 		sub(temp, new_pos, old_pos);
 		// Inflate by the motion's full magnitude, not its max axis component. The
 		// substep loop only ever shrinks the remaining motion (each slide projects
@@ -1882,7 +1880,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		const T ax = tr::abs(temp.x), ay = tr::abs(temp.y), az = tr::abs(temp.z);
 		const T top = ax > ay ? (ax > az ? ax : az) : (ay > az ? ay : az);
 		T m = (ax + ay + az + top) * tr::half() + config_.epsilon + config_.epsilon;
-		m += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
+		m += spin_broadphase_reach(body, dt); // cover a spinner's swept surface (0 if not spinning)
 
 		// Use the cached world AABB (world_bound_ = rotate_aabb(local_bound_,
 		// orientation_) + position_, refreshed on every move/reorient), centred on
@@ -1895,7 +1893,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		// a rotated edge, reaching √2·half past its AABB) would query a box too small to
 		// reach the geometry its oriented narrowphase collides against, and tunnel until
 		// it sank far enough for the un-rotated box to reach.
-		aa_box<T> box(solid_ptr->world_bound_);
+		aa_box<T> box(body->world_bound_);
 		grow(box, m);
 
 		num_spacial_collection_ =
@@ -1905,7 +1903,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	// Collision loop. Each iteration sweeps the body's integrated trajectory,
 	// snaps to the earliest TOI, refreshes the per-body touch cache (consumed
 	// later this tick by solve_contacts), and slides the leftover motion along
-	// the contact tangent. Velocities are *not* mutated here — pass B owns all
+	// the contact tangent. Velocities are *not* mutated here — the contact solve owns all
 	// contact-driven velocity changes, which is what lets a stack transmit
 	// force through all support contacts in a single tick.
 	//
@@ -1914,9 +1912,9 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	// zero its component along the contact normal, so a body in a 2- or
 	// 3-wall corner accumulates the constraints from every wall it has hit
 	// this tick and slides along their intersection rather than diving back
-	// into a previously-hit wall. solid_ptr->velocity_ is left untouched so
+	// into a previously-hit wall. body->velocity_ is left untouched so
 	// solve_contacts still sees the true pre-impact velocity for restitution.
-	vec3<T> slide_vel(solid_ptr->velocity_);
+	vec3<T> slide_vel(body->velocity_);
 	// Fraction of this call's path already behind us. Each trace below covers only the
 	// motion left after the previous contact, so c.time is a fraction of the remainder;
 	// composing it here keeps the recorded share a fraction of the whole tick.
@@ -1938,7 +1936,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		path.set_start_end(old_pos, new_pos);
 		const vec3<T> traced_from(old_pos), traced_to(new_pos);
 		bool partner_moved = false;
-		trace_solid_with_current_spacials(c, solid_ptr, path, trace_query {solid_ptr->collide_with_scope_},
+		trace_solid_with_current_spacials(c, body, path, trace_query {body->collide_with_scope_},
 		                                  config_.average_normals);
 
 		if (c.time < one) {
@@ -1951,28 +1949,22 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 			const vec3<T> & pair_normal = c.collider ? solid_trace_pair_normal_ : c.normal;
 			if (c.time == T {} && c.depth > T {}) {
 				// Penetration at frame start: separate along the contact normal by
-				// the full overlap depth. Against a dynamic partner the correction
-				// is split — but it must be applied to BOTH bodies here, in one
-				// shot, rather than each body pushing only itself by half during
-				// its own update. A self-only split is order dependent: the body
-				// updated second sees an already-reduced overlap and pushes less, so
-				// the pair's center of mass creeps toward whichever body updated
-				// first. Over a grid of contacts that fixed iteration order sums into
-				// a steady lateral drift (a settling pile sliding into one corner).
-				// Moving both bodies ±depth/2 is center-of-mass preserving and
-				// order-independent.
-				// Distribute the push-out by which bodies can actually move. An
-				// infinite-mass body must never be relocated by recovery, the mover
-				// included: a static floor pushing itself out of a resting oriented
-				// box sinks the whole world. Split half/half only when
-				// both are movable (center-of-mass preserving, order-independent);
-				// otherwise the single movable body takes the full correction.
-				const bool self_movable = !solid_ptr->has_infinite_mass();
-				const bool partner_movable = c.collider && !c.collider->has_infinite_mass() && c.collider->active_;
-				// Each movable body takes its share of the push-out: half each when both
-				// can move (center-of-mass preserving, order-independent), the full depth
-				// when only one can. An immovable side is simply skipped.
+				// the full overlap depth. Against a dynamic partner the correction is
+				// applied to BOTH bodies here, in one shot, rather than each body
+				// pushing only itself by half during its own update. A self-only split
+				// is order dependent: the body updated second sees an already-reduced
+				// overlap and pushes less, so the pair's center of mass creeps toward
+				// whichever body updated first. Over a grid of contacts that fixed
+				// iteration order sums into a steady lateral drift (a settling pile
+				// sliding into one corner).
 				//
+				// Each movable body takes its share: half each when both can move
+				// (center-of-mass preserving, order-independent), the full depth when
+				// only one can. An immovable side is skipped — an infinite-mass body is
+				// never relocated by recovery, the mover included: a static floor
+				// pushing itself out of a resting oriented box sinks the whole world.
+				const bool self_movable = !body->has_infinite_mass();
+				const bool partner_movable = c.collider && !c.collider->has_infinite_mass() && c.collider->active_;
 				// A share one side can't take goes to the other. A body wedged against a
 				// third one can't be pushed at all (its trace starts inside that one), and
 				// leaving its half undone only halved the overlap: the loop found it again,
@@ -1984,19 +1976,19 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				T self_done = tr::one();
 				T partner_done {};
 				if (self_movable)
-					self_done = traced_push(solid_ptr, old_pos, correction, false, c.collider);
+					self_done = traced_push(body, old_pos, correction, false, c.collider);
 				if (partner_movable) {
 					vec3<T> partner_pos(c.collider->position_);
 					vec3<T> back;
 					neg(back, correction);
 					if (self_done < tr::one())
 						mul(back, tr::two() - self_done); // its half, and what the mover left
-					partner_done = traced_push(c.collider, partner_pos, back, true, solid_ptr);
+					partner_done = traced_push(c.collider, partner_pos, back, true, body);
 					c.collider->set_position_direct(partner_pos);
 					if (self_movable && self_done == tr::one() && partner_done < tr::one()) {
 						vec3<T> rest;
 						mul(rest, correction, tr::one() - partner_done);
-						traced_push(solid_ptr, old_pos, rest, false, c.collider);
+						traced_push(body, old_pos, rest, false, c.collider);
 					}
 				}
 				partner_moved = partner_done > T {};
@@ -2006,30 +1998,30 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 			}
 			sub(left_over, new_pos, old_pos);
 			if (!zones_.empty())
-				touch_zones_at(solid_ptr, old_pos);
+				touch_zones_at(body, old_pos);
 
 			hit_solid = c.collider;
 
 			// Relative velocity at contact (self - partner), for callback reporting.
 			if (hit_solid) {
-				sub(c.velocity, solid_ptr->velocity_, hit_solid->velocity_);
+				sub(c.velocity, body->velocity_, hit_solid->velocity_);
 			} else {
-				c.velocity.set(solid_ptr->velocity_);
+				c.velocity.set(body->velocity_);
 			}
 			// Collision callback recording. Suppress on sustained contact
 			// (partner was already touched last tick) so callbacks fire on
 			// the impact, not on every refresh frame of a resting pile.
-			typename solid<T, Q>::touch * existing = hit_solid ? find_touch(solid_ptr, hit_solid) : nullptr;
+			typename solid<T, Q>::touch * existing = hit_solid ? find_touch(body, hit_solid) : nullptr;
 			bool sustained = (existing != nullptr && existing->last_tick == current_tick_ - 1);
 			if (!sustained)
-				record_collision(solid_ptr, c);
+				record_collision(body, c);
 
 			// Manager-driven custom response (e.g., destroy on impact). When
 			// the manager owns the response, the contact is not added to the
-			// solver's cache — pass B would otherwise apply a redundant impulse.
+			// solver's cache — the contact solve would otherwise apply a redundant impulse.
 			bool responded = false;
 			if (manager_) {
-				responded = manager_->collision_response(solid_ptr, old_pos, left_over, c);
+				responded = manager_->collision_response(body, old_pos, left_over, c);
 			}
 
 			if (hit_solid && !responded) {
@@ -2048,7 +2040,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				// one-contact case that matters. Only a call owning the whole tick can
 				// measure this — see the whole_tick contract on update_solid.
 				if (whole_tick && first_contact) {
-					solid_ptr->ext_dv_unearned_ = one - consumed;
+					body->ext_dv_unearned_ = one - consumed;
 					first_contact = false;
 				}
 				// The swept path resolves one contact at a time by construction — it
@@ -2060,9 +2052,9 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				cp.normal.set(pair_normal);
 				cp.separation = separation;
 				cp.id = 0;  // the swept path has one contact per partner; no feature to name
-				auto * slot = add_or_refresh_manifold(0, solid_ptr, hit_solid, &cp, 1, c.point);
+				auto * slot = add_or_refresh_manifold(0, body, hit_solid, &cp, 1, c.point);
 				sub(slot->offset, old_pos, hit_solid->position_);
-				// Wake the partner if it was sleeping — pass B needs it
+				// Wake the partner if it was sleeping — the contact solve needs it
 				// participating in the solver to redistribute force properly. On the
 				// approach the pair actually had: this tick's own gravity increment is
 				// not an impact, and it comes out before the clamp, not after (see the
@@ -2070,11 +2062,11 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				// An infinite-mass partner is not woken: nothing an impact does can move
 				// it, and awake it would run its own (empty) update every tick, tracing
 				// against whatever it touches. A static wall in a busy room never slept.
-				vec3<T> wake_dv(solid_ptr->ext_dv_);
+				vec3<T> wake_dv(body->ext_dv_);
 				sub(wake_dv, hit_solid->ext_dv_);
 				if (!hit_solid->has_infinite_mass() &&
-				    (hit_solid->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
-				    hit_solid->should_collide(solid_ptr) &&
+				    (hit_solid->collide_with_scope_ & body->collision_scope_) != 0 &&
+				    hit_solid->should_collide(body) &&
 				    dot(wake_dv, pair_normal) - dot(c.velocity, pair_normal) > config_.deactivate_speed) {
 					hit_solid->activate();
 				}
@@ -2163,7 +2155,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				// then reports as a start-overlap.
 				path.set_start_end(old_pos, new_pos);
 				collision<T, Q> nudge;
-				trace_solid_with_current_spacials(nudge, solid_ptr, path, trace_query {solid_ptr->collide_with_scope_}, false);
+				trace_solid_with_current_spacials(nudge, body, path, trace_query {body->collide_with_scope_}, false);
 				if (nudge.time < one)
 					new_pos.set(old_pos);
 				break;
@@ -2191,20 +2183,20 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		loop++;
 	}
 
-	try_deactivate(solid_ptr, new_pos, dt);
+	try_deactivate(body, new_pos, dt);
 
-	solid_ptr->set_position_direct(new_pos);
+	body->set_position_direct(new_pos);
 }
 
 // Deactivation/sleep decision, shared by update_solid and commit_solid.
-template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, Q> * solid_ptr, const vec3<T> & new_pos, T dt) {
-	if (config_.deactivate_count > 0 && solid_ptr->deactivate_count_ >= 0) {
+template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, Q> * body, const vec3<T> & new_pos, T dt) {
+	if (config_.deactivate_count > 0 && body->deactivate_count_ >= 0) {
 		// The motion this tick is what the rest test judges, not velocity_: the
 		// swept-collision snap can leave a residual velocity in a body whose
 		// position never drifts.
 		vec3<T> disp;
-		sub(disp, new_pos, solid_ptr->position_);
-		if (at_rest(solid_ptr, disp, solid_ptr->angular_velocity_, dt)) {
+		sub(disp, new_pos, body->position_);
+		if (at_rest(body, disp, body->angular_velocity_, dt)) {
 
 			// If gravity is non-zero, we only increment the deactivation count if
 			// we are actually supported by something (contact or constraint).
@@ -2214,13 +2206,13 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 			// sleep at once and needs no support. A driven one, such as a slow lift
 			// or a fan turning in place, must stay awake to keep moving: at_rest
 			// lets slow motion and kinematic spin through.
-			const bool fixture = solid_ptr->has_infinite_mass() && is_zero(solid_ptr->velocity_) &&
-			                     is_zero(solid_ptr->angular_velocity_);
+			const bool fixture = body->has_infinite_mass() && is_zero(body->velocity_) &&
+			                     is_zero(body->angular_velocity_);
 			bool supported = false;
 			if (is_zero(config_.gravity) || fixture) {
 				supported = true; // nothing to fall under, or nothing that can fall
 			} else {
-				for (int k = 0; k < solid_ptr->touch_count_; ++k) {
+				for (int k = 0; k < body->touch_count_; ++k) {
 					// Only a genuinely load-bearing contact counts as support, not
 					// mere proximity. Margin-shell discovery (speculative pipeline)
 					// records touches for neighbours up to speculative_margin away; without
@@ -2235,7 +2227,7 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 					// 0.001 is the same contact, but the gap test alone calls it thin air
 					// and the body never sleeps. Proximity touches carry no impulse, so
 					// this admits nothing the gap test was written to exclude.
-					const auto & slot = solid_ptr->touches_[k];
+					const auto & slot = body->touches_[k];
 					if (slot.last_tick != current_tick_)
 						continue;
 					// A body is supported if ANY point of a fresh slot is load-bearing.
@@ -2250,22 +2242,22 @@ template <typename T, typename Q> void simulator<T, Q>::try_deactivate(solid<T, 
 					if (supported)
 						break;
 				}
-				if (!supported && !solid_ptr->constraints_.empty()) {
-					supported = true; // existing code below will check if they are loaded
+				if (!supported && !body->constraints_.empty()) {
+					supported = true; // joints_allow_sleep checks whether they are loaded
 				}
 			}
 
 			if (supported) {
-				solid_ptr->deactivate_count_++;
+				body->deactivate_count_++;
 				// A fixture needn't wait out the count; see above.
-				const bool still_long_enough = solid_ptr->deactivate_count_ > config_.deactivate_count || fixture;
-				if (still_long_enough && joints_allow_sleep(solid_ptr))
-					sleep_with_partners(solid_ptr);
+				const bool still_long_enough = body->deactivate_count_ > config_.deactivate_count || fixture;
+				if (still_long_enough && joints_allow_sleep(body))
+					sleep_with_partners(body);
 			} else {
-				solid_ptr->deactivate_count_ = 0;
+				body->deactivate_count_ = 0;
 			}
 		} else {
-			solid_ptr->deactivate_count_ = 0;
+			body->deactivate_count_ = 0;
 		}
 	}
 }
@@ -2286,7 +2278,7 @@ template <typename T, typename Q> bool simulator<T, Q>::joints_allow_sleep(const
 		const solid<T, Q> * other = con->start_solid_.get() != s ? con->start_solid_.get() : con->end_solid_.get();
 		if (!other)
 			continue;
-		if (other->mass_ == solid<T, Q>::infinite_mass())
+		if (other->has_infinite_mass())
 			return false;
 		if (other->active_ && other->deactivate_count_ <= config_.deactivate_count)
 			return false;
@@ -2317,47 +2309,47 @@ template <typename T, typename Q> void simulator<T, Q>::sleep_with_partners(soli
 		b->deactivate();
 }
 
-// Speculative Pass A: integrate velocity (semi-implicit Euler) and discover
+// Speculative integrate pass: integrate velocity (semi-implicit Euler) and discover
 // contacts along the predicted motion WITHOUT moving the body. Each contact is
 // recorded in the touch cache with its signed gap (separation), which
 // solve_contacts' speculative target consumes. Covers solid-vs-solid contacts
 // found via the broad phase plus manager-injected external geometry (queried at
-// the end, recorded against the world anchor). Every contact passes through the
-// manager's collision_response hook, which can claim it (excluding it from the
-// solver) exactly as in update_solid.
-template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(solid<T, Q> * solid_ptr, T dt) {
+// the end, recorded against the world anchor). Each partner's primary contact
+// passes through the manager's collision_response hook, which can claim it
+// (excluding it from the solver) exactly as in update_solid.
+template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(solid<T, Q> * body, T dt) {
 	const T zero = T {};
 	const T one = tr::one();
 
 	// Reset this tick's NGS position correction (commit_solid folds it in for every
 	// body, so it must start at zero whether or not the body gets contacts).
-	solid_ptr->pos_correction_.reset();
-	solid_ptr->rot_correction_.reset();
-	solid_ptr->joint_shift_.reset();
+	body->pos_correction_.reset();
+	body->rot_correction_.reset();
+	body->joint_shift_.reset();
 
 	// Semi-implicit (symplectic) Euler: v += a(x, v)·dt, committed now; position
-	// is integrated in Pass B from the *solved* velocity. The high-order
+	// is integrated in the commit pass from the *solved* velocity. The high-order
 	// integrators (Heun/RK) target accurate ballistic free flight; a contact
 	// solver wants the symplectic step so the post-solve velocity is what moves
 	// the body.
 	vec3<T> accel;
-	update_acceleration(accel, solid_ptr, solid_ptr->position_, solid_ptr->velocity_);
-	vec3<T> v(solid_ptr->velocity_);
+	update_acceleration(accel, body, body->position_, body->velocity_);
+	vec3<T> v(body->velocity_);
 	vec3<T> dv;
 	mul(dv, accel, dt);
 	add(v, dv);
-	store_integrated_velocity(solid_ptr, v, dt);
+	store_integrated_velocity(body, v, dt);
 
-	if (solid_ptr->collide_with_scope_ == 0)
+	if (body->collide_with_scope_ == 0)
 		return;
 
 	// Predicted motion this frame (pre-solve), used only to aim the discovery
 	// sweep — the body is NOT moved here.
-	vec3<T> old_pos(solid_ptr->position_);
+	vec3<T> old_pos(body->position_);
 	cap_vec3(old_pos, config_.max_position_component);
 	vec3<T> delta;
 	mul(delta, v, dt);
-	solid_ptr->discovery_delta_ = delta;
+	body->discovery_delta_ = delta;
 
 	// Broad phase over the swept motion plus the speculative margin. Use the cached
 	// world AABB (already rotate_aabb(local_bound_, orientation_) + position_, and
@@ -2365,8 +2357,8 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	// the solid's orientation and underspans an oriented solid's true extent, missing
 	// contacts under its rotated faces.
 	T reach = tr::max_val(tr::abs(delta.x), tr::max_val(tr::abs(delta.y), tr::abs(delta.z))) + config_.speculative_margin + config_.epsilon;
-	reach += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
-	aa_box<T> box(solid_ptr->world_bound_);
+	reach += spin_broadphase_reach(body, dt); // cover a spinner's swept surface (0 if not spinning)
+	aa_box<T> box(body->world_bound_);
 	grow(box, reach);
 	num_spacial_collection_ =
 	    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
@@ -2381,7 +2373,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	segment<T> path;
 	path.set_start_end(old_pos, sweep_end);
 
-	const int bits = solid_ptr->collide_with_scope_;
+	const int bits = body->collide_with_scope_;
 	const trace_query query {bits};
 	collision<T, Q> col;
 	// This tick's manifold against the partner currently being tested. Regenerated per
@@ -2424,7 +2416,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		// the solver pair rows to partner points by ID. Levers stay per-side: each is
 		// measured from its own body's swept centre (see add_or_refresh_manifold).
 		if (worth_clipping && partner) {
-			const typename solid<T, Q>::touch * twin = find_touch(partner, solid_ptr, surface);
+			const typename solid<T, Q>::touch * twin = find_touch(partner, body, surface);
 			if (twin && twin->manifold_tick == current_tick_) {
 				manifold_count = twin->point_count;
 				for (int i = 0; i < manifold_count; ++i) {
@@ -2438,7 +2430,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		}
 		if (manifold_count == 0 && worth_clipping) {
 			manifold_count = hop::manifold_for_solids(manifold, max_manifold_points, col,
-			                                          solid_ptr, partner, config_.speculative_margin, config_.epsilon,
+			                                          body, partner, config_.speculative_margin, config_.epsilon,
 			                                          query);
 			// Only a clipped manifold may be mirrored: the fallback below carries this
 			// body's own closing distance, which means nothing to the partner.
@@ -2473,7 +2465,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	// static_world_ for manager geometry with no owning solid.
 	//
 	// collision_response mirrors the update_solid hook: when the manager
-	// claims the contact it is NOT recorded, so Pass B applies no impulse — the
+	// claims the contact it is NOT recorded, so the contact solve applies no impulse — the
 	// manager has taken responsibility and may mutate the solid's velocity/position
 	// directly. The `position` out-param is honored as a relocation (commit_solid
 	// integrates from it); `remainder` is the predicted motion this tick, which is
@@ -2493,25 +2485,25 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 
 		// Relative velocity at contact (self - partner), for callback + wake logic.
 		if (col.collider)
-			sub(col.velocity, solid_ptr->velocity_, col.collider->velocity_);
+			sub(col.velocity, body->velocity_, col.collider->velocity_);
 		else
-			col.velocity.set(solid_ptr->velocity_);
+			col.velocity.set(body->velocity_);
 
 		// Callback recording, suppressed on sustained contact (as update_solid).
-		typename solid<T, Q>::touch * existing = find_touch(solid_ptr, partner);
+		typename solid<T, Q>::touch * existing = find_touch(body, partner);
 		bool sustained = (existing != nullptr && existing->last_tick == current_tick_ - 1);
 		if (primary && !sustained)
-			record_collision(solid_ptr, col);
+			record_collision(body, col);
 
 		// Manager-owned custom response (destroy on impact, character controller,
 		// bounce pad, ...). A claimed contact is excluded from the solver.
 		if (primary && manager_) {
 			vec3<T> position(old_pos);
 			vec3<T> remainder(delta);
-			if (manager_->collision_response(solid_ptr, position, remainder, col)) {
+			if (manager_->collision_response(body, position, remainder, col)) {
 				if (position != old_pos) {
 					old_pos.set(position);
-					solid_ptr->set_position_direct(position);
+					body->set_position_direct(position);
 				}
 				return;  // claimed: no solver touch, no wake
 			}
@@ -2519,7 +2511,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 
 		// ext_dv_unearned_ stays 1 on this path: it discovers contacts without moving, so
 		// none of the tick's external increment has been earned by travel.
-		auto * refreshed = add_or_refresh_manifold(surface, solid_ptr, partner, manifold, manifold_count,
+		auto * refreshed = add_or_refresh_manifold(surface, body, partner, manifold, manifold_count,
 		                                           col.point);
 		if (manifold_is_shared) // never null: a slot is always found, appended or evicted
 			refreshed->manifold_tick = current_tick_;
@@ -2538,13 +2530,13 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		// increment is taken out. A body under its partner separates from it by
 		// exactly its own g·dt; clamped first, that reads as 0, the correction then
 		// adds g·dt back, and a still stack wakes itself.
-		vec3<T> wake_dv(solid_ptr->ext_dv_);
+		vec3<T> wake_dv(body->ext_dv_);
 		if (!partner_is_world)
 			sub(wake_dv, partner->ext_dv_);
 		const T wake_speed = dot(wake_dv, n) - dot(col.velocity, n);
 		if (!partner_is_world && !partner->has_infinite_mass() && // see update_solid's copy
-		    (partner->collide_with_scope_ & solid_ptr->collision_scope_) != 0 &&
-		    partner->should_collide(solid_ptr) && wake_speed > config_.deactivate_speed) {
+		    (partner->collide_with_scope_ & body->collision_scope_) != 0 &&
+		    partner->should_collide(body) && wake_speed > config_.deactivate_speed) {
 			partner->activate();
 		}
 	};
@@ -2558,7 +2550,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	auto record_surfaces = [&](solid<T, Q> * partner, bool keyed) {
 		const collision<T, Q> primary = col;
 		solid<T, Q> * clip_against = partner == &static_world_ ? nullptr : partner;
-		const uint32_t key = keyed ? surface_key(solid_ptr, partner, col.normal) : 0;
+		const uint32_t key = keyed ? surface_key(body, partner, col.normal) : 0;
 		build_manifold(clip_against, key);
 		record_contact(partner, key, true);
 		for (int k = 0; k < extras.count; ++k) {
@@ -2569,7 +2561,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 			if (seen)
 				continue;
 			col = e;
-			const uint32_t ekey = surface_key(solid_ptr, partner, col.normal);
+			const uint32_t ekey = surface_key(body, partner, col.normal);
 			build_manifold(clip_against, ekey);
 			record_contact(partner, ekey, false);
 		}
@@ -2578,11 +2570,11 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 
 	for (int i = 0; i < num_spacial_collection_; ++i) {
 		auto * s2 = spacial_collection_[i];
-		if (s2 == solid_ptr)
+		if (s2 == body)
 			continue;
 		if ((bits & s2->collision_scope_) == 0)
 			continue;
-		if (!solid_ptr->should_collide(s2) || !s2->should_collide(solid_ptr))
+		if (!body->should_collide(s2) || !s2->should_collide(body))
 			continue;
 
 		// A traceable already reports what the body touches at the start alongside the
@@ -2594,7 +2586,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		col.reset();
 		col.time = one;
 		extras.count = 0;
-		discovery_test(col, solid_ptr, path, s2, query, traceable ? &extras : nullptr);
+		discovery_test(col, body, path, s2, query, traceable ? &extras : nullptr);
 		if (!traceable && col.time >= one && col.depth <= zero && (s2->inv_mass_ <= zero || !s2->active_)) {
 			// The narrowphase does not report an overlap the mover is heading out of,
 			// and between two awake bodies that loses nothing: the one heading in
@@ -2608,7 +2600,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 			here.set_start_end(old_pos, old_pos);
 			col.reset();
 			col.time = one;
-			discovery_test(col, solid_ptr, here, s2, query);
+			discovery_test(col, body, here, s2, query);
 		}
 		if (col.time >= one && col.depth <= zero)
 			continue; // not within the inflated shell and not swept into this tick
@@ -2625,7 +2617,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	// a real collider we use it.
 	if (manager_) {
 		collision<T, Q> out[1 + contact_list<T, Q>::capacity];
-		const int n = manager_->trace_solid(out, 1 + contact_list<T, Q>::capacity, solid_ptr, path, query,
+		const int n = manager_->trace_solid(out, 1 + contact_list<T, Q>::capacity, body, path, query,
 		                                    config_.speculative_margin);
 		if (n > 0) {
 			col = out[0];
@@ -2638,10 +2630,6 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	}
 }
 
-// Speculative Pass B: commit position from the solved velocity plus the NGS
-// position correction, then run the shared deactivation logic. The correction is
-// a pseudo-position (velocity is untouched), so it removes penetration without
-// adding energy.
 template <typename T, typename Q> bool simulator<T, Q>::correction_quat(const solid<T, Q> * s, quat<Q> & dq) const {
 	const T angle = detail::guard_length(s->rot_correction_); // a guard: the axis divides by it
 	if (angle <= config_.epsilon)
@@ -2650,14 +2638,18 @@ template <typename T, typename Q> bool simulator<T, Q>::correction_quat(const so
 	return true;
 }
 
-template <typename T, typename Q> void simulator<T, Q>::commit_solid(solid<T, Q> * solid_ptr, T dt) {
-	vec3<T> old_pos(solid_ptr->position_);
+// Speculative commit pass: commit position from the solved velocity plus the NGS
+// position correction, then run the shared deactivation logic. The correction is
+// a pseudo-position (velocity is untouched), so it removes penetration without
+// adding energy.
+template <typename T, typename Q> void simulator<T, Q>::commit_solid(solid<T, Q> * body, T dt) {
+	vec3<T> old_pos(body->position_);
 	cap_vec3(old_pos, config_.max_position_component);
 	vec3<T> delta;
-	mul(delta, solid_ptr->velocity_, dt);
+	mul(delta, body->velocity_, dt);
 	vec3<T> new_pos;
 	add(new_pos, old_pos, delta);
-	add(new_pos, solid_ptr->pos_correction_);  // NGS pseudo-position correction
+	add(new_pos, body->pos_correction_);  // NGS pseudo-position correction
 	cap_vec3(new_pos, config_.max_position_component);
 
 	// Discovery only knows the contacts within speculative_margin of the body's OWN
@@ -2670,11 +2662,11 @@ template <typename T, typename Q> void simulator<T, Q>::commit_solid(solid<T, Q>
 	// A joint's projection is exempt: it moves an end into geometry on purpose when
 	// both ends are held (see project_joints), so its share is set aside, the rest is
 	// checked, and the share is added back.
-	if (solid_ptr->collide_with_scope_ != 0) {
-		sub(new_pos, solid_ptr->joint_shift_);
+	if (body->collide_with_scope_ != 0) {
+		sub(new_pos, body->joint_shift_);
 		vec3<T> rel, closest, off;
 		sub(rel, new_pos, old_pos);
-		const vec3<T> & pred = solid_ptr->discovery_delta_;
+		const vec3<T> & pred = body->discovery_delta_;
 		const T den = length_squared(pred);
 		closest.reset();
 		if (den > tr::epsilon_squared(config_.epsilon))
@@ -2682,28 +2674,28 @@ template <typename T, typename Q> void simulator<T, Q>::commit_solid(solid<T, Q>
 		sub(off, rel, closest);
 		const T reach = config_.speculative_margin;
 		if (length_squared(off) > reach * reach)
-			clamp_to_static(solid_ptr, old_pos, new_pos);
-		add(new_pos, solid_ptr->joint_shift_);
+			clamp_to_static(body, old_pos, new_pos);
+		add(new_pos, body->joint_shift_);
 		cap_vec3(new_pos, config_.max_position_component);
 	}
 
-	try_deactivate(solid_ptr, new_pos, dt);
-	solid_ptr->set_position_direct(new_pos);
+	try_deactivate(body, new_pos, dt);
+	body->set_position_direct(new_pos);
 
 	// The angular half of the same pseudo-correction (rigid joints only — nothing
 	// else writes it). Pure geometry, like the translation: the body is turned, its
 	// angular velocity is not, so nothing here hands the solve energy back.
 	quat<Q> dq;
-	if (correction_quat(solid_ptr, dq)) {
+	if (correction_quat(body, dq)) {
 		quat<Q> q;
-		mul(q, dq, solid_ptr->orientation_q_);
+		mul(q, dq, body->orientation_q_);
 		normalize(q);
-		solid_ptr->set_orientation_from_quat(q);
+		body->set_orientation_from_quat(q);
 	}
 }
 
 // Iterative non-linear Gauss–Seidel position solver. Accumulates a per-body
-// pseudo-position correction (solid::pos_correction_, zeroed in Pass A and folded
+// pseudo-position correction (solid::pos_correction_, zeroed in the integrate pass and folded
 // into the commit), never touching velocity — so it removes penetration without
 // adding energy, unlike a velocity-level Baumgarte term. "Non-linear" because each
 // pair's separation is re-derived from the running correction every visit, so the
@@ -2713,8 +2705,8 @@ template <typename T, typename Q> void simulator<T, Q>::commit_solid(solid<T, Q>
 template <typename T, typename Q> void simulator<T, Q>::correct_positions() {
 	const T zero = T {};
 	// Start every participating body from a zero correction. Active bodies were
-	// already zeroed in Pass A; this additionally clears sleeping partners (skipped
-	// in Pass A) whose stale correction would otherwise corrupt the re-derivation.
+	// already zeroed in the integrate pass; this additionally clears sleeping partners (skipped
+	// in the integrate pass) whose stale correction would otherwise corrupt the re-derivation.
 	// The pass runs on a dense copy indexed like solver_bodies_, not on the solids
 	// themselves (4 KB apiece), and is written back once at the end.
 	position_bodies_.resize(solver_bodies_.size());
@@ -2741,7 +2733,7 @@ template <typename T, typename Q> void simulator<T, Q>::correct_positions() {
 		for (auto & p : contact_pairs_) {
 			// Only an awake speculative body absorbs correction here: sleeping/static
 			// bodies and sweep_slide bodies are immovable supports (a sweep_slide body
-			// never folds pos_correction_ — it placed itself in Pass A — so giving it a
+			// never folds pos_correction_ — it placed itself in the integrate pass — so giving it a
 			// share would silently drop that correction). Zero their inverse mass so a
 			// speculative body takes the whole correction against such a partner.
 			position_body & pa = position_bodies_[p.index_a];
@@ -2849,7 +2841,7 @@ template <typename T, typename Q> void simulator<T, Q>::correct_positions() {
 		// bone a floor has just pushed up drags its neighbours with it.
 		//
 		// This is a full pseudo-impulse, angular half included, and that is not
-		// optional: a pin's error is mostly ROTATIONAL. Pass A steps a body's
+		// optional: a pin's error is mostly ROTATIONAL. The integrate pass steps a body's
 		// orientation with the ω it held BEFORE the solve, so a bone the contact solver
 		// is about to spin has already turned by the wrong amount and its anchor has
 		// walked off its partner's by roughly Δω·|r|·dt. Sliding the bone sideways to
@@ -2965,7 +2957,7 @@ template <typename T, typename Q> void simulator<T, Q>::project_joints() {
 	const T zero = T {};
 	if (config_.joint_projection <= zero)
 		return;
-	// An end this pass can move now. A sweep_slide body placed itself in Pass A and never
+	// An end this pass can move now. A sweep_slide body placed itself in the integrate pass and never
 	// folds pos_correction_, an infinite-mass body is the scene rather than a thing in it,
 	// and a sleeping body is skipped by the whole tick — anchors, all three, which is how
 	// correct_positions reads them too.
@@ -3209,7 +3201,7 @@ bool simulator<T, Q>::constraint_force_on(constraint<T, Q> * c,
                                        vec3<T> & lever) {
 	if (!c->is_active())
 		return false;
-	// A rigid pin is not a force. It is solved as an impulse in Pass B (solve_joints)
+	// A rigid pin is not a force. It is solved as an impulse in the contact solve (solve_joints)
 	// and as a pseudo-position correction in correct_positions, so it contributes
 	// nothing to the integrator's acceleration or to the anchor torque.
 	if (c->type_ == constraint<T, Q>::type::rigid)
@@ -3491,7 +3483,7 @@ typename solid<T, Q>::touch * simulator<T, Q>::add_or_refresh_manifold(
 }
 
 // Build one row per active rigid constraint. Everything here is fixed for the duration
-// of the solve — orientations do not change between Pass A and Pass B — so the lever
+// of the solve — orientations do not change between the integrate and commit passes — so the lever
 // arms and the 3x3 effective mass are derived once and the sweep below is a matrix
 // multiply and two adds per visit.
 template <typename T, typename Q>
@@ -3590,7 +3582,7 @@ void simulator<T, Q>::build_joint_rows(int nsolids, T dt) {
 		r.impulse_clamp = c->impulse_clamp_;
 
 		// The angular limits. Everything here is fixed for the solve exactly as K is —
-		// orientation does not change between Pass A and Pass B — so the swing-twist
+		// orientation does not change between the integrate and commit passes — so the swing-twist
 		// decomposition happens once, here, and each sweep below is a dot product and
 		// two adds. A limit-free pin (both spans negative) leaves every field alone and
 		// costs not one instruction more than a build without limit support.
@@ -3841,7 +3833,7 @@ inline void simulator<T, Q>::contact_point_vrel(const contact_pair & p, vec3<T> 
 }
 
 // Split a constraint impulse `delta` (a-side convention) across the pair's
-// linear velocities by inverse mass — the shared linear half of both impulse
+// linear velocities by inverse mass — the shared linear half of the three impulse
 // appliers below. The inverse masses are passed explicitly (rather than read
 // from the pair) so the shock-propagation phase can substitute effective
 // masses that zero out frozen anchors.
@@ -3885,8 +3877,9 @@ inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> 
 // passes) times. Shares apply_linear on the linear side; the angular term
 // reuses the precomputed p.ang_n_{a,b} (= I⁻¹(r×n)) scaled by `effective`
 // instead of recomputing cross + mat3×vec3 per visit. The a_rotates/b_rotates
-// gate matches apply_pair_impulse's, so the shock phase (which zeroes a frozen
-// anchor's inv mass but not its spin response) sees the same response through both.
+// gate matches apply_pair_impulse's. The shock phase reaches this through
+// solve_normal with a frozen anchor's inverse mass zeroed but its spin response
+// kept.
 template <typename T, typename Q>
 inline void simulator<T, Q>::apply_normal_impulse(contact_pair & p, T effective, T inv_a, T inv_b) {
 	solver_body & sa = solver_bodies_[p.index_a];
@@ -4220,11 +4213,11 @@ void simulator<T, Q>::build_contact_pairs(int nsolids) {
 				// code. ω is zero on every non-spinning body, so the bias is an exact no-op
 				// in translation-only scenes. Only the non-angular path reads it — the
 				// angular path recomputes ω×r live at the lever arm (it must, since ω evolves
-				// during the solve), so v_bias is not built for those pairs.
-				p.v_bias.reset();
-				// !has_angular ⇒ neither body rotates dynamically, so a/b_kinematic_carry
+				// during the solve), so v_bias is not built for those pairs. With
+				// !has_angular neither body rotates dynamically, so a/b_kinematic_carry
 				// here mean exactly "a/b has a nonzero (kinematic) ω" — the pairs that need
-				// the bias. The angular path carries kinematic spin via ω×r instead.
+				// the bias.
+				p.v_bias.reset();
 				if (!p.has_angular && (p.a_kinematic_carry || p.b_kinematic_carry)) {
 					// This carry path uses the (slot.impact − position) arm rather
 					// than the sweep-free slot.lever the angular path uses: here the arm only
@@ -4266,7 +4259,7 @@ void simulator<T, Q>::prepare_contact_pairs(T dt) {
 		contact_point_vrel(p, vrel0);
 		const T vn0 = dot(vrel0, p.normal);
 		// Restitution is paid on the speed the bodies were ALREADY closing at, not on
-		// the speed this tick's gravity just handed them. Pass A integrates v += a·dt
+		// the speed this tick's gravity just handed them. The integrate pass integrates v += a·dt
 		// before the solve, so vn0 arrives g·dt hotter than the approach really was, and
 		// bouncing back cor·|vn0| returns a slice of that increment as free energy —
 		// every bounce, forever. It converges: the ball settles at exactly
@@ -4311,7 +4304,11 @@ void simulator<T, Q>::prepare_contact_pairs(T dt) {
 			// inbound velocity first, so the body would reach the surface with
 			// ~zero closing speed and never bounce. cor<=1 keeps |target|<=|vn_rest|,
 			// so restitution stays dissipative; the micro threshold lets a slow,
-			// settling body fall through to the cap.
+			// settling body fall through to the cap. (The max approach over the tick's
+			// sub-steps, along each contact's TOI normal, must not drive this: it can
+			// exceed |vn0|, and an effective COR > 1 compounded across a deep
+			// frictionless pile and ran energy away, KE → 1e7 with balls flung
+			// through the floor.)
 			p.target = -p.cor * vn_rest;
 		} else if (gap > config_.speculative_slop) {
 			p.target = -(gap - config_.speculative_slop) * inv_dt;
@@ -5404,7 +5401,7 @@ void simulator<T, Q>::wake_pushed_sleepers(T dt) {
 	// wake just as a knock does, and a sleeper whose support has left falls.
 	//
 	// The solve only hands this a sleeper some pair reached, and a support that leaves
-	// may build none: it falls or slides away from what rests on it, and Pass A looks for
+	// may build none: it falls or slides away from what rests on it, and the integrate pass looks for
 	// contacts only along a body's own motion. So a plank stayed asleep over a gap, the
 	// one beneath it pulled out or fallen. A sleeper with an awake partner that is no
 	// longer where it touched it is asked too, with nothing pushed.
@@ -5677,7 +5674,7 @@ void simulator<T, Q>::finalize_solver_velocities(int nsolids) {
 		// Cap solver-induced spin for the same reason the linear cap exists: a
 		// Gauss–Seidel overshoot in a dense pile (amplified by a small moment of
 		// inertia) can drive ω unbounded — integrate_angular only caps at the NEXT
-		// tick's integration, a full tick too late to stop it shipping into Pass B
+		// tick's integration, a full tick too late to stop it shipping into the commit pass
 		// and, in the worst case, running away to inf/NaN. Gated by its own configurable
 		// bound (max_angular_velocity_component, 0 = off), the rotational twin of the
 		// linear knob. No-op for the non-rotating default (inv_inertia == 0).

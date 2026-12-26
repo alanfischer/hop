@@ -183,11 +183,11 @@ public:
 	}
 	contact_mode get_contact_mode() const { return contact_mode_; }
 	// True when this body is resolved by the speculative solve: its position is
-	// committed in the simulator's Pass B (from the solved velocity + NGS
-	// correction) rather than during the Pass A swept move, and it absorbs NGS
+	// committed in the simulator's commit pass (from the solved velocity + NGS
+	// correction) rather than during the integrate pass's swept move, and it absorbs NGS
 	// position correction. The single predicate the per-body dispatch keys on, so a
 	// future third mode forces one explicit decision here rather than silently
-	// falling between the Pass A / Pass B branches.
+	// falling between the integrate-pass / commit-pass branches.
 	bool uses_speculative_solve() const { return contact_mode_ == contact_mode::speculative; }
 
 	// Mass
