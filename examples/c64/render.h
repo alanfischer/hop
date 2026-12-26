@@ -231,9 +231,11 @@ inline void place_sprites(const scene_view & v, sprite_view (&out)[n_sprites]) {
 
 // A circle's outline into a sprite's 63 bytes (3 a row, high bit leftmost): midpoint
 // circle, centered on pixel (11, 10).
+// plot stays a call: inlined at its eight sites (as llvm-mos v22.1.0 and later do), it
+// costs 3 KB of code that runs once, and the C64's program no longer fits.
 inline void draw_sprite_circle(uint8_t * d, uint8_t r) {
 	for (uint8_t i = 0; i < sprite_bytes; ++i) d[i] = 0;
-	auto plot = [d](int8_t x, int8_t y) {
+	auto plot = [d](int8_t x, int8_t y) __attribute__((noinline)) {
 		const uint8_t c = uint8_t(11 + x), row = uint8_t(10 + y);
 		d[row * 3 + (c >> 3)] |= uint8_t(0x80 >> (c & 7));
 	};
