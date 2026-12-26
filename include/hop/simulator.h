@@ -959,7 +959,7 @@ private:
 		cross(out, s->angular_velocity_, lever);
 		add(out, body_vel);
 	}
-	void update_acceleration(vec3<T> & result, solid<T, Q> * s, const vec3<T> & x, const vec3<T> & v, T dt);
+	void update_acceleration(vec3<T> & result, solid<T, Q> * s, const vec3<T> & x, const vec3<T> & v);
 
 	// Record the velocity an integration step added from external acceleration, for the
 	// restitution reference in solve_contacts.
@@ -1497,7 +1497,7 @@ private:
 	bool partner_at(const typename solid<T, Q>::touch & slot, const vec3<T> & at) const;
 	bool partner_left(const typename solid<T, Q>::touch & slot) const;
 	void wake_with_load(solid<T, Q> * s);
-	void finalize_solver_velocities(T dt, int nsolids);
+	void finalize_solver_velocities(int nsolids);
 	// The per-row impulse steps the phases share.
 	void contact_point_vrel(const contact_pair & p, vec3<T> & vrel) const;
 	static void apply_linear(solver_body & sa, solver_body & sb, const vec3<T> & delta, T inv_a, T inv_b);
@@ -2389,7 +2389,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	// solver wants the symplectic step so the post-solve velocity is what moves
 	// the body.
 	vec3<T> accel;
-	update_acceleration(accel, solid_ptr, solid_ptr->position_, solid_ptr->velocity_, dt);
+	update_acceleration(accel, solid_ptr, solid_ptr->position_, solid_ptr->velocity_);
 	vec3<T> v(solid_ptr->velocity_);
 	vec3<T> dv;
 	mul(dv, accel, dt);
@@ -3385,11 +3385,10 @@ void simulator<T, Q>::accumulate_ext_dv(solid<T, Q> * s, const vec3<T> & new_v) 
 }
 
 template <typename T, typename Q>
-void simulator<T, Q>::update_acceleration(vec3<T> & result, solid<T, Q> * s, const vec3<T> & x, const vec3<T> & v, T dt) {
+void simulator<T, Q>::update_acceleration(vec3<T> & result, solid<T, Q> * s, const vec3<T> & x, const vec3<T> & v) {
 	vec3<T> constraint_force;
 	vec3<T> fluid_force;
 	T zero_val {};
-	(void)dt;
 
 	mul(result, config_.gravity, s->coefficient_of_gravity_);
 
@@ -3899,7 +3898,7 @@ void simulator<T, Q>::solve_contacts(T dt, bool has_speculative) {
 		propagate_shock();         // 4b.
 	write_back_contacts();       // 5.
 	wake_pushed_sleepers(dt);    // 5a.
-	finalize_solver_velocities(dt, nsolids); // 6. cap, then commit to the solids
+	finalize_solver_velocities(nsolids); // 6. cap, then commit to the solids
 }
 
 // Relative velocity of the pair at the contact, used by the vn0 snapshot and both
@@ -5752,7 +5751,7 @@ template <typename T, typename Q> void simulator<T, Q>::wake_with_load(solid<T, 
 }
 
 template <typename T, typename Q>
-void simulator<T, Q>::finalize_solver_velocities(T dt, int nsolids) {
+void simulator<T, Q>::finalize_solver_velocities(int nsolids) {
 	const T zero_val {};
 	// --- 6. Cap solver-mutated velocities ---
 	// Cap: the per-body velocity cap in update_solid runs at integration time —
@@ -5764,7 +5763,7 @@ void simulator<T, Q>::finalize_solver_velocities(T dt, int nsolids) {
 	// the solver's output bounded like integration's for one cheap idempotent pass.
 	const bool do_cap = config_.max_velocity_component > zero_val;
 	const bool do_cap_w = config_.max_angular_velocity_component > Q {};
-	auto finalize = [this, do_cap, do_cap_w, dt](solid<T, Q> * s, int index, T inv_m) {
+	auto finalize = [this, do_cap, do_cap_w](solid<T, Q> * s, int index, T inv_m) {
 		// A sleeper was an anchor all tick: nothing to cap.
 		if (!s->active_ || inv_m <= T{})
 			return;
@@ -5817,7 +5816,7 @@ void simulator<T, Q>::integration_step(solid<T, Q> * s,
 	mul(tv, dv, dt);
 	add(tv, v);
 	result_x.set(tv);
-	update_acceleration(result_v, s, tx, tv, dt);
+	update_acceleration(result_v, s, tx, tv);
 }
 
 } // namespace hop
