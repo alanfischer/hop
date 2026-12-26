@@ -419,7 +419,7 @@ scripts/bench_compare.sh -f "stress fixed16" -r 7 main
 CXX=clang++ scripts/bench_compare.sh main          # codegen differs; check both compilers
 ```
 
-Run it before merging anything that touches a hot path. The full_tick and stress scenes time the first 300 ticks of a fresh scene, while bodies are still falling and piling up; a scene left to settle would mostly time sleeping bodies. `scripts/profile_stress.sh` (macOS) samples `demo_stress` for a function-level breakdown.
+Run it before merging anything that touches a hot path. The full_tick, stress and mesh scenes time the first 300 ticks of a fresh scene, while bodies are still falling and piling up; a scene left to settle would mostly time sleeping bodies. The mesh scene drops boxes, spheres and capsules on a 4,608-triangle trimesh, the traceable path a game level takes. `scripts/profile_stress.sh` (macOS) samples `demo_stress` for a function-level breakdown.
 
 ## Structure
 

@@ -532,7 +532,23 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 
 	hop::convex_solid<T> & cso = scratch.cso;
 	hop::build_triangle_polytope(scratch.triangle, corner[0], corner[1], corner[2], face_n, contact_eps<T>());
-	hop::build_polytope_cso(cso, mover.shape, scratch.triangle, contact_eps<T>());
+	// Face planes first, as trace_pair_oriented_polytope builds them: the CSO's distance
+	// is the largest over its planes, so one face plane that keeps the config point
+	// clear over the whole motion (at the start, for a static test, where any gap is a
+	// miss; past conservative advancement's tolerance at both ends of a sweep, and so all
+	// along it) proves the miss the full set would find. The edge × edge planes are
+	// most of a build's work, and most builds that get past the triangle's own plane
+	// still miss.
+	hop::build_polytope_cso(cso, mover.shape, scratch.triangle, contact_eps<T>(), true);
+	{
+		const T clear = tol + tol;
+		for (const auto & p : cso.planes) {
+			const T d = p.distance + margin;
+			if (is_static ? -d > T {} : (-d > clear && hop::dot(p.normal, local_seg.direction) - d > clear))
+				return;
+		}
+	}
+	hop::add_cso_edge_planes(cso, mover.shape, scratch.triangle, contact_eps<T>());
 
 	// The normal a contact reports. Distances and times always come from the CSO, so a
 	// contact exists only where the mover truly touches the triangle. If what it
