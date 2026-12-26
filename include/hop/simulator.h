@@ -3723,16 +3723,7 @@ void simulator<T, Q>::solve_joints() {
 			if (mag > r.impulse_clamp)
 				mul(lambda, r.impulse_clamp / mag);
 		}
-		if (r.inv_ma > zero) {
-			vec3<T> d;
-			mul(d, lambda, -r.inv_ma);
-			add(sa.velocity, d);
-		}
-		if (r.inv_mb > zero) {
-			vec3<T> d;
-			mul(d, lambda, r.inv_mb);
-			add(sb.velocity, d);
-		}
+		apply_linear(sa, sb, lambda, r.inv_ma, r.inv_mb);
 		if (r.a_rotates)
 			sub(sa.angular_velocity, spin_change(r.a, r.r_a, lambda));
 		if (r.b_rotates)
