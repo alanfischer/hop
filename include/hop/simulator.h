@@ -730,12 +730,7 @@ public:
 	int find_solids_in_aa_box(const aa_box<T> & box, solid<T, Q> * solids[], int max_solids,
 	                          int collide_with_bits = -1) const {
 		aa_box<T> expanded(box);
-		expanded.mins.x -= config_.epsilon;
-		expanded.mins.y -= config_.epsilon;
-		expanded.mins.z -= config_.epsilon;
-		expanded.maxs.x += config_.epsilon;
-		expanded.maxs.y += config_.epsilon;
-		expanded.maxs.z += config_.epsilon;
+		grow(expanded, config_.epsilon);
 
 		int amount = -1;
 		if (manager_) {
@@ -1096,12 +1091,7 @@ private:
 		if (manager_ && static_cast<int>(anchors_.size()) > anchor_scan_limit)
 			return find_solids_in_aa_box(box, solids, max_solids);
 		aa_box<T> expanded(box); // as find_solids_in_aa_box expands it
-		expanded.mins.x -= config_.epsilon;
-		expanded.mins.y -= config_.epsilon;
-		expanded.mins.z -= config_.epsilon;
-		expanded.maxs.x += config_.epsilon;
-		expanded.maxs.y += config_.epsilon;
-		expanded.maxs.z += config_.epsilon;
+		grow(expanded, config_.epsilon);
 		int amount = 0;
 		for (auto * s : anchors_)
 			if (amount < max_solids && test_intersection(expanded, s->world_bound_))
@@ -1126,12 +1116,7 @@ private:
 		sub(box, solid_ptr->position_);
 		add(box, from);
 		const T m = tr::max_val(tr::abs(rem.x), tr::max_val(tr::abs(rem.y), tr::abs(rem.z))) + config_.epsilon;
-		box.mins.x -= m;
-		box.mins.y -= m;
-		box.mins.z -= m;
-		box.maxs.x += m;
-		box.maxs.y += m;
-		box.maxs.z += m;
+		grow(box, m);
 		num_spacial_collection_ =
 		    find_anchors_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 		const int bits = solid_ptr->collide_with_scope_;
@@ -1257,12 +1242,7 @@ private:
 			sub(box, mover->position_);
 			add(box, pos);
 			T m = length(delta) + config_.epsilon;
-			box.mins.x -= m;
-			box.mins.y -= m;
-			box.mins.z -= m;
-			box.maxs.x += m;
-			box.maxs.y += m;
-			box.maxs.z += m;
+			grow(box, m);
 			num_spacial_collection_ =
 			    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 			trace_solid_with_current_spacials(pc, mover, seg, trace_query {mover->collide_with_scope_}, false, ignore);
@@ -1920,12 +1900,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		// reach the geometry its oriented narrowphase collides against, and tunnel until
 		// it sank far enough for the un-rotated box to reach.
 		aa_box<T> box(solid_ptr->world_bound_);
-		box.mins.x -= m;
-		box.mins.y -= m;
-		box.mins.z -= m;
-		box.maxs.x += m;
-		box.maxs.y += m;
-		box.maxs.z += m;
+		grow(box, m);
 
 		num_spacial_collection_ =
 		    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
@@ -2410,12 +2385,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	T reach = tr::max_val(tr::abs(delta.x), tr::max_val(tr::abs(delta.y), tr::abs(delta.z))) + config_.speculative_margin + config_.epsilon;
 	reach += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
 	aa_box<T> box(solid_ptr->world_bound_);
-	box.mins.x -= reach;
-	box.mins.y -= reach;
-	box.mins.z -= reach;
-	box.maxs.x += reach;
-	box.maxs.y += reach;
-	box.maxs.z += reach;
+	grow(box, reach);
 	num_spacial_collection_ =
 	    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 

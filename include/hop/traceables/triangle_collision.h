@@ -656,8 +656,7 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 	box.mins = p1;
 	box.maxs = p1;
 	box.merge(p2);
-	box.mins.x -= radius; box.mins.y -= radius; box.mins.z -= radius;
-	box.maxs.x += radius; box.maxs.y += radius; box.maxs.z += radius;
+	grow(box, radius);
 }
 
 // A traceable's solid trace, shared by the trimesh (BVH) and heightfield (grid)

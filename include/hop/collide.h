@@ -2806,10 +2806,8 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 	// the exact-shape fast path is unaffected). Combined-radius pairs (sphere,
 	// capsule) add the margin to their radius directly at the call site.
 	auto inflate_box = [&](aa_box<T> & b) {
-		if (margin > zero_val) {
-			b.mins.x -= margin; b.mins.y -= margin; b.mins.z -= margin;
-			b.maxs.x += margin; b.maxs.y += margin; b.maxs.z += margin;
-		}
+		if (margin > zero_val)
+			grow(b, margin);
 	};
 	auto inflate_planes = [&](convex_solid<T> & c) {
 		if (margin > zero_val)

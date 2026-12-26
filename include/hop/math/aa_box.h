@@ -107,4 +107,14 @@ template <typename T> inline void sub(aa_box<T> & b, const vec3<T> & p) {
 	b.maxs.z -= p.z;
 }
 
+// Grow every side of b by m (mins x,y,z then maxs x,y,z).
+template <typename T> inline void grow(aa_box<T> & b, T m) {
+	b.mins.x -= m;
+	b.mins.y -= m;
+	b.mins.z -= m;
+	b.maxs.x += m;
+	b.maxs.y += m;
+	b.maxs.z += m;
+}
+
 } // namespace hop
