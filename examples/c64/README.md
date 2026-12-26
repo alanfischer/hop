@@ -140,7 +140,7 @@ Memory, with the two bitmaps (`c64.ld`):
 | | |
 |---|---|
 | `$0200–$07FF` | the sprites' circles (filled at startup), the compiler's static stack |
-| `$0801–$7FFF`, `$8540–$9D51` | the program (38 KB, `main` first; the rest spills past screen B, 695 bytes short of bitmap B) |
+| `$0801–$7FC7`, `$8540–$9662` | the program (34 KB with llvm-mos SDK v22.0.0, `main` first; the rest spills past screen B, 2,461 bytes short of bitmap B) |
 | `$8400–$853F` | bitmap B's sprites 3-7 (the VIC sees the character ROM at `$9000`, not RAM) |
 | `$8000`, `$A000` | screen B (colours) and bitmap B, VIC bank 2; bitmap B's sprites at `$BF40` |
 | `$C000`, `$E000` | bitmap A (under the I/O registers) and screen A, VIC bank 3; bitmap A's sprites at `$DF40` |
@@ -160,14 +160,14 @@ character set). The first version mapped the ROMs out in an earlier startup hook
 
 ## The physics
 
-Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator, 50 ticks of
-150 ms in `fixed8` (the C64's step: hop's swept collision takes big ones):
+Measured with `./build.sh` on llvm-mos's cycle-counting 6502 simulator (SDK v22.0.0),
+50 ticks of 150 ms in `fixed8` (the C64's step: hop's swept collision takes big ones):
 
 | | |
 |---|---|
-| code + data (whole program, with `printf`) | 34 KB at `-O2` |
-| cycles per tick, mean / worst | 139,000 / 318,000 |
-| cycles per simulated second | 836,000: the physics runs at 117% of real time on a PAL C64 (~985,000 cycles a second) |
+| code + data (whole program, with `printf`) | 32 KB at `-O2` |
+| cycles per tick, mean / worst | 135,000 / 315,000 |
+| cycles per simulated second | 809,000: the physics runs at 121% of real time on a PAL C64 (~985,000 cycles a second) |
 | positions vs. the same scene run on a PC | identical, bit for bit, every tick |
 
 `fixed8` ([`hop::fixed8`](../../include/hop/fixed8.h)) is Q8.8 in 16 bits: ±128 m at
@@ -241,8 +241,13 @@ scene executes alone, and an estimated 3–6 s per tick.
 
 ## Building
 
-Get the [llvm-mos SDK](https://github.com/llvm-mos/llvm-mos-sdk/releases) and put its
-`bin/` on `PATH` (or set `LLVM_MOS` to the SDK directory), then:
+Get the [llvm-mos SDK v22.0.0](https://github.com/llvm-mos/llvm-mos-sdk/releases/tag/v22.0.0)
+and put its `bin/` on `PATH` (or set `LLVM_MOS` to the SDK directory). Later releases
+(v22.1.0 through v23.5.0, the newest in December 2026) make each C++ function about 10%
+bigger, as their compiler saves more of its zero-page registers around calls, and the
+physics about 5% slower (141,800 cycles a tick). With them `bounce.prg` doesn't fit at
+`-O2`, so `./build.sh c64` builds it at `-Os` and says so, and `./build.sh render`
+doesn't fit the simulator's memory. Then:
 
 ```bash
 ./build.sh
@@ -271,7 +276,7 @@ builds `bounce.prg` (load it with `LOAD "BOUNCE.PRG",8` and `RUN`, or drop it on
 then runs it on `emu6502.py` until it has flipped buffers 150 times (past several
 frames with a body on the trigger pad) and checks that each frame shown is the host
 preview's, bit for bit, sprites and their colours included; it prints the cycles
-between the frames shown (78,624 at a frame every 4 refreshes). To watch it without a C64:
+between the frames shown (78,623 at a frame every 4 refreshes; 79,155 at `-Os` with SDK v23.5.0). To watch it without a C64:
 
 ```bash
 c++ -std=c++17 -O2 -I../../include render_preview.cpp -o render_preview
