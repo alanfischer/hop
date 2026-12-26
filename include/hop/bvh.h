@@ -13,7 +13,7 @@ namespace hop {
 // A BVH (Bounding Volume Hierarchy) for spatial acceleration of AABB queries.
 //
 // Template parameters:
-//   T    — scalar type (float or fixed16)
+//   T    — scalar type (float, double or fixed point: the build bins in float either way)
 //   Item — payload stored at leaf nodes (e.g., int index, pointer)
 //
 // Usage:

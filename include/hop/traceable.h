@@ -28,8 +28,9 @@ namespace hop {
 //
 //                   Recommended pattern: check `dot(dir, dir) == T{}` at the
 //                   top of trace_solid and run a static Minkowski-sum overlap
-//                   check (see trimesh_traceable for a reference
-//                   implementation).
+//                   check (see tri::trace_solid_triangles in
+//                   triangle_collision.h, which trimesh_traceable and
+//                   heightfield_traceable delegate to).
 //
 //                   When returning t=0 (overlap), also set `result.depth` to
 //                   the penetration depth — the distance the solid must move
@@ -38,7 +39,7 @@ namespace hop {
 //                   back to an epsilon nudge, which is safe but slower to
 //                   resolve deep penetrations.
 //
-//                   `margin` (default 0 = exact surface) Minkowski-inflates the
+//                   `margin` (0 = exact surface) Minkowski-inflates the
 //                   geometry outward by that distance, so a solid whose surface
 //                   is within `margin` of the mesh registers as an overlap (t=0)
 //                   even when not actually penetrating.  This is how the

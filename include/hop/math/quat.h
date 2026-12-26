@@ -51,10 +51,9 @@ template <typename T> struct quat {
 
 template <typename T> quat<T> operator*(T s, const quat<T> & q) { return { q.x * s, q.y * s, q.z * s, q.w * s }; }
 
-// Function-form element-wise arithmetic — mirrors vec3/aa_box/sphere/capsule
-// so callers aren't forced to switch styles when working with quats.
-// Hamilton product is `mul(r, q1, q2)` below (NOT element-wise).
-
+// Function-form element-wise arithmetic, as vec3 has, so callers aren't forced to
+// switch styles when working with quats. The Hamilton product is `mul(r, q1, q2)`
+// below (NOT element-wise).
 template <typename T> inline void neg(quat<T> & q) {
 	q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w;
 }
@@ -84,7 +83,8 @@ template <typename T> inline void mul(quat<T> & r, T s) {
 }
 
 // r = q1 * q2  (Hamilton product, right-to-left rotation composition).
-// Pre: &r != &q1 && &r != &q2. Use post_mul for in-place (r = r * q2).
+// Pre: &r != &q1 && &r != &q2. Use post_mul for r = r * q2 in place; r = q1 * r
+// needs a temporary.
 template <typename T> inline void mul(quat<T> & r, const quat<T> & q1, const quat<T> & q2) {
 	if constexpr (is_fixed_scalar_v<T>) {
 		using F = detail::fused<T>;

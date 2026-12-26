@@ -8,9 +8,11 @@
 // does, costs a rounding step a product and makes the sum worse by up to a raw unit a
 // product. Worse, fixed16's and fixed32's own multiply rounds down, so every sum of
 // them was biased: a free spin in fixed16 lost a fifth of its rate in a minute
-// (examples/headless_scalars.cpp), and keeps it to 2% rounded once to nearest. dot, cross, length_squared, the mat3 and quat products and the
-// same-type dot3_as go through here in a fixed-point type; float and double keep the
-// plain expressions, and their results.
+// (examples/headless_scalars.cpp), and keeps it to 2% rounded once to nearest.
+//
+// dot, cross, length_squared, the mat3 and quat products and the same-type dot3_as go
+// through here in a fixed-point type; float and double keep the plain expressions, and
+// their results.
 //
 //   using F = detail::fused<T>;
 //   T d = F::round(F::mul(a.x, b.x) + F::mul(a.y, b.y) - F::mul(a.z, b.z));

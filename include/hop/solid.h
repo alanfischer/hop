@@ -157,7 +157,7 @@ public:
 	//   trigger_scope_      — trigger / zone identification bits. When another
 	//                         solid is found to be statically overlapping this
 	//                         one (collision time t == 0), these bits are OR'd
-	//                         into the resulting collision::scope field. Lets
+	//                         into the resulting collision::trigger_scope field. Lets
 	//                         callers tag a solid as a "damage zone" or "water
 	//                         volume" and read which zones their player is
 	//                         currently inside off the trace result. Works for
@@ -207,7 +207,10 @@ public:
 	bool has_infinite_mass() const { return mass_ == infinite_mass(); }
 
 	// Position / Velocity / Force
-	void set_position(const vec3<T> & pos);
+	void set_position(const vec3<T> & pos) {
+		set_position_direct(pos);
+		activate();
+	}
 	const vec3<T> & get_position() const { return position_; }
 	// Static orientation: a fixed body rotation the narrowphase honors (traceable
 	// + GJK paths). No angular velocity / torque — see the rotation design notes.
@@ -624,11 +627,6 @@ private:
 	friend class shape<T, Q>;
 	friend class simulator<T, Q>;
 };
-
-template <typename T, typename Q> inline void solid<T, Q>::set_position(const vec3<T> & pos) {
-	set_position_direct(pos);
-	activate();
-}
 
 // A shape's world rotation, its solid's orientation times its own local rotation.
 // Most shapes have none, and the product by an identity is exact, so it is then a
