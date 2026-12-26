@@ -157,7 +157,6 @@ public:
 	using constraint_ptr = typename constraint<T, Q>::ptr; // what add_spring and the rest give
 	using constraint_type = typename constraint<T, Q>::type; // spring, rope or rigid
 	using shape_class = shape<T, Q>;
-	using constraint_class = constraint<T, Q>;
 	// Called for each new impact: the body whose motion found it (a), what it hit (b), their
 	// closing speed along the normal, and the normal (out of b, toward a).
 	using hit_callback = void (*)(void * user, const solid_ptr & a, const solid_ptr & b, T speed, const vec3<T> & normal);
