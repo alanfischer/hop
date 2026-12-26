@@ -25,7 +25,6 @@ enum class shape_type {
 template <typename T, typename Q> class shape : public std::enable_shared_from_this<shape<T, Q>> {
 public:
 	using ptr = std::shared_ptr<shape<T, Q>>;
-	using tr = scalar_traits<T>;
 
 	shape() : payload_(std::in_place_index<box_i>) {}
 	explicit shape(const aa_box<T> & box) : payload_(std::in_place_index<box_i>, box) {}
