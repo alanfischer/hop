@@ -676,6 +676,20 @@ private:
 	// (inv_inertia == 0). Called in Pass A by both contact modes, after the linear
 	// integration.
 	void integrate_angular(solid<T, Q> * solid_ptr, T dt);
+	// Pass A tail shared by update_solid and integrate_and_discover: cap and store the
+	// integrated velocity v (capped in place), record what external acceleration added
+	// (measured after the cap, so it is the real change; solve_contacts subtracts it
+	// back out of its restitution target), then spin the body and refresh its
+	// world_bound_ and manager entry so the broad phase that follows sees the new pose.
+	HOP_FORCE_INLINE void store_integrated_velocity(solid<T, Q> * solid_ptr, vec3<T> & v, T dt) {
+		cap_vec3(v, config_.max_velocity_component);
+		accumulate_ext_dv(solid_ptr, v);
+		solid_ptr->velocity_.set(v);
+		solid_ptr->clear_force();
+		integrate_angular(solid_ptr, dt);
+		if (manager_)
+			manager_->intra_update(solid_ptr, dt);
+	}
 	// Iterative non-linear Gauss–Seidel position solver (speculative pipeline):
 	// removes residual penetration as a pseudo-position correction, re-deriving
 	// each contact's separation from the running correction so multi-contact
@@ -1846,21 +1860,9 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		add(vel, solid_ptr->velocity_);
 	}
 
-	cap_vec3(vel, config_.max_velocity_component);
-	accumulate_ext_dv(solid_ptr, vel); // see integrate_and_discover / solve_contacts
-	solid_ptr->velocity_.set(vel);
-	solid_ptr->clear_force();
-
-	// Dynamic spin: integrate ω + orientation, refreshing world_bound_ so
-	// the broad-phase query below sees the new orientation. No-op for the default
-	// (inv_inertia == 0) body.
-	integrate_angular(solid_ptr, dt);
+	store_integrated_velocity(solid_ptr, vel, dt);
 
 	bool first = true;
-
-	if (manager_) {
-		manager_->intra_update(solid_ptr, dt);
-	}
 
 	cap_vec3(old_pos, config_.max_position_component);
 	cap_vec3(new_pos, config_.max_position_component);
@@ -2350,21 +2352,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	vec3<T> dv;
 	mul(dv, accel, dt);
 	add(v, dv);
-	cap_vec3(v, config_.max_velocity_component);
-	// What external acceleration added this tick, measured after the cap so it is the
-	// real change. solve_contacts subtracts it back out of the velocity restitution is
-	// computed from — see the restitution target there.
-	accumulate_ext_dv(solid_ptr, v);
-	solid_ptr->velocity_.set(v);
-	solid_ptr->clear_force();
-
-	// Dynamic spin: integrate ω + orientation, refreshing world_bound_ so
-	// the discovery broad phase below sees the new orientation. No-op for the default
-	// (inv_inertia == 0) body.
-	integrate_angular(solid_ptr, dt);
-
-	if (manager_)
-		manager_->intra_update(solid_ptr, dt);
+	store_integrated_velocity(solid_ptr, v, dt);
 
 	if (solid_ptr->collide_with_scope_ == 0)
 		return;
