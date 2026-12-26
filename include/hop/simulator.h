@@ -907,7 +907,7 @@ private:
 		return n < config_.angular_substeps_max ? n : config_.angular_substeps_max;
 	}
 
-	void calculate_epsilon_offset(vec3<T> & result, const vec3<T> & direction, const vec3<T> & normal) const {
+	void calculate_epsilon_offset(vec3<T> & result, const vec3<T> & direction) const {
 		T len = length(direction);
 		if (len > config_.epsilon) {
 			result.x = (-direction.x / len) * config_.epsilon;
@@ -918,7 +918,9 @@ private:
 		}
 	}
 
-	bool too_small(const vec3<T> & v, T epsilon) const {
+	// Whether every component of v is inside (-config_.epsilon, config_.epsilon).
+	bool too_small(const vec3<T> & v) const {
+		const T epsilon = config_.epsilon;
 		T x = v.x, y = v.y, z = v.z;
 		return x < epsilon && x > -epsilon && y < epsilon && y > -epsilon && z < epsilon && z > -epsilon;
 	}
@@ -1176,7 +1178,7 @@ private:
 		};
 
 		vec3<T> pos(from);
-		for (int iter = 0; iter < max_planes && !too_small(rem, config_.epsilon); ++iter) {
+		for (int iter = 0; iter < max_planes && !too_small(rem); ++iter) {
 			segment<T> path;
 			vec3<T> end;
 			add(end, pos, rem);
@@ -1226,7 +1228,7 @@ private:
 			}
 			// Stop epsilon short of the hit and slide the rest along it.
 			vec3<T> back, left;
-			calculate_epsilon_offset(back, rem, best.normal);
+			calculate_epsilon_offset(back, rem);
 			mul(left, rem, one - best.time);
 			add(pos, best.point, back);
 			rem = left;
@@ -1285,7 +1287,7 @@ private:
 		}
 		if (pc.time > T {}) {
 			vec3<T> off;
-			calculate_epsilon_offset(off, delta, pc.normal);
+			calculate_epsilon_offset(off, delta);
 			add(pos, pc.point, off);
 			return pc.time;
 		}
@@ -1965,7 +1967,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	while (true) {
 		if (!first) {
 			sub(temp, new_pos, old_pos);
-			if (too_small(temp, config_.epsilon)) {
+			if (too_small(temp)) {
 				new_pos.set(old_pos);
 				break;
 			}
@@ -2037,7 +2039,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				}
 				partner_moved = partner_done > T {};
 			} else {
-				calculate_epsilon_offset(old_pos, left_over, c.normal);
+				calculate_epsilon_offset(old_pos, left_over);
 				add(old_pos, c.point);
 			}
 			sub(left_over, new_pos, old_pos);
@@ -2188,7 +2190,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 					left_over.reset();
 			}
 
-			if (too_small(left_over, config_.epsilon)) {
+			if (too_small(left_over)) {
 				new_pos.set(old_pos);
 				break;
 			} else if (loop >= config_.max_collision_iterations) {
