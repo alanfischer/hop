@@ -3629,11 +3629,10 @@ void simulator<T, Q>::build_joint_rows(int nsolids, T dt) {
 		// anchor pair presents to an impulse, in every direction at once. Solving all
 		// three DOF together is the point — a ball-socket is fully coupled, and taking
 		// the axes one at a time converges at a rate that shows up as a sagging chain.
-		mat3<T> k;
 		const T diag = r.inv_ma + r.inv_mb;
-		k.set_at(0, 0, diag); k.set_at(0, 1, zero); k.set_at(0, 2, zero);
-		k.set_at(1, 0, zero); k.set_at(1, 1, diag); k.set_at(1, 2, zero);
-		k.set_at(2, 0, zero); k.set_at(2, 1, zero); k.set_at(2, 2, diag);
+		mat3<T> k(diag, zero, zero,
+		          zero, diag, zero,
+		          zero, zero, diag);
 		auto subtract_angular = [&k](const solid<T, Q> * s, const vec3<T> & lever) {
 			mat3<T> skew, tmp, term;
 			set_skew(skew, lever);
