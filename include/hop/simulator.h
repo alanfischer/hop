@@ -1594,6 +1594,14 @@ inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, ve
 	mul(out, s->get_inv_inertia_world(), v);
 }
 
+// The inverse angular mass s presents about a unit axis: axis · I⁻¹·axis, in T.
+template <typename T, typename Q>
+inline T inv_inertia_along(const solid<T, Q> * s, const vec3<T> & axis) {
+	vec3<T> t;
+	apply_inv_inertia_world(s, axis, t);
+	return dot(axis, t);
+}
+
 // The change in s's spin from impulse j at world lever r: I⁻¹·(r × j), in the rotation
 // scalar Q. The joint and contact solvers subtract it from one body and add it to the other.
 template <typename T, typename Q>
@@ -3624,16 +3632,10 @@ void simulator<T, Q>::build_joint_rows(int nsolids, T dt) {
 				mul(axis, qa, local_axis);  // parent's joint frame into world
 				neg(axis);                  // ...and point it at the way back in
 				T spin = zero;
-				if (r.a_rotates) {
-					vec3<T> t;
-					apply_inv_inertia_world(a, axis, t);
-					spin += dot(axis, t);
-				}
-				if (r.b_rotates) {
-					vec3<T> t;
-					apply_inv_inertia_world(b, axis, t);
-					spin += dot(axis, t);
-				}
+				if (r.a_rotates)
+					spin += inv_inertia_along(a, axis);
+				if (r.b_rotates)
+					spin += inv_inertia_along(b, axis);
 				// Neither end can turn about this axis. A limit has no linear half to
 				// fall back on, so there is nothing to solve.
 				if (spin <= zero)
@@ -5226,16 +5228,12 @@ void simulator<T, Q>::apply_rolling_resistance() {
 		T spin = zero_val;
 		T radius = zero_val;
 		if (p.a_rotates) {
-			vec3<T> t;
-			apply_inv_inertia_world(p.a, axis, t);
-			spin += dot(axis, t);
+			spin += inv_inertia_along(p.a, axis);
 			const T la = length(p.r_a);
 			if (la > radius) radius = la;
 		}
 		if (p.b_rotates) {
-			vec3<T> t;
-			apply_inv_inertia_world(p.b, axis, t);
-			spin += dot(axis, t);
+			spin += inv_inertia_along(p.b, axis);
 			const T lb = length(p.r_b);
 			if (lb > radius) radius = lb;
 		}
