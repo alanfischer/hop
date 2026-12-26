@@ -2914,8 +2914,13 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 			else if (is_polytope_shape(sh1->get_type()) && is_polytope_shape(sh2->get_type())
 			         && pair_is_oriented(s1, s2, sh1, sh2)) {
 				trace_pair_oriented_polytope(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon, discovery);
-			} else if (gjk_eligible_pair(sh1->get_type(), sh2->get_type())
-			           && pair_is_oriented(s1, s2, sh1, sh2)) {
+			}
+			// Rounded×polytope that GJK did not take: a convex_solid always goes through
+			// the plane-inflation sweep (rotated or not); a box only when the pair is
+			// rotated, as the axis-aligned box paths below are exact for the rest.
+			else if (gjk_eligible_pair(sh1->get_type(), sh2->get_type())
+			           && (sh1->get_type() == shape_type::convex_solid || sh2->get_type() == shape_type::convex_solid
+			               || pair_is_oriented(s1, s2, sh1, sh2))) {
 				if (is_rounded_shape(sh1->get_type()))
 					trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 				else
@@ -3005,8 +3010,6 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				capsule<T> cap;
 				cap.set(origin, sh2->get_capsule().direction, sh2->get_capsule().radius + sh1->get_sphere().radius + margin);
 				trace_capsule(col, seg, cap, epsilon, exact);
-			} else if (sh1->get_type() == shape_type::sphere && sh2->get_type() == shape_type::convex_solid) {
-				trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 			}
 			// Capsule vs *
 			else if (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::box) {
@@ -3032,11 +3035,6 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				capsule<T> cap;
 				cap.set(origin, dir, sh1->get_capsule().radius + sh2->get_sphere().radius + margin);
 				trace_capsule(col, seg, cap, epsilon, exact);
-			} else if (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::convex_solid) {
-				// Fallback (deep core penetration): capsule support relative to its
-				// A endpoint, r + max(0, n·D). Inflate each plane and sweep A through
-				// the resulting convex. Wrong normal near edges, but recovers depth.
-				trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 			} else if (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::capsule) {
 				vec3<T> base;
 				base.set(s2->get_position());
@@ -3063,14 +3061,6 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				mul(sh2_offset, tr::half());
 				inflate_planes(cs);
 				trace_inverted_convex(col, seg, s1->get_position(), s2->get_position(), lp_delta, cs, sh2_offset, epsilon);
-			}
-			// Convex solid vs sphere
-			else if (sh1->get_type() == shape_type::convex_solid && sh2->get_type() == shape_type::sphere) {
-				trace_rounded_convex_inverted(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
-			}
-			// Convex solid vs capsule (mirror of capsule × convex)
-			else if (sh1->get_type() == shape_type::convex_solid && sh2->get_type() == shape_type::capsule) {
-				trace_rounded_convex_inverted(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 			}
 			// Minkowski difference sh2 ⊕ (-sh1) — locus of (sh1.pos - sh2.pos) at
 			// which the shapes overlap. Bounded by two plane families:
