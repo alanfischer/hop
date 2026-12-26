@@ -184,7 +184,7 @@ after ~200 s), and its edge sweep scales a short move up by at most 2^6, not 2^1
 The history below is `fixed12`'s, at 200 ms ticks. The first version took 532,000
 cycles a tick. What halved it, found with
 `mos-sim --profile` (cycles per instruction address, mapped to functions and to the
-`lite.h` lines they were inlined from):
+`lite/*.h` lines they were inlined from):
 
 | change | mean cycles a tick |
 |---|---|
@@ -338,7 +338,7 @@ Pillow.)
 
 ## How the scene differs from the full demo
 
-`hop::lite` has no rotation and one collider shape, a rounded box (see its header). So:
+`hop::lite` has no rotation and one body shape, a rounded box (see its header). So:
 
 - nothing tumbles;
 - the octahedron collides as a sphere reaching its vertices: exact against the walls,

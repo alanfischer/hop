@@ -52,7 +52,6 @@ namespace lite {
 // and HOP_LITE_BIND8, _BROADPHASE8, _KICK8, _REFRESH_BOUNDS8 likewise for a fixed8
 // simulator (simulator_arrays8, broadphase_job8, kick_job8).
 //
-//
 // The hooks themselves are bound in lite/simulator.h (platform_steps), which must come
 // after their declarations.
 

@@ -24,11 +24,8 @@ MOS_FLAGS="-std=c++17 -O2 -Icompat -I../../include -include fast_fixed12.h"
 MOS_FLAGS="$MOS_FLAGS -DHOP_FIXED12_MUL_RAW=fast_mul12 -DHOP_FIXED12_DIV_RAW=fast_div12 -DHOP_FIXED12_SQRT_RAW=fast_sqrt12"
 # fixed8's likewise (the demo's number type: see bounce_scene.h).
 MOS_FLAGS="$MOS_FLAGS -include fast_fixed8.h -DHOP_FIXED8_MUL_RAW=fast_mul8 -DHOP_FIXED8_DIV_RAW=fast_div8 -DHOP_FIXED8_SQRT_RAW=fast_sqrt8"
-# hop::lite's broadphase, kick and bounds refresh in 6502 assembly, likewise.
-MOS_FLAGS="$MOS_FLAGS -include fast_lite.h -DHOP_LITE_BIND=fast_lite_bind -DHOP_LITE_BROADPHASE=fast_broadphase_6502"
-MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK=fast_kick_6502 -DHOP_LITE_REFRESH_BOUNDS=fast_refresh_bounds_6502"
-MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_BIND8=fast_lite_bind8 -DHOP_LITE_BROADPHASE8=fast_broadphase8_6502"
-MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_KICK8=fast_kick8_6502 -DHOP_LITE_REFRESH_BOUNDS8=fast_refresh_bounds8_6502"
+# hop::lite's broadphase, kick and bounds refresh in 6502 assembly (fast_lite.h names its hooks).
+MOS_FLAGS="$MOS_FLAGS -include fast_lite.h"
 # None of these programs puts a body to sleep or asks for its hits, and the C64's has no room for either.
 MOS_FLAGS="$MOS_FLAGS -DHOP_LITE_NO_SLEEP -DHOP_LITE_NO_HITS"
 MOS_SRC="fast_fixed12_6502.s fast_fixed8_6502.s fast_lite_6502.s fast_lite8_6502.s mem_6502.s"
