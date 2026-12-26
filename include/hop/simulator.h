@@ -3478,18 +3478,16 @@ typename solid<T, Q>::touch * simulator<T, Q>::add_or_refresh_manifold(
 				return (t.partner && t.partner->inv_mass_ <= zero_val) ? 2 : 1;
 			};
 			int evict = 0;
-			T best_score {};
-			int best_rank = 0;
-			bool have_score = false;
-			for (int i = 0; i < solid<T, Q>::max_touches; ++i) {
+			int best_rank = rank(s->touches_[0]);
+			T best_score = -dot(s->touches_[0].normal, config_.gravity);
+			for (int i = 1; i < solid<T, Q>::max_touches; ++i) {
 				const int r = rank(s->touches_[i]);
 				T score = -dot(s->touches_[i].normal, config_.gravity);
-				if (!have_score || r < best_rank || (r == best_rank && score < best_score) ||
+				if (r < best_rank || (r == best_rank && score < best_score) ||
 				    (r == best_rank && score == best_score && s->touches_[i].last_tick < s->touches_[evict].last_tick)) {
 					evict = i;
 					best_score = score;
 					best_rank = r;
-					have_score = true;
 				}
 			}
 			found = &s->touches_[evict];
