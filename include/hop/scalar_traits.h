@@ -76,7 +76,6 @@ template <> struct scalar_traits<float> {
 	static constexpr float max_trace_component() { return 1e12f; }
 	static float default_max_velocity_component() { return 1000.0f; }
 	static float default_max_angular_velocity_component() { return 50.0f; } // rad/s (~8 rev/s)
-	static float default_max_force_component() { return 1000.0f; }
 	static float default_deactivate_speed(float epsilon) { return epsilon * 2.0f; }
 
 	// Cap — clamp + NaN guard
@@ -137,7 +136,6 @@ template <> struct scalar_traits<double> {
 	static constexpr double max_trace_component() { return 1e100; }
 	static double default_max_velocity_component() { return 1000.0; }
 	static double default_max_angular_velocity_component() { return 50.0; } // rad/s (~8 rev/s)
-	static double default_max_force_component() { return 1000.0; }
 	static double default_deactivate_speed(double epsilon) { return epsilon * 2.0; }
 
 	// Cap — clamp + NaN guard
@@ -359,7 +357,6 @@ template <> struct scalar_traits<fixed16> {
 	static fixed16 default_max_position_component() { return fixed16::from_raw(0x7FFF0000); } // ~32767
 	static fixed16 default_max_velocity_component() { return fixed16::from_int(104); }
 	static fixed16 default_max_angular_velocity_component() { return fixed16::from_int(50); } // rad/s (~8 rev/s)
-	static fixed16 default_max_force_component() { return fixed16::from_int(104); }
 	static fixed16 default_deactivate_speed(fixed16) { return fixed16::from_raw(int32_t(1) << 8); }
 
 	// Cap — branchless clamp (no NaN possible for fixed)
@@ -560,7 +557,6 @@ template <> struct scalar_traits<fixed32> {
 	static fixed32 default_max_position_component() { return fixed32::from_raw(int64_t(100000) << 32); } // not from_int: int may be 16 bits
 	static fixed32 default_max_velocity_component() { return fixed32::from_int(1000); }
 	static fixed32 default_max_angular_velocity_component() { return fixed32::from_int(50); } // rad/s (~8 rev/s)
-	static fixed32 default_max_force_component() { return fixed32::from_int(1000); }
 	// 2^-8 ≈ 0.0039, matching fixed16's default_deactivate_speed of from_raw(1 << 8) / 2^16
 	static fixed32 default_deactivate_speed(fixed32) { return fixed32::from_raw(1LL << 24); }
 
@@ -659,7 +655,6 @@ template <> struct scalar_traits<fixed12> {
 	// √(2047/3) ≈ 26: a capped vector's |v|² still fits, as fixed16's 104 does.
 	static fixed12 default_max_velocity_component() { return fixed12::from_int(26); }
 	static fixed12 default_max_angular_velocity_component() { return fixed12::from_int(50); } // rad/s (~8 rev/s)
-	static fixed12 default_max_force_component() { return fixed12::from_int(26); }
 	// 2^-8 ≈ 0.0039, matching fixed16's default_deactivate_speed.
 	static fixed12 default_deactivate_speed(fixed12) { return fixed12::from_raw(16); }
 
@@ -802,7 +797,6 @@ template <> struct scalar_traits<fixed8> {
 	// √(127/3) ≈ 6: a capped vector's |v|² still fits.
 	static fixed8 default_max_velocity_component() { return fixed8::from_int(6); }
 	static fixed8 default_max_angular_velocity_component() { return fixed8::from_int(6); } // rad/s (~1 rev/s): |w|² must fit
-	static fixed8 default_max_force_component() { return fixed8::from_int(6); }
 	// 2^-8 ≈ 0.0039, matching fixed16's default_deactivate_speed: one raw unit.
 	static fixed8 default_deactivate_speed(fixed8) { return fixed8::from_raw(1); }
 
