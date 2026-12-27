@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/force_inline.h>
 #include <hop/collision.h>
 #include <hop/math/bounding.h>
 #include <hop/math/gjk.h>
@@ -1006,6 +1007,22 @@ template <typename T, typename Q> inline bool shape_world_rotation(mat3<Q> & R, 
 	return R != mat3<Q>();
 }
 
+// Fill col from a conservative-advancement sweep: on a hit its time, normal and depth,
+// with col.point at s1's reference position then; otherwise a miss (time one).
+template <typename T, typename Q>
+HOP_FORCE_INLINE void fill_from_sweep(collision<T, Q> & col, const segment<T> & seg, const gjk_sweep_result<T> & res, bool hit) {
+	if (hit) {
+		col.time = res.time;
+		col.normal.set(res.normal);
+		col.depth = res.depth;
+		vec3<T> travel;
+		mul(travel, seg.direction, res.time);
+		add(col.point, seg.origin, travel);
+	} else {
+		col.time = scalar_traits<T>::one();
+	}
+}
+
 template <typename T, typename Q>
 inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
                                   solid<T, Q> * s1, solid<T, Q> * s2, shape<T, Q> * sh1, shape<T, Q> * sh2,
@@ -1191,16 +1208,7 @@ inline bool trace_pair_gjk(collision<T, Q> & col, const segment<T> & seg,
 	}
 	if (!res.valid)
 		return false;
-	if (res.hit) {
-		col.time = res.time;
-		col.normal.set(res.normal);
-		col.depth = res.depth;
-		vec3<T> travel;
-		mul(travel, seg.direction, res.time);
-		add(col.point, seg.origin, travel);
-	} else {
-		col.time = tr::one();
-	}
+	fill_from_sweep(col, seg, res, res.hit);
 	return true;
 }
 
@@ -1357,6 +1365,16 @@ inline void build_world_polytope(world_polytope<T> & wp, const shape<T, Q> * sh,
 template <typename T> constexpr T cso_same_distance() { return scalar_traits<T>::from_milli(1); }
 template <typename T> constexpr T cso_same_normal() { return scalar_traits<T>::from_milli(999); }
 
+// N's support distance along n, h_N(n) = sup_B(n) + sup_A(−n): the distance of its
+// tangent plane with normal n.
+template <typename T>
+HOP_FORCE_INLINE T cso_support(const world_polytope<T> & A, const world_polytope<T> & B, const vec3<T> & n) {
+	T a_along, a_against, b_along, b_against;
+	A.support_pair(n, a_along, a_against);
+	B.support_pair(n, b_along, b_against);
+	return b_along + a_against;
+}
+
 // Add N's tangent planes along n and −n, each unless one of the first `scan` planes
 // of `out` already is it. One pass serves both signs: a plane's normal dotted with −n
 // is that dot negated.
@@ -1414,14 +1432,8 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 	out.planes.clear();
 	out.vertices.clear();
 	out.planes.reserve(A.normals.size() + B.normals.size() + A.edges.size() * B.edges.size() * 2);
-	auto add_both = [&](const vec3<T> & n, bool negative_first, size_t scan) {
-		add_cso_plane_pair(out, A, B, n, negative_first, scan);
-	};
 	auto add_one = [&](const vec3<T> & n) {
-		T a_along, a_against, b_along, b_against;
-		A.support_pair(n, a_along, a_against);
-		B.support_pair(n, b_along, b_against);
-		const T d = b_along + a_against;
+		const T d = cso_support(A, B, n);
 		for (const auto & p : out.planes) {
 			if (dot(p.normal, n) > cso_same_normal<T>() && tr::abs(p.distance - d) <= cso_same_distance<T>())
 				return;
@@ -1433,7 +1445,7 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 	// B's need no scan at all, A's only one over B's.
 	if (B.is_box) {
 		for (const auto & eb : B.edges)
-			add_both(eb, false, 0);
+			add_cso_plane_pair(out, A, B, eb, false, 0);
 	} else {
 		for (const auto & nb : B.normals)
 			add_one(nb);
@@ -1441,7 +1453,7 @@ inline void build_polytope_cso(convex_solid<T> & out, const world_polytope<T> & 
 	if (A.is_box) {
 		const size_t b_planes = out.planes.size();
 		for (const auto & ea : A.edges)
-			add_both(ea, true, b_planes);
+			add_cso_plane_pair(out, A, B, ea, true, b_planes);
 	} else {
 		for (const auto & na : A.normals)
 			add_one(-na);
@@ -1527,12 +1539,10 @@ inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, c
 			// N = S_B ⊖ S_A: B's face normals as they are, A's negated (as in
 			// build_polytope_cso), each at h_N(n) = sup_B(n) + sup_A(−n).
 			const vec3<T> n = box_is_target ? f : -f;
-			T a_along, a_against, b_along, b_against;
-			A.support_pair(n, a_along, a_against);
-			B.support_pair(n, b_along, b_against);
+			const T d = cso_support(A, B, n);
 			out.planes.clear();
 			out.vertices.clear();
-			out.planes.push_back(plane<T>(n, b_along + a_against));
+			out.planes.push_back(plane<T>(n, d));
 			return true;
 		}
 		// The edge case: inside along one axis, beyond the centre on the other two. The
@@ -1559,10 +1569,7 @@ inline bool build_face_cso(convex_solid<T> & out, const world_polytope<T> & A, c
 		out.vertices.clear();
 		for (int i = 0; i < 2; ++i) {
 			const vec3<T> n = box_is_target ? face[i] : -face[i];
-			T a_along, a_against, b_along, b_against;
-			A.support_pair(n, a_along, a_against);
-			B.support_pair(n, b_along, b_against);
-			out.planes.push_back(plane<T>(n, b_along + a_against));
+			out.planes.push_back(plane<T>(n, cso_support(A, B, n)));
 		}
 		// edge_A × edge_B, in that order, as build_polytope_cso crosses them
 		const vec3<T> & e = box.edges[along];
@@ -1702,16 +1709,7 @@ inline void trace_pair_oriented_polytope(collision<T, Q> & col, const segment<T>
 	// >0 separated (the true surface gap), ~0 touching, <0 penetrating.
 	gjk_sweep_result<T> res;
 	sweep_cso(res, cso, seg.direction, margin, epsilon, discovery);
-	if (res.valid && res.hit) {
-		col.time = res.time;
-		col.normal.set(res.normal);
-		col.depth = res.depth;
-		vec3<T> travel;
-		mul(travel, seg.direction, res.time);
-		add(col.point, seg.origin, travel);
-	} else {
-		col.time = tr::one();
-	}
+	fill_from_sweep(col, seg, res, res.valid && res.hit);
 }
 
 // True when any of the pair's solid orientations or shape local rotations is
@@ -2146,6 +2144,18 @@ inline int reduce_manifold(contact_point<T> * pts, int count, int keep) {
 	return nchosen;
 }
 
+// The tail every manifold builder shares: reduce the nscratch candidates in scratch to
+// what fits (max_out, and max_manifold_points) and copy them to out. Returns how many.
+template <typename T>
+HOP_FORCE_INLINE int keep_manifold(contact_point<T> * out, int max_out, contact_point<T> * scratch, int nscratch) {
+	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
+	const int kept = reduce_manifold(scratch, nscratch, cap);
+	int written = 0;
+	for (; written < kept && written < max_out; ++written)
+		out[written] = scratch[written];
+	return written;
+}
+
 // The manifold between one polytope shape pair, given the separating normal the existing
 // narrowphase already computed. `n` runs from s2 toward s1 (partner → self), the
 // convention a touch slot stores. Points are produced in the frame of `origin` (the
@@ -2193,7 +2203,6 @@ inline int clip_manifold(contact_point<T> * out, int max_out,
 	else
 		neg(point_normal, ref.normal);
 
-	int written = 0;
 	contact_point<T> scratch[manifold_face<T>::max_verts * 2];
 	int nscratch = 0;
 	for (int i = 0; i < nclipped && nscratch < static_cast<int>(sizeof(scratch) / sizeof(scratch[0])); ++i) {
@@ -2206,10 +2215,7 @@ inline int clip_manifold(contact_point<T> * out, int max_out,
 	}
 	if (nscratch == 0)
 		return 0;
-	const int kept = reduce_manifold(scratch, nscratch, max_out < max_manifold_points ? max_out : max_manifold_points);
-	for (int i = 0; i < kept && written < max_out; ++i)
-		out[written++] = scratch[i];
-	return written;
+	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
 // The manifold between a polytope mover and a TRACEABLE — the path that matters for a
@@ -2337,11 +2343,7 @@ inline int manifold_for_traceable(contact_point<T> * out, int max_out,
 	}
 	if (nscratch == 0)
 		return 0;
-	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
-	const int kept = reduce_manifold(scratch, nscratch, cap);
-	for (int i = 0; i < kept; ++i)
-		out[i] = scratch[i];
-	return kept;
+	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
 // A capsule lying on its side against a polytope: the partner's face is the reference,
@@ -2402,11 +2404,7 @@ inline int witnesses_against_face(contact_point<T> * out, int max_out,
 	}
 	if (nscratch < 2)
 		return 0;  // one point is what the single-contact path already gives
-	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
-	const int kept = reduce_manifold(scratch, nscratch, cap);
-	for (int i = 0; i < kept; ++i)
-		out[i] = scratch[i];
-	return kept;
+	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
 // A manifold seen from the other side of its pair: the same points, normals reversed.
@@ -2579,10 +2577,7 @@ inline int manifold_for_solids(contact_point<T> * out, int max_out, const collis
 	}
 	if (nscratch == 0)
 		return 0;
-	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
-	const int kept = reduce_manifold(scratch, nscratch, cap);
-	for (int i = 0; i < kept; ++i)
-		out[i] = scratch[i];
+	const int kept = keep_manifold(out, max_out, scratch, nscratch);
 	if (flip)
 		flip_manifold_normals(out, kept);
 	return kept;
@@ -2806,10 +2801,8 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 	// the exact-shape fast path is unaffected). Combined-radius pairs (sphere,
 	// capsule) add the margin to their radius directly at the call site.
 	auto inflate_box = [&](aa_box<T> & b) {
-		if (margin > zero_val) {
-			b.mins.x -= margin; b.mins.y -= margin; b.mins.z -= margin;
-			b.maxs.x += margin; b.maxs.y += margin; b.maxs.z += margin;
-		}
+		if (margin > zero_val)
+			grow(b, margin);
 	};
 	auto inflate_planes = [&](convex_solid<T> & c) {
 		if (margin > zero_val)
@@ -2916,8 +2909,13 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 			else if (is_polytope_shape(sh1->get_type()) && is_polytope_shape(sh2->get_type())
 			         && pair_is_oriented(s1, s2, sh1, sh2)) {
 				trace_pair_oriented_polytope(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon, discovery);
-			} else if (gjk_eligible_pair(sh1->get_type(), sh2->get_type())
-			           && pair_is_oriented(s1, s2, sh1, sh2)) {
+			}
+			// Rounded×polytope that GJK did not take: a convex_solid always goes through
+			// the plane-inflation sweep (rotated or not); a box only when the pair is
+			// rotated, as the axis-aligned box paths below are exact for the rest.
+			else if (gjk_eligible_pair(sh1->get_type(), sh2->get_type())
+			           && (sh1->get_type() == shape_type::convex_solid || sh2->get_type() == shape_type::convex_solid
+			               || pair_is_oriented(s1, s2, sh1, sh2))) {
 				if (is_rounded_shape(sh1->get_type()))
 					trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 				else
@@ -3007,8 +3005,6 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				capsule<T> cap;
 				cap.set(origin, sh2->get_capsule().direction, sh2->get_capsule().radius + sh1->get_sphere().radius + margin);
 				trace_capsule(col, seg, cap, epsilon, exact);
-			} else if (sh1->get_type() == shape_type::sphere && sh2->get_type() == shape_type::convex_solid) {
-				trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 			}
 			// Capsule vs *
 			else if (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::box) {
@@ -3034,11 +3030,6 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				capsule<T> cap;
 				cap.set(origin, dir, sh1->get_capsule().radius + sh2->get_sphere().radius + margin);
 				trace_capsule(col, seg, cap, epsilon, exact);
-			} else if (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::convex_solid) {
-				// Fallback (deep core penetration): capsule support relative to its
-				// A endpoint, r + max(0, n·D). Inflate each plane and sweep A through
-				// the resulting convex. Wrong normal near edges, but recovers depth.
-				trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 			} else if (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::capsule) {
 				vec3<T> base;
 				base.set(s2->get_position());
@@ -3065,14 +3056,6 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 				mul(sh2_offset, tr::half());
 				inflate_planes(cs);
 				trace_inverted_convex(col, seg, s1->get_position(), s2->get_position(), lp_delta, cs, sh2_offset, epsilon);
-			}
-			// Convex solid vs sphere
-			else if (sh1->get_type() == shape_type::convex_solid && sh2->get_type() == shape_type::sphere) {
-				trace_rounded_convex_inverted(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
-			}
-			// Convex solid vs capsule (mirror of capsule × convex)
-			else if (sh1->get_type() == shape_type::convex_solid && sh2->get_type() == shape_type::capsule) {
-				trace_rounded_convex_inverted(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 			}
 			// Minkowski difference sh2 ⊕ (-sh1) — locus of (sh1.pos - sh2.pos) at
 			// which the shapes overlap. Bounded by two plane families:

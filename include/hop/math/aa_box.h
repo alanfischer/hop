@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/force_inline.h>
 #include <hop/math/vec3.h>
 
 namespace hop {
@@ -105,6 +106,16 @@ template <typename T> inline void sub(aa_box<T> & b, const vec3<T> & p) {
 	b.maxs.x -= p.x;
 	b.maxs.y -= p.y;
 	b.maxs.z -= p.z;
+}
+
+// Grow every side of b by m (mins x,y,z then maxs x,y,z).
+template <typename T> HOP_FORCE_INLINE void grow(aa_box<T> & b, T m) {
+	b.mins.x -= m;
+	b.mins.y -= m;
+	b.mins.z -= m;
+	b.maxs.x += m;
+	b.maxs.y += m;
+	b.maxs.z += m;
 }
 
 } // namespace hop

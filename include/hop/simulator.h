@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <hop/body_flags.h>
 #include <hop/collide.h>
+#include <hop/force_inline.h>
 #include <hop/collision.h>
 #include <hop/constraint.h>
 #include <hop/manager.h>
@@ -18,18 +19,6 @@
 #include <type_traits>
 #include <vector>
 
-// For the solver's per-contact visits, which the sweeps call in their innermost loops:
-// left to itself the compiler may outline them, and a fixed-point pile then runs ~10%
-// slower.
-#ifndef HOP_FORCE_INLINE
-#if defined(_MSC_VER)
-#define HOP_FORCE_INLINE __forceinline
-#elif defined(__GNUC__)
-#define HOP_FORCE_INLINE inline __attribute__((always_inline))
-#else
-#define HOP_FORCE_INLINE inline
-#endif
-#endif
 
 namespace hop {
 
@@ -676,6 +665,20 @@ private:
 	// (inv_inertia == 0). Called in Pass A by both contact modes, after the linear
 	// integration.
 	void integrate_angular(solid<T, Q> * solid_ptr, T dt);
+	// Pass A tail shared by update_solid and integrate_and_discover: cap and store the
+	// integrated velocity v (capped in place), record what external acceleration added
+	// (measured after the cap, so it is the real change; solve_contacts subtracts it
+	// back out of its restitution target), then spin the body and refresh its
+	// world_bound_ and manager entry so the broad phase that follows sees the new pose.
+	HOP_FORCE_INLINE void store_integrated_velocity(solid<T, Q> * solid_ptr, vec3<T> & v, T dt) {
+		cap_vec3(v, config_.max_velocity_component);
+		accumulate_ext_dv(solid_ptr, v);
+		solid_ptr->velocity_.set(v);
+		solid_ptr->clear_force();
+		integrate_angular(solid_ptr, dt);
+		if (manager_)
+			manager_->intra_update(solid_ptr, dt);
+	}
 	// Iterative non-linear Gauss–Seidel position solver (speculative pipeline):
 	// removes residual penetration as a pseudo-position correction, re-deriving
 	// each contact's separation from the running correction so multi-contact
@@ -730,12 +733,7 @@ public:
 	int find_solids_in_aa_box(const aa_box<T> & box, solid<T, Q> * solids[], int max_solids,
 	                          int collide_with_bits = -1) const {
 		aa_box<T> expanded(box);
-		expanded.mins.x -= config_.epsilon;
-		expanded.mins.y -= config_.epsilon;
-		expanded.mins.z -= config_.epsilon;
-		expanded.maxs.x += config_.epsilon;
-		expanded.maxs.y += config_.epsilon;
-		expanded.maxs.z += config_.epsilon;
+		grow(expanded, config_.epsilon);
 
 		int amount = -1;
 		if (manager_) {
@@ -1096,12 +1094,7 @@ private:
 		if (manager_ && static_cast<int>(anchors_.size()) > anchor_scan_limit)
 			return find_solids_in_aa_box(box, solids, max_solids);
 		aa_box<T> expanded(box); // as find_solids_in_aa_box expands it
-		expanded.mins.x -= config_.epsilon;
-		expanded.mins.y -= config_.epsilon;
-		expanded.mins.z -= config_.epsilon;
-		expanded.maxs.x += config_.epsilon;
-		expanded.maxs.y += config_.epsilon;
-		expanded.maxs.z += config_.epsilon;
+		grow(expanded, config_.epsilon);
 		int amount = 0;
 		for (auto * s : anchors_)
 			if (amount < max_solids && test_intersection(expanded, s->world_bound_))
@@ -1126,12 +1119,7 @@ private:
 		sub(box, solid_ptr->position_);
 		add(box, from);
 		const T m = tr::max_val(tr::abs(rem.x), tr::max_val(tr::abs(rem.y), tr::abs(rem.z))) + config_.epsilon;
-		box.mins.x -= m;
-		box.mins.y -= m;
-		box.mins.z -= m;
-		box.maxs.x += m;
-		box.maxs.y += m;
-		box.maxs.z += m;
+		grow(box, m);
 		num_spacial_collection_ =
 		    find_anchors_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 		const int bits = solid_ptr->collide_with_scope_;
@@ -1257,12 +1245,7 @@ private:
 			sub(box, mover->position_);
 			add(box, pos);
 			T m = length(delta) + config_.epsilon;
-			box.mins.x -= m;
-			box.mins.y -= m;
-			box.mins.z -= m;
-			box.maxs.x += m;
-			box.maxs.y += m;
-			box.maxs.z += m;
+			grow(box, m);
 			num_spacial_collection_ =
 			    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 			trace_solid_with_current_spacials(pc, mover, seg, trace_query {mover->collide_with_scope_}, false, ignore);
@@ -1492,7 +1475,7 @@ private:
 	// The per-row impulse steps the phases share.
 	void contact_point_vrel(const contact_pair & p, vec3<T> & vrel) const;
 	static void apply_linear(solver_body & sa, solver_body & sb, const vec3<T> & delta, T inv_a, T inv_b);
-	void apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b);
+	void apply_pair_impulse(contact_pair & p, const vec3<T> & delta);
 	void apply_normal_impulse(contact_pair & p, T effective, T inv_a, T inv_b);
 	void apply_friction_rows(contact_pair & p, T d1, T d2);
 	void solve_normal(contact_pair & p, T inv_a, T inv_b, T inv_sum);
@@ -1598,6 +1581,14 @@ inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, ve
 		return;
 	}
 	mul(out, s->get_inv_inertia_world(), v);
+}
+
+// The inverse angular mass s presents about a unit axis: axis · I⁻¹·axis, in T.
+template <typename T, typename Q>
+HOP_FORCE_INLINE T inv_inertia_along(const solid<T, Q> * s, const vec3<T> & axis) {
+	vec3<T> t;
+	apply_inv_inertia_world(s, axis, t);
+	return dot(axis, t);
 }
 
 // The change in s's spin from impulse j at world lever r: I⁻¹·(r × j), in the rotation
@@ -1801,16 +1792,15 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 
 	old_pos.set(solid_ptr->position_);
 
-	// Integration
+	// Integration. Every integrator's first stage is the same Euler step from old_pos.
+	integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 	if (config_.integrator == integrator_type::euler) {
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		mul(new_pos, dx1, dt);
 		add(new_pos, old_pos);
 		mul(vel, dv1, dt);
 		add(vel, solid_ptr->velocity_);
 	} else if (config_.integrator == integrator_type::improved) {
 		T hdt = dt / two;
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, dt, dx2, dv2);
@@ -1829,7 +1819,6 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		}
 		const T qdt = heun_qdt_;
 		const T ttdt = heun_ttdt_;
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, ttdt, dx2, dv2);
@@ -1844,7 +1833,6 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	} else if (config_.integrator == integrator_type::runge_kutta) {
 		T hdt = dt / two;
 		T sdt = dt / tr::from_int(6);
-		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, zero_vec, zero_vec, dt, dx1, dv1);
 		new_pos.set(dx1);
 		vel.set(dv1);
 		integration_step(solid_ptr, old_pos, solid_ptr->velocity_, dx1, dv1, hdt, dx2, dv2);
@@ -1866,21 +1854,9 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		add(vel, solid_ptr->velocity_);
 	}
 
-	cap_vec3(vel, config_.max_velocity_component);
-	accumulate_ext_dv(solid_ptr, vel); // see integrate_and_discover / solve_contacts
-	solid_ptr->velocity_.set(vel);
-	solid_ptr->clear_force();
-
-	// Dynamic spin: integrate ω + orientation, refreshing world_bound_ so
-	// the broad-phase query below sees the new orientation. No-op for the default
-	// (inv_inertia == 0) body.
-	integrate_angular(solid_ptr, dt);
+	store_integrated_velocity(solid_ptr, vel, dt);
 
 	bool first = true;
-
-	if (manager_) {
-		manager_->intra_update(solid_ptr, dt);
-	}
 
 	cap_vec3(old_pos, config_.max_position_component);
 	cap_vec3(new_pos, config_.max_position_component);
@@ -1920,12 +1896,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 		// reach the geometry its oriented narrowphase collides against, and tunnel until
 		// it sank far enough for the un-rotated box to reach.
 		aa_box<T> box(solid_ptr->world_bound_);
-		box.mins.x -= m;
-		box.mins.y -= m;
-		box.mins.z -= m;
-		box.maxs.x += m;
-		box.maxs.y += m;
-		box.maxs.z += m;
+		grow(box, m);
 
 		num_spacial_collection_ =
 		    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
@@ -2375,21 +2346,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	vec3<T> dv;
 	mul(dv, accel, dt);
 	add(v, dv);
-	cap_vec3(v, config_.max_velocity_component);
-	// What external acceleration added this tick, measured after the cap so it is the
-	// real change. solve_contacts subtracts it back out of the velocity restitution is
-	// computed from — see the restitution target there.
-	accumulate_ext_dv(solid_ptr, v);
-	solid_ptr->velocity_.set(v);
-	solid_ptr->clear_force();
-
-	// Dynamic spin: integrate ω + orientation, refreshing world_bound_ so
-	// the discovery broad phase below sees the new orientation. No-op for the default
-	// (inv_inertia == 0) body.
-	integrate_angular(solid_ptr, dt);
-
-	if (manager_)
-		manager_->intra_update(solid_ptr, dt);
+	store_integrated_velocity(solid_ptr, v, dt);
 
 	if (solid_ptr->collide_with_scope_ == 0)
 		return;
@@ -2410,12 +2367,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 	T reach = tr::max_val(tr::abs(delta.x), tr::max_val(tr::abs(delta.y), tr::abs(delta.z))) + config_.speculative_margin + config_.epsilon;
 	reach += spin_broadphase_reach(solid_ptr, dt); // cover a spinner's swept surface (0 if not spinning)
 	aa_box<T> box(solid_ptr->world_bound_);
-	box.mins.x -= reach;
-	box.mins.y -= reach;
-	box.mins.z -= reach;
-	box.maxs.x += reach;
-	box.maxs.y += reach;
-	box.maxs.z += reach;
+	grow(box, reach);
 	num_spacial_collection_ =
 	    find_solids_in_aa_box(box, spacial_collection_.data(), static_cast<int>(spacial_collection_.size()));
 
@@ -3669,16 +3621,10 @@ void simulator<T, Q>::build_joint_rows(int nsolids, T dt) {
 				mul(axis, qa, local_axis);  // parent's joint frame into world
 				neg(axis);                  // ...and point it at the way back in
 				T spin = zero;
-				if (r.a_rotates) {
-					vec3<T> t;
-					apply_inv_inertia_world(a, axis, t);
-					spin += dot(axis, t);
-				}
-				if (r.b_rotates) {
-					vec3<T> t;
-					apply_inv_inertia_world(b, axis, t);
-					spin += dot(axis, t);
-				}
+				if (r.a_rotates)
+					spin += inv_inertia_along(a, axis);
+				if (r.b_rotates)
+					spin += inv_inertia_along(b, axis);
 				// Neither end can turn about this axis. A limit has no linear half to
 				// fall back on, so there is nothing to solve.
 				if (spin <= zero)
@@ -3768,16 +3714,7 @@ void simulator<T, Q>::solve_joints() {
 			if (mag > r.impulse_clamp)
 				mul(lambda, r.impulse_clamp / mag);
 		}
-		if (r.inv_ma > zero) {
-			vec3<T> d;
-			mul(d, lambda, -r.inv_ma);
-			add(sa.velocity, d);
-		}
-		if (r.inv_mb > zero) {
-			vec3<T> d;
-			mul(d, lambda, r.inv_mb);
-			add(sb.velocity, d);
-		}
+		apply_linear(sa, sb, lambda, r.inv_ma, r.inv_mb);
 		if (r.a_rotates)
 			sub(sa.angular_velocity, spin_change(r.a, r.r_a, lambda));
 		if (r.b_rotates)
@@ -3923,14 +3860,14 @@ inline void simulator<T, Q>::apply_linear(solver_body & sa, solver_body & sb, co
 	}
 }
 
-// Apply a constraint impulse `delta` split across the pair — the general
-// split-impulse step shared by the friction sweep and shock phase.
+// Apply a constraint impulse `delta` split across the pair by its own inverse
+// masses — the general split-impulse step of the warm start and friction visits.
 template <typename T, typename Q>
-inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> & delta, T inv_a, T inv_b) {
+inline void simulator<T, Q>::apply_pair_impulse(contact_pair & p, const vec3<T> & delta) {
 	solver_body & sa = solver_bodies_[p.index_a];
 	solver_body & sb = solver_bodies_[p.index_b];
 	solver_changed_ = true;
-	apply_linear(sa, sb, delta, inv_a, inv_b);
+	apply_linear(sa, sb, delta, p.inv_ma, p.inv_mb);
 	// The same impulse torques each finite-inertia body about the contact
 	// point. Δω_a -= Iₐ⁻¹(rₐ × J); Δω_b += I_b⁻¹(r_b × J) (delta is a's-convention
 	// J; b receives +J). No-op for inv_inertia==0 bodies (the gate keeps the
@@ -4421,7 +4358,7 @@ void simulator<T, Q>::warm_start_contacts() {
 			if (p.at1 != zero_val || p.at2 != zero_val)
 				apply_friction_rows(p, p.at1, p.at2);
 		} else if (!is_zero(p.accum_t)) {
-			apply_pair_impulse(p, p.accum_t, p.inv_ma, p.inv_mb);
+			apply_pair_impulse(p, p.accum_t);
 		}
 	}
 }
@@ -4454,7 +4391,7 @@ HOP_FORCE_INLINE void simulator<T, Q>::friction_visit(contact_pair & p) {
 			vec3<T> undo;
 			neg(undo, p.accum_t);
 			p.accum_t.reset();
-			apply_pair_impulse(p, undo, p.inv_ma, p.inv_mb);
+			apply_pair_impulse(p, undo);
 		}
 		return;
 	}
@@ -4491,7 +4428,7 @@ HOP_FORCE_INLINE void simulator<T, Q>::friction_visit(contact_pair & p) {
 	sub(delta, new_accum_t, p.accum_t);
 	p.accum_t.set(new_accum_t);
 	if (!is_zero(delta)) {
-		apply_pair_impulse(p, delta, p.inv_ma, p.inv_mb);
+		apply_pair_impulse(p, delta);
 	}
 }
 
@@ -4699,7 +4636,7 @@ void simulator<T, Q>::build_colouring(bool wide_rows) {
 					vec3<T> undo;
 					neg(undo, r.accum_t);
 					r.accum_t.reset();
-					apply_pair_impulse(r, undo, r.inv_ma, r.inv_mb);
+					apply_pair_impulse(r, undo);
 				}
 			}
 			k += len - 1;
@@ -5280,16 +5217,12 @@ void simulator<T, Q>::apply_rolling_resistance() {
 		T spin = zero_val;
 		T radius = zero_val;
 		if (p.a_rotates) {
-			vec3<T> t;
-			apply_inv_inertia_world(p.a, axis, t);
-			spin += dot(axis, t);
+			spin += inv_inertia_along(p.a, axis);
 			const T la = length(p.r_a);
 			if (la > radius) radius = la;
 		}
 		if (p.b_rotates) {
-			vec3<T> t;
-			apply_inv_inertia_world(p.b, axis, t);
-			spin += dot(axis, t);
+			spin += inv_inertia_along(p.b, axis);
 			const T lb = length(p.r_b);
 			if (lb > radius) radius = lb;
 		}

@@ -72,22 +72,10 @@ struct fixed16 {
 
 	constexpr fixed16 operator%(fixed16 b) const { return from_raw(raw % b.raw); }
 
-	constexpr fixed16 & operator+=(fixed16 b) {
-		raw += b.raw;
-		return *this;
-	}
-	constexpr fixed16 & operator-=(fixed16 b) {
-		raw -= b.raw;
-		return *this;
-	}
-	constexpr fixed16 & operator*=(fixed16 b) {
-		*this = *this * b;
-		return *this;
-	}
-	constexpr fixed16 & operator/=(fixed16 b) {
-		*this = *this / b;
-		return *this;
-	}
+	constexpr fixed16 & operator+=(fixed16 b) { return *this = *this + b; }
+	constexpr fixed16 & operator-=(fixed16 b) { return *this = *this - b; }
+	constexpr fixed16 & operator*=(fixed16 b) { return *this = *this * b; }
+	constexpr fixed16 & operator/=(fixed16 b) { return *this = *this / b; }
 
 	// Comparison operators
 	constexpr bool operator==(fixed16 b) const { return raw == b.raw; }

@@ -255,8 +255,7 @@ private:
 		box.merge(verts_[t.i1]);
 		box.merge(verts_[t.i2]);
 		const T eps = bound_padding_;
-		box.mins.x -= eps; box.mins.y -= eps; box.mins.z -= eps;
-		box.maxs.x += eps; box.maxs.y += eps; box.maxs.z += eps;
+		grow(box, eps);
 	}
 
 };

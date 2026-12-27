@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/force_inline.h>
 #include <hop/hop.h>
 #include <cstdint>
 #include <type_traits>
@@ -160,24 +161,24 @@ inline void face_side(hop::vec3<T> & n, const hop::vec3<T> corner[3], const hop:
 
 // --- capsule (and sphere) vs triangle: closest points of the spine ---
 
-// One-sided (FRONT face) static-overlap recovery of a capsule spine (explicit
-// endpoints p1,p2 + radius) against a triangle, all in the same frame. Returns
-// true + push-out depth/normal when within radius + margin of the front face.
+// One-sided (FRONT face) static contact of a capsule spine (explicit endpoints p1,p2 +
+// radius) with a triangle, all in the same frame. True when the spine is within
+// radius + margin of the front face, with d its distance from the triangle, n the unit
+// normal from the triangle toward it and ct the closest point on the triangle.
 template <typename T>
-inline bool recover_capsule_triangle(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius,
-                                     const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
-                                     const hop::vec3<T> & face_n, unsigned active, T margin, T & out_depth,
-                                     hop::vec3<T> & out_normal) {
+HOP_FORCE_INLINE bool capsule_front_contact(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius, T margin,
+                                  const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
+                                  const hop::vec3<T> & face_n, unsigned active, T & d, hop::vec3<T> & n,
+                                  hop::vec3<T> & ct) {
 	using tr = hop::scalar_traits<T>;
-	hop::vec3<T> cs, ct;
-	T d2 = hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
-	T thresh = radius + margin;
-	if (d2 > thresh * thresh)
+	hop::vec3<T> cs;
+	const T d2 = hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
+	const T reach = radius + margin;
+	if (d2 > reach * reach)
 		return false;
-	T d = tr::sqrt(d2);
+	d = tr::sqrt(d2);
 	// Normal from triangle toward the spine; degenerate when the spine pierces
 	// the face (d≈0) — fall back to the stored face normal (keeps the push up).
-	hop::vec3<T> n;
 	if (d > contact_eps<T>()) {
 		hop::sub(n, cs, ct);
 		hop::mul(n, tr::one() / d);
@@ -190,11 +191,6 @@ inline bool recover_capsule_triangle(const hop::vec3<T> & p1, const hop::vec3<T>
 	const hop::vec3<T> corner[3] = {a, b, c};
 	if (touches_seam(corner, n, active))
 		n = face_n;
-	T depth = radius - d;
-	if (depth < T {})
-		depth = T {};
-	out_depth = depth;
-	out_normal = n;
 	return true;
 }
 
@@ -362,9 +358,12 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
                                       bool & found, T & best_depth) {
 	using tr = hop::scalar_traits<T>;
 	if (is_static) {
-		T depth;
-		hop::vec3<T> n;
-		if (recover_capsule_triangle(p1, p2, radius, a, b, c, face_n, active, margin, depth, n)) {
+		T d;
+		hop::vec3<T> n, ct;
+		if (capsule_front_contact(p1, p2, radius, margin, a, b, c, face_n, active, d, n, ct)) {
+			T depth = radius - d;  // the push-out to the true (un-margined) surface
+			if (depth < T {})
+				depth = T {};
 			if (!found || depth > best_depth) {
 				best_depth = depth;
 				result.time = T {};
@@ -372,8 +371,6 @@ inline void capsule_local_vs_triangle(const hop::vec3<T> & p1, const hop::vec3<T
 				result.normal = n;
 				result.point = local_seg.origin;
 				found = true;
-				hop::vec3<T> cs, ct;
-				hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
 				result.impact = ct;
 			}
 		}
@@ -418,25 +415,12 @@ inline bool capsule_touch(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T ra
                           const hop::vec3<T> & origin, const hop::vec3<T> & a, const hop::vec3<T> & b,
                           const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
                           hop::collision<T, Q> & out) {
-	using tr = hop::scalar_traits<T>;
-	hop::vec3<T> cs, ct;
-	const T d2 = hop::closest_segment_triangle(p1, p2, a, b, c, cs, ct, contact_eps<T>());
-	const T reach = radius + margin;
-	if (d2 > reach * reach)
+	T d;
+	hop::vec3<T> n, ct;
+	if (!capsule_front_contact(p1, p2, radius, margin, a, b, c, face_n, active, d, n, ct))
 		return false;
-	const T d = tr::sqrt(d2);
-	hop::vec3<T> n = face_n;
-	if (d > contact_eps<T>()) {
-		hop::sub(n, cs, ct);
-		hop::mul(n, tr::one() / d);
-	}
-	if (hop::dot(face_n, n) < T {})
-		return false;  // the front only, as recover_capsule_triangle
-	const hop::vec3<T> corner[3] = {a, b, c};
-	if (touches_seam(corner, n, active))
-		n = face_n;
 	out.time = T {};
-	out.depth = reach - d;
+	out.depth = radius + margin - d;
 	out.normal = n;
 	out.point = origin;
 	out.impact = ct;
@@ -656,8 +640,7 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 	box.mins = p1;
 	box.maxs = p1;
 	box.merge(p2);
-	box.mins.x -= radius; box.mins.y -= radius; box.mins.z -= radius;
-	box.maxs.x += radius; box.maxs.y += radius; box.maxs.z += radius;
+	grow(box, radius);
 }
 
 // A traceable's solid trace, shared by the trimesh (BVH) and heightfield (grid)
