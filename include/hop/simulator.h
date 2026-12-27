@@ -191,9 +191,6 @@ public:
 	}
 	const simulator_config<T, Q> & get_config() const { return config_; }
 
-	void set_fluid_velocity(const vec3<T> & v) { fluid_velocity_ = v; }
-	const vec3<T> & get_fluid_velocity() const { return fluid_velocity_; }
-
 	// Attaching a manager tells it about every solid already added (manager::solid_added),
 	// and detaching one tells it they are gone, so the order of set_manager and
 	// add_solid doesn't matter.
@@ -1055,7 +1052,6 @@ private:
 	                      vec3<T> & result_v);
 
 	simulator_config<T, Q> config_;
-	vec3<T> fluid_velocity_;
 	// Set by trace_solid_with_current_spacials: the un-blended normal of the
 	// contact's first collider (c.collider). When average_normals blends several
 	// colliders into c.normal, this still carries c.collider's true normal, which
@@ -3380,7 +3376,7 @@ void simulator<T, Q>::update_acceleration(vec3<T> & result, solid<T, Q> * s, con
 		// Contact friction is not a force here; it is a velocity-level
 		// constraint with Coulomb cone clamping in solve_contacts.
 		if (s->coefficient_of_effective_drag_ != zero_val) { // no drag: the force is zero
-			sub(fluid_force, fluid_velocity_, v);
+			sub(fluid_force, vec3<T> {}, v); // drag against still air: 0 - v, as before (not -v, which flips a +0)
 			mul(fluid_force, s->coefficient_of_effective_drag_);
 			add(constraint_force, fluid_force);
 		}
