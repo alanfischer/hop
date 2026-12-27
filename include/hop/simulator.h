@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <hop/body_flags.h>
 #include <hop/collide.h>
+#include <hop/force_inline.h>
 #include <hop/collision.h>
 #include <hop/constraint.h>
 #include <hop/manager.h>
@@ -18,18 +19,6 @@
 #include <type_traits>
 #include <vector>
 
-// For the solver's per-contact visits, which the sweeps call in their innermost loops:
-// left to itself the compiler may outline them, and a fixed-point pile then runs ~10%
-// slower.
-#ifndef HOP_FORCE_INLINE
-#if defined(_MSC_VER)
-#define HOP_FORCE_INLINE __forceinline
-#elif defined(__GNUC__)
-#define HOP_FORCE_INLINE inline __attribute__((always_inline))
-#else
-#define HOP_FORCE_INLINE inline
-#endif
-#endif
 
 namespace hop {
 
@@ -1596,7 +1585,7 @@ inline void apply_inv_inertia_world(const solid<T, Q> * s, const vec3<T> & v, ve
 
 // The inverse angular mass s presents about a unit axis: axis · I⁻¹·axis, in T.
 template <typename T, typename Q>
-inline T inv_inertia_along(const solid<T, Q> * s, const vec3<T> & axis) {
+HOP_FORCE_INLINE T inv_inertia_along(const solid<T, Q> * s, const vec3<T> & axis) {
 	vec3<T> t;
 	apply_inv_inertia_world(s, axis, t);
 	return dot(axis, t);

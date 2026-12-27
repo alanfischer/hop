@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/force_inline.h>
 #include <hop/collision.h>
 #include <hop/math/bounding.h>
 #include <hop/math/gjk.h>
@@ -1009,7 +1010,7 @@ template <typename T, typename Q> inline bool shape_world_rotation(mat3<Q> & R, 
 // Fill col from a conservative-advancement sweep: on a hit its time, normal and depth,
 // with col.point at s1's reference position then; otherwise a miss (time one).
 template <typename T, typename Q>
-inline void fill_from_sweep(collision<T, Q> & col, const segment<T> & seg, const gjk_sweep_result<T> & res, bool hit) {
+HOP_FORCE_INLINE void fill_from_sweep(collision<T, Q> & col, const segment<T> & seg, const gjk_sweep_result<T> & res, bool hit) {
 	if (hit) {
 		col.time = res.time;
 		col.normal.set(res.normal);
@@ -1367,7 +1368,7 @@ template <typename T> constexpr T cso_same_normal() { return scalar_traits<T>::f
 // N's support distance along n, h_N(n) = sup_B(n) + sup_A(−n): the distance of its
 // tangent plane with normal n.
 template <typename T>
-inline T cso_support(const world_polytope<T> & A, const world_polytope<T> & B, const vec3<T> & n) {
+HOP_FORCE_INLINE T cso_support(const world_polytope<T> & A, const world_polytope<T> & B, const vec3<T> & n) {
 	T a_along, a_against, b_along, b_against;
 	A.support_pair(n, a_along, a_against);
 	B.support_pair(n, b_along, b_against);
@@ -2146,7 +2147,7 @@ inline int reduce_manifold(contact_point<T> * pts, int count, int keep) {
 // The tail every manifold builder shares: reduce the nscratch candidates in scratch to
 // what fits (max_out, and max_manifold_points) and copy them to out. Returns how many.
 template <typename T>
-inline int keep_manifold(contact_point<T> * out, int max_out, contact_point<T> * scratch, int nscratch) {
+HOP_FORCE_INLINE int keep_manifold(contact_point<T> * out, int max_out, contact_point<T> * scratch, int nscratch) {
 	const int cap = max_out < max_manifold_points ? max_out : max_manifold_points;
 	const int kept = reduce_manifold(scratch, nscratch, cap);
 	int written = 0;

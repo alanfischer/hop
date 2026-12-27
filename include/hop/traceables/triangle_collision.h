@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hop/force_inline.h>
 #include <hop/hop.h>
 #include <cstdint>
 #include <type_traits>
@@ -165,7 +166,7 @@ inline void face_side(hop::vec3<T> & n, const hop::vec3<T> corner[3], const hop:
 // radius + margin of the front face, with d its distance from the triangle, n the unit
 // normal from the triangle toward it and ct the closest point on the triangle.
 template <typename T>
-inline bool capsule_front_contact(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius, T margin,
+HOP_FORCE_INLINE bool capsule_front_contact(const hop::vec3<T> & p1, const hop::vec3<T> & p2, T radius, T margin,
                                   const hop::vec3<T> & a, const hop::vec3<T> & b, const hop::vec3<T> & c,
                                   const hop::vec3<T> & face_n, unsigned active, T & d, hop::vec3<T> & n,
                                   hop::vec3<T> & ct) {
