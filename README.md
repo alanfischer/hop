@@ -375,7 +375,7 @@ cmake --build build-web
 python3 -m http.server -d web 8080   # then open http://localhost:8080
 ```
 
-That writes `web/hop_playground.js` and `.wasm` next to the page. Add `-DHOP_EXAMPLES_ALL_SCALARS=ON` for every scalar in its menus. The `pages` workflow builds it the same way and deploys it on each push to `main`.
+That writes `web/hop_playground.js` and `.wasm` next to the page. Add `-DHOP_EXAMPLES_ALL_SCALARS=ON` for every scalar in its menus, at about four times the size. The `pages` workflow builds it with that on and deploys it on each push to `main`.
 
 ## Building
 
