@@ -123,7 +123,6 @@ template <typename T, typename Q = T> struct simulator_config {
 	T max_position_component = tr::default_max_position_component();
 	T max_velocity_component = tr::default_max_velocity_component();
 	Q max_angular_velocity_component = scalar_traits<Q>::default_max_angular_velocity_component();
-	T max_force_component = tr::default_max_force_component();
 
 	// --- Solver budgets ---
 
@@ -158,7 +157,6 @@ public:
 	using constraint_ptr = typename constraint<T, Q>::ptr; // what add_spring and the rest give
 	using constraint_type = typename constraint<T, Q>::type; // spring, rope or rigid
 	using shape_class = shape<T, Q>;
-	using constraint_class = constraint<T, Q>;
 	// Called for each new impact: the body whose motion found it (a), what it hit (b), their
 	// closing speed along the normal, and the normal (out of b, toward a).
 	using hit_callback = void (*)(void * user, const solid_ptr & a, const solid_ptr & b, T speed, const vec3<T> & normal);
@@ -192,9 +190,6 @@ public:
 		config_.joint_projection = std::max(config_.joint_projection, T {});
 	}
 	const simulator_config<T, Q> & get_config() const { return config_; }
-
-	void set_fluid_velocity(const vec3<T> & v) { fluid_velocity_ = v; }
-	const vec3<T> & get_fluid_velocity() const { return fluid_velocity_; }
 
 	// Attaching a manager tells it about every solid already added (manager::solid_added),
 	// and detaching one tells it they are gone, so the order of set_manager and
@@ -972,16 +967,14 @@ private:
 	// matched to last tick's by feature ID and inherit their accum_n / accum_t for
 	// warm-starting; an ID that is new starts at zero. Nothing geometric is carried
 	// across — the manifold is regenerated every tick, so there is no cached point to
-	// go stale under rotation. impact_speed grows monotonically within a tick so the
-	// strongest impact drives wake/callback logic. When the cache is full and the
+	// go stale under rotation. When the cache is full and the
 	// partner is new, evict the slot contributing least to gravity-aligned support
 	// (smallest dot(n, -g)), tie-breaking by oldest last_tick.
 	typename solid<T, Q>::touch * add_or_refresh_manifold(uint32_t surface, solid<T, Q> * s,
 	                                                   solid<T, Q> * partner,
 	                                                   const contact_point<T> * pts,
 	                                                   int count,
-	                                                   const vec3<T> & swept_center,
-	                                                   T impact_speed);
+	                                                   const vec3<T> & swept_center);
 	// Find an existing cache slot for (s, partner) or nullptr.
 	// The first slot `s` holds for `partner`, whichever surface.
 	typename solid<T, Q>::touch * find_touch(solid<T, Q> * s, solid<T, Q> * partner);
@@ -1059,7 +1052,6 @@ private:
 	                      vec3<T> & result_v);
 
 	simulator_config<T, Q> config_;
-	vec3<T> fluid_velocity_;
 	// Set by trace_solid_with_current_spacials: the un-blended normal of the
 	// contact's first collider (c.collider). When average_normals blends several
 	// colliders into c.normal, this still carries c.collider's true normal, which
@@ -2047,21 +2039,12 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 
 			hit_solid = c.collider;
 
-			// Relative velocity at contact (self - partner). Used both for
-			// callback reporting and for computing the approach speed that
-			// feeds restitution in pass B.
+			// Relative velocity at contact (self - partner), for callback reporting.
 			if (hit_solid) {
 				sub(c.velocity, solid_ptr->velocity_, hit_solid->velocity_);
 			} else {
 				c.velocity.set(solid_ptr->velocity_);
 			}
-			// c.normal points from partner toward self, so a body closing on
-			// a partner has c.velocity · c.normal < 0. impact_speed flips the
-			// sign so it's positive when closing, zero when separating.
-			T impact_speed = -dot(c.velocity, c.normal);
-			if (impact_speed < T {})
-				impact_speed = T {};
-
 			// Collision callback recording. Suppress on sustained contact
 			// (partner was already touched last tick) so callbacks fire on
 			// the impact, not on every refresh frame of a resting pile.
@@ -2106,7 +2089,7 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 				cp.normal.set(pair_normal);
 				cp.separation = separation;
 				cp.id = 0;  // the swept path has one contact per partner; no feature to name
-				auto * slot = add_or_refresh_manifold(0, solid_ptr, hit_solid, &cp, 1, c.point, impact_speed);
+				auto * slot = add_or_refresh_manifold(0, solid_ptr, hit_solid, &cp, 1, c.point);
 				sub(slot->offset, old_pos, hit_solid->position_);
 				// Wake the partner if it was sleeping — pass B needs it
 				// participating in the solver to redistribute force properly. On the
@@ -2561,9 +2544,6 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 			sub(col.velocity, solid_ptr->velocity_, col.collider->velocity_);
 		else
 			col.velocity.set(solid_ptr->velocity_);
-		T impact_speed = -dot(col.velocity, n);
-		if (impact_speed < zero)
-			impact_speed = zero;
 
 		// Callback recording, suppressed on sustained contact (as update_solid).
 		typename solid<T, Q>::touch * existing = find_touch(solid_ptr, partner);
@@ -2588,7 +2568,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		// ext_dv_unearned_ stays 1 on this path: it discovers contacts without moving, so
 		// none of the tick's external increment has been earned by travel.
 		auto * refreshed = add_or_refresh_manifold(surface, solid_ptr, partner, manifold, manifold_count,
-		                                           col.point, impact_speed);
+		                                           col.point);
 		if (manifold_is_shared) // never null: a slot is always found, appended or evicted
 			refreshed->manifold_tick = current_tick_;
 
@@ -2602,10 +2582,10 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 		// other forever and neither could ever sleep. (n runs partner→solid, so the
 		// external increment's contribution to the approach is -dot(ext_dv, n).)
 		//
-		// From the raw approach, not impact_speed: that is clamped at zero, and the
-		// clamp must come after the increment is taken out. A body under its partner
-		// separates from it by exactly its own g·dt; clamped first, that reads as 0,
-		// the correction then adds g·dt back, and a still stack wakes itself.
+		// From the raw approach, unclamped: a clamp at zero must come after the
+		// increment is taken out. A body under its partner separates from it by
+		// exactly its own g·dt; clamped first, that reads as 0, the correction then
+		// adds g·dt back, and a still stack wakes itself.
 		vec3<T> wake_dv(solid_ptr->ext_dv_);
 		if (!partner_is_world)
 			sub(wake_dv, partner->ext_dv_);
@@ -3396,7 +3376,7 @@ void simulator<T, Q>::update_acceleration(vec3<T> & result, solid<T, Q> * s, con
 		// Contact friction is not a force here; it is a velocity-level
 		// constraint with Coulomb cone clamping in solve_contacts.
 		if (s->coefficient_of_effective_drag_ != zero_val) { // no drag: the force is zero
-			sub(fluid_force, fluid_velocity_, v);
+			sub(fluid_force, vec3<T> {}, v); // drag against still air: 0 - v, as before (not -v, which flips a +0)
 			mul(fluid_force, s->coefficient_of_effective_drag_);
 			add(constraint_force, fluid_force);
 		}
@@ -3449,7 +3429,7 @@ uint32_t simulator<T, Q>::surface_key(solid<T, Q> * s, solid<T, Q> * partner, co
 template <typename T, typename Q>
 typename solid<T, Q>::touch * simulator<T, Q>::add_or_refresh_manifold(
     uint32_t surface, solid<T, Q> * s, solid<T, Q> * partner, const contact_point<T> * pts, int count,
-    const vec3<T> & swept_center, T impact_speed) {
+    const vec3<T> & swept_center) {
 	const int tick = current_tick_;
 	const T zero_val {};
 	if (count > max_manifold_points)
@@ -3554,8 +3534,6 @@ typename solid<T, Q>::touch * simulator<T, Q>::add_or_refresh_manifold(
 
 	slot.partner = partner;
 	slot.surface = surface;
-	if (fresh_slot || slot.last_tick != tick || impact_speed > slot.impact_speed)
-		slot.impact_speed = impact_speed;
 	slot.last_tick = tick;
 	return &slot;
 }
@@ -4534,12 +4512,11 @@ void simulator<T, Q>::iterate_contacts() {
 	// normal velocity it was *actually* closing at when the solver began (vn0,
 	// measured along this same pair normal). Because |target| = cor·|vn0| ≤ |vn0|
 	// for cor ≤ 1, the post-solve separation can never exceed the approach —
-	// restitution is guaranteed dissipative. Earlier this targeted cor·impact_speed
-	// (max approach over the tick's sub-steps, per-contact TOI normal); that can
+	// restitution is guaranteed dissipative. Earlier this targeted cor times the max
+	// approach over the tick's sub-steps (per-contact TOI normal); that can
 	// exceed |vn0|, giving an effective COR > 1 that compounded across a deep
 	// frictionless pile and ran energy away (KE → 1e7, balls flung through the
-	// floor). impact_speed is still recorded for wake/callback logic; it must not
-	// drive the restitution target.
+	// floor). The target must come from vn0, not from a per-sub-step approach.
 	const int npairs = static_cast<int>(contact_pairs_.size());
 	for (int iter = 0; iter < config_.solver_iterations; ++iter) {
 		solver_changed_ = false;

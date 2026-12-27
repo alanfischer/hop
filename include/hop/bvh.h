@@ -35,7 +35,6 @@ public:
 		aa_box<T> box;
 		int index = 0;     // a leaf's slot in items_; an internal node's right child
 		bool leaf = false;
-		bool is_leaf() const { return leaf; }
 	};
 
 	// Build from a list of (AABB, item) pairs. The input vector is not modified.

@@ -70,7 +70,6 @@ public:
 		// for the floor and one for each wall. 0 for a partner with one surface.
 		uint32_t   surface = 0;
 		vec3<T>    normal;            // representative (the deepest point's); points from partner toward this solid. The ONE thing the manifold still summarises per partner, because the cache-eviction score needs a single direction to rank slots by
-		T          impact_speed {};   // approach speed at TOI; wake / callback gating
 		int        last_tick = -1;    // refresh marker; stale slots are skipped by the solver
 		int        pair_built_tick = -1; // bumped to current_tick when the solver has already built a pair via this slot's twin (dedup)
 		int        manifold_tick = -1; // bumped to current_tick when these points were CLIPPED, not fallen back to the trace's single contact; the partner mirrors them rather than clipping its own
