@@ -32,7 +32,7 @@ public:
 
 	// No body: as a null std::shared_ptr. Its index is Simulator::none.
 	solid() = default;
-	solid(Simulator * w, uint8_t i) : w_(w), i_(i) {}
+	solid(Simulator * sim, uint8_t i) : sim_(sim), i_(i) {}
 
 	explicit operator bool() const { return i_ != Simulator::none; }
 	operator uint8_t() const { return i_; }
@@ -40,24 +40,24 @@ public:
 	const solid * operator->() const { return this; }
 	const solid & operator*() const { return *this; }
 
-	vec3<scalar_type> get_position() const { return w_->get_position(i_); }
-	void set_position(const vec3<scalar_type> & p) const { w_->set_position(i_, p); }
-	vec3<scalar_type> get_velocity() const { return w_->get_velocity(i_); }
-	void set_velocity(const vec3<scalar_type> & v) const { w_->set_velocity(i_, v); }
-	void set_restitution(scalar_type e) const { w_->set_restitution(i_, e); }
-	rounded_box<scalar_type> get_rounded_box() const { return w_->get_shape(i_); }
+	vec3<scalar_type> get_position() const { return sim_->get_position(i_); }
+	void set_position(const vec3<scalar_type> & p) const { sim_->set_position(i_, p); }
+	vec3<scalar_type> get_velocity() const { return sim_->get_velocity(i_); }
+	void set_velocity(const vec3<scalar_type> & v) const { sim_->set_velocity(i_, v); }
+	void set_restitution(scalar_type e) const { sim_->set_restitution(i_, e); }
+	rounded_box<scalar_type> get_rounded_box() const { return sim_->get_shape(i_); }
 	// From its reciprocal, which is what lite keeps: in fixed point, to its rounding. As
 	// hop's, -1 for an immovable body.
-	scalar_type get_mass() const { return w_->get_mass(i_); }
-	bool has_infinite_mass() const { return w_->has_infinite_mass(i_); }
+	scalar_type get_mass() const { return sim_->get_mass(i_); }
+	bool has_infinite_mass() const { return sim_->has_infinite_mass(i_); }
 
 	// Asleep, a body stays where it is, at rest and still an obstacle, until activate(), a
 	// new position or velocity, or a hit wakes it: hit, it moves off from the next update.
 	// Unlike hop's, a lite body never falls asleep by itself, and one it is linked to doesn't
 	// wake it.
-	bool active() const { return w_->active(i_); }
-	void activate() const { w_->activate(i_); }
-	void deactivate() const { w_->deactivate(i_); }
+	bool active() const { return sim_->active(i_); }
+	void activate() const { sim_->activate(i_); }
+	void deactivate() const { sim_->deactivate(i_); }
 
 	// hop's, for what lite hasn't got: see the list at the top of hop/lite.h.
 	void set_material(const material<scalar_type> & m) const { set_restitution(m.restitution); }
@@ -68,7 +68,7 @@ public:
 	quat<scalar_type> get_orientation_quat() const { return {}; }
 
 private:
-	Simulator * w_ = nullptr;
+	Simulator * sim_ = nullptr;
 	uint8_t i_ = Simulator::none;
 };
 

@@ -44,37 +44,34 @@ template <typename T> HOP_LITE_STEP bool rb_inside(sweep_hit<T> & out, const T *
 	}
 	if (!inside)
 		return false;
-	{
-		// Out through the nearest face, or away from the core if p is in a rounded
-		// edge or corner zone.
-		out.hit = true;
-		out.time = zero;
-		if (ex2 == zero) {
-			int best = 0;
-			T best_gap = H[0] - tr::abs(P[0]);
-			for (int i = 1; i < 3; ++i) {
-				const T gap = H[i] - tr::abs(P[i]);
-				if (gap < best_gap) {
-					best_gap = gap;
-					best = i;
-				}
+	// Out through the nearest face, or away from the core if p is in a rounded
+	// edge or corner zone.
+	out.hit = true;
+	out.time = zero;
+	if (ex2 == zero) {
+		int best = 0;
+		T best_gap = H[0] - tr::abs(P[0]);
+		for (int i = 1; i < 3; ++i) {
+			const T gap = H[i] - tr::abs(P[i]);
+			if (gap < best_gap) {
+				best_gap = gap;
+				best = i;
 			}
-			T n[3] = { zero, zero, zero };
-			n[best] = P[best] < zero ? -tr::one() : tr::one();
-			out.normal = vec3<T>(n[0], n[1], n[2]);
-			out.depth = best_gap + r;
-		} else {
-			const T len = tr::sqrt(ex2);
-			const T inv_len = tr::one() / len; // one divide, then multiplies
-			T n[3];
-			for (int i = 0; i < 3; ++i)
-				n[i] = P[i] < zero ? -(ex[i] * inv_len) : ex[i] * inv_len;
-			out.normal = vec3<T>(n[0], n[1], n[2]);
-			out.depth = r - len;
 		}
-		return true;
+		T n[3] = { zero, zero, zero };
+		n[best] = P[best] < zero ? -tr::one() : tr::one();
+		out.normal = vec3<T>(n[0], n[1], n[2]);
+		out.depth = best_gap + r;
+	} else {
+		const T len = tr::sqrt(ex2);
+		const T inv_len = tr::one() / len; // one divide, then multiplies
+		T n[3];
+		for (int i = 0; i < 3; ++i)
+			n[i] = P[i] < zero ? -(ex[i] * inv_len) : ex[i] * inv_len;
+		out.normal = vec3<T>(n[0], n[1], n[2]);
+		out.depth = r - len;
 	}
-
+	return true;
 }
 
 // The faces: a slab test against the box grown by r. 0: no hit; 1: a face hit, in
@@ -262,13 +259,6 @@ template <typename T> HOP_LITE_STEP void rb_edges(sweep_hit<T> & out, const T * 
 	out.normal = vec3<T>(n[0], n[1], n[2]);
 }
 
-} // namespace detail
-
-// Sweep the point p along d (the whole move is t ∈ [0, 1]) against the rounded box of
-// half extents h and radius r centered at the origin. Exact: the box faces are a slab
-// test against the box grown by r; edges and corners are cylinder and sphere solves.
-// A point already inside reports time 0, the way out (normal) and how deep it is.
-namespace detail {
 // sweep_point_rounded_box on arrays, into `out` (which must start as a miss): what
 // the simulator calls, without copying vectors or a returned hit (copies are dear on an
 // 8-bit CPU).
@@ -279,8 +269,13 @@ template <typename T> void sweep_rb(sweep_hit<T> & out, const T * P, const T * D
 	if (rb_faces(out, Q, P, D, H, r) == 2)
 		rb_edges(out, Q, P, D, H, r);
 }
+
 } // namespace detail
 
+// Sweep the point p along d (the whole move is t ∈ [0, 1]) against the rounded box of
+// half extents h and radius r centered at the origin. Exact: the box faces are a slab
+// test against the box grown by r; edges and corners are cylinder and sphere solves.
+// A point already inside reports time 0, the way out (normal) and how deep it is.
 template <typename T> sweep_hit<T> sweep_point_rounded_box(const vec3<T> & p, const vec3<T> & d, const vec3<T> & h, T r) {
 	sweep_hit<T> out;
 	const T P[3] = { p.x, p.y, p.z };

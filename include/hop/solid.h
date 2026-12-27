@@ -157,7 +157,7 @@ public:
 	//   trigger_scope_      — trigger / zone identification bits. When another
 	//                         solid is found to be statically overlapping this
 	//                         one (collision time t == 0), these bits are OR'd
-	//                         into the resulting collision::scope field. Lets
+	//                         into the resulting collision::trigger_scope field. Lets
 	//                         callers tag a solid as a "damage zone" or "water
 	//                         volume" and read which zones their player is
 	//                         currently inside off the trace result. Works for
@@ -183,11 +183,11 @@ public:
 	}
 	contact_mode get_contact_mode() const { return contact_mode_; }
 	// True when this body is resolved by the speculative solve: its position is
-	// committed in the simulator's Pass B (from the solved velocity + NGS
-	// correction) rather than during the Pass A swept move, and it absorbs NGS
+	// committed in the simulator's commit pass (from the solved velocity + NGS
+	// correction) rather than during the integrate pass's swept move, and it absorbs NGS
 	// position correction. The single predicate the per-body dispatch keys on, so a
 	// future third mode forces one explicit decision here rather than silently
-	// falling between the Pass A / Pass B branches.
+	// falling between the integrate-pass / commit-pass branches.
 	bool uses_speculative_solve() const { return contact_mode_ == contact_mode::speculative; }
 
 	// Mass
@@ -207,7 +207,10 @@ public:
 	bool has_infinite_mass() const { return mass_ == infinite_mass(); }
 
 	// Position / Velocity / Force
-	void set_position(const vec3<T> & pos);
+	void set_position(const vec3<T> & pos) {
+		set_position_direct(pos);
+		activate();
+	}
 	const vec3<T> & get_position() const { return position_; }
 	// Static orientation: a fixed body rotation the narrowphase honors (traceable
 	// + GJK paths). No angular velocity / torque — see the rotation design notes.
@@ -624,11 +627,6 @@ private:
 	friend class shape<T, Q>;
 	friend class simulator<T, Q>;
 };
-
-template <typename T, typename Q> inline void solid<T, Q>::set_position(const vec3<T> & pos) {
-	set_position_direct(pos);
-	activate();
-}
 
 // A shape's world rotation, its solid's orientation times its own local rotation.
 // Most shapes have none, and the product by an identity is exact, so it is then a

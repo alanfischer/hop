@@ -2,17 +2,10 @@
 
 // hop::lite::simulator. Part of hop/lite.h, which says what lite is and what it leaves out.
 
-#include <cstdint>
 #include <type_traits>
-#include <hop/math/vec3.h>
-#include <hop/scalar_traits.h>
 #include <hop/math/aa_box.h>
 #include <hop/fwd.h>
-#include <hop/material.h>
-#include <hop/math/quat.h>
 #include <hop/math/segment.h>
-#include <hop/traceables/simple_traceable.h>
-#include <hop/body_flags.h>
 #include <hop/lite/platform.h>
 #include <hop/lite/config.h>
 #include <hop/lite/sweep.h>

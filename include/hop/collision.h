@@ -23,7 +23,6 @@ inline constexpr int max_manifold_points = HOP_MAX_MANIFOLD_POINTS;
 static_assert(max_manifold_points >= 1 && max_manifold_points <= 8,
               "HOP_MAX_MANIFOLD_POINTS must be in [1, 8]");
 
-
 // One point of a contact manifold, in the form the discovery pass hands the touch
 // cache. Each point carries its OWN normal and its OWN signed gap — that is what lets
 // four rows under a box see four different gaps and level it, where one row can only
@@ -34,11 +33,6 @@ template <typename T> struct contact_point {
 	T separation {};     // signed gap along normal: 0 touching, <0 penetrating
 	uint32_t id = 0;     // feature ID; the warm-start key across ticks
 };
-
-// `collider` / `collidee` are non-owning. The simulator owns its solids
-// (via shared_ptr in simulator::solids_) and clears these pointers during
-// remove_solid() so they never dangle past a tick. Callbacks may copy them
-// freely; just don't cache one across a remove_solid() call.
 
 // What one reported contact means. Two kinds of query fill these in, and they agree on all
 // of them but `impact`, which is worth saying plainly because the fields are easy to read
@@ -69,7 +63,11 @@ template <typename T> struct contact_point {
 // `normal` unit, pointing from the collidee back toward the collider — against the
 //          direction of travel for a sweep, out of the collidee for an overlap.
 // `velocity` the collidee's surface velocity at the contact, where it has one.
-
+//
+// `collider` / `collidee` are non-owning. The simulator owns its solids
+// (via shared_ptr in simulator::solids_) and clears these pointers during
+// remove_solid() so they never dangle past a tick. Callbacks may copy them
+// freely; just don't cache one across a remove_solid() call.
 template <typename T, typename Q> struct collision {
 	using tr = scalar_traits<T>;
 

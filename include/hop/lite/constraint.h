@@ -21,23 +21,23 @@ public:
 
 	// No link: as a null std::shared_ptr. Its index is Simulator::none.
 	constraint() = default;
-	constraint(Simulator * w, uint8_t l) : w_(w), l_(l) {}
+	constraint(Simulator * sim, uint8_t l) : sim_(sim), l_(l) {}
 
 	explicit operator bool() const { return l_ != Simulator::none; }
 	operator uint8_t() const { return l_; }
 	const constraint * operator->() const { return this; }
 
-	type get_type() const { return w_->get_link_type(l_); }
-	lite::solid<Simulator> get_start_solid() const { return w_->get_solid(w_->link_body_a(l_)); }
+	type get_type() const { return sim_->get_link_type(l_); }
+	lite::solid<Simulator> get_start_solid() const { return sim_->get_solid(sim_->link_body_a(l_)); }
 	// No body (an empty solid) for a link to a fixed point, as hop's nullptr.
-	lite::solid<Simulator> get_end_solid() const { return w_->get_solid(w_->link_body_b(l_)); }
+	lite::solid<Simulator> get_end_solid() const { return sim_->get_solid(sim_->link_body_b(l_)); }
 	// The fixed point a link to one ends at; zero for a link between bodies, as in hop.
-	vec3<scalar_type> get_end_point() const { return w_->link_anchor(l_); }
-	scalar_type get_rest_length() const { return w_->link_rest_length(l_); }
-	scalar_type get_spring_constant() const { return w_->link_stiffness(l_); }
-	scalar_type get_damping_constant() const { return w_->link_damping(l_); }
+	vec3<scalar_type> get_end_point() const { return sim_->link_anchor(l_); }
+	scalar_type get_rest_length() const { return sim_->link_rest_length(l_); }
+	scalar_type get_spring_constant() const { return sim_->link_stiffness(l_); }
+	scalar_type get_damping_constant() const { return sim_->link_damping(l_); }
 	// Moves the fixed point; a link between bodies lets go of its second one for it, as hop's.
-	void set_end_point(const vec3<scalar_type> & p) const { w_->set_link_anchor(l_, p); }
+	void set_end_point(const vec3<scalar_type> & p) const { sim_->set_link_anchor(l_, p); }
 
 	// hop's, for what lite hasn't got: see the list at the top of hop/lite.h.
 	void set_local_anchor_a(const vec3<scalar_type> &) const {}
@@ -46,7 +46,7 @@ public:
 	vec3<scalar_type> get_local_anchor_b() const { return {}; }
 
 private:
-	Simulator * w_ = nullptr;
+	Simulator * sim_ = nullptr;
 	uint8_t l_ = Simulator::none;
 };
 

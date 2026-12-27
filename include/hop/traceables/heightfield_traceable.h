@@ -232,8 +232,8 @@ private:
 
 	static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-	// Cell index range [i0..i1]×[j0..j1] covered by a local-space AABB. Returns
-	// false if the AABB is entirely off the grid.
+	// Cell index range [i0..i1]×[j0..j1] covered by a local-space AABB, clamped to the
+	// grid. Returns false only for a grid too small to have a cell.
 	bool cell_range(const hop::aa_box<T> & box, int & i0, int & i1, int & j0, int & j1) const {
 		if (width_ < 2 || depth_ < 2)
 			return false;

@@ -90,7 +90,7 @@ public:
 	//   rope:   unilateral. Force kicks in only when |d| > rest (max-length leash).
 	//   rigid:  bilateral and ENFORCED — a ball-socket pin, not a force at all. The two
 	//           anchors are held coincident (rest_length_ takes no part in it) by the
-	//           simulator's Pass-B solver: it drives the full 3-DOF relative anchor
+	//           simulator's contact solve: it drives the full 3-DOF relative anchor
 	//           velocity to zero and pushes the residual separation out positionally.
 	//           This is what a jointed chain needs. A force spring hung with limbs off it
 	//           sags — it needs a nonzero stretch to produce any force at all — and
@@ -98,7 +98,7 @@ public:
 	//           spring chain ring and then leave.
 	//
 	//           Needs contact_mode::speculative on its bodies. A sweep_slide body commits
-	//           its position in Pass A, before the solver runs, so the joint impulse
+	//           its position in the integrate pass, before the solver runs, so the joint impulse
 	//           would only reach it a tick late and there would be no position pass to
 	//           take the residual out. hop-godot puts every RIGID body on speculative.
 	enum class type { spring, rope, rigid };

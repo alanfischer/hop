@@ -16,7 +16,8 @@ namespace hop {
 // A concrete hop::manager implementation that uses BVHs for spatial
 // acceleration. Static solids live in one BVH; dynamic solids live in a
 // second BVH that is refit each tick from the solids' current world bounds
-// (topology fixed; rebuilt only when solids are added/removed). Below
+// (topology fixed; rebuilt when solids are added/removed and every
+// dynamic_rebuild_period ticks). Below
 // linear_scan_threshold solids in either category, queries fall back to
 // a linear scan — for small N, the tree traversal loses to a tight loop.
 //
@@ -185,7 +186,7 @@ public:
 	// solids have been added or removed. Refit-only preserves topology, so
 	// after objects rearrange the internal-node AABBs grow loose and queries
 	// return more false positives. Rebuilding restores tight clustering.
-	// 16 ticks was the sweet spot in the bounce_stress 10000-sphere scene
+	// 16 ticks was the sweet spot in a 10,000-sphere bounce stress scene
 	// (sweep over 16/32/64/128/256 showed flatter curve past 16; rebuild
 	// cost is ~1 ms/build at N=10000, well below the savings).
 	static constexpr int dynamic_rebuild_period = 16;
@@ -306,9 +307,9 @@ public:
 	}
 	void solid_removed(solid<T, Q> * s) override { remove_solid(s); }
 
-	// Spatial-locality iteration order. Returned when the dynamic BVH is in
-	// active use — below that threshold the linear-scan fallback wouldn't
-	// have a meaningful order to suggest.
+	// The canonical iteration order (see rebuild_iteration_order). Returned
+	// only when the dynamic BVH is in active use; below linear_scan_threshold
+	// the simulator keeps its own order.
 	const std::vector<solid<T, Q> *> * get_iteration_order() const override {
 		if (static_cast<int>(dynamic_solids_.size()) < linear_scan_threshold)
 			return nullptr;
