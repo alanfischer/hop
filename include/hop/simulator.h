@@ -123,7 +123,6 @@ template <typename T, typename Q = T> struct simulator_config {
 	T max_position_component = tr::default_max_position_component();
 	T max_velocity_component = tr::default_max_velocity_component();
 	Q max_angular_velocity_component = scalar_traits<Q>::default_max_angular_velocity_component();
-	T max_force_component = tr::default_max_force_component();
 
 	// --- Solver budgets ---
 
