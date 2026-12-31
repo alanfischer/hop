@@ -70,6 +70,10 @@ if(HOP_BUILD_EXAMPLES)
     # Tiny settling / restitution / energy tests; --headless prints their numbers.
     add_executable(demo_micro examples/demo_micro.cpp)
     target_link_libraries(demo_micro PRIVATE hop raylib)
+    # One ball stepped by hop and by hop::learned (a net trained on hop's steps); no window.
+    # Run it with examples/learned/bounce.mlp.
+    add_executable(demo_learned_bounce examples/demo_learned_bounce.cpp)
+    target_link_libraries(demo_learned_bounce PRIVATE hop)
     # A resting pile of spinning boxes: the contact solver's rotating path. --headless
     # times it and prints a hash.
     add_executable(demo_boxpile examples/demo_boxpile.cpp)

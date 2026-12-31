@@ -50,6 +50,10 @@ add_executable(test_lite test_lite.cpp)
 target_link_libraries(test_lite PRIVATE hop)
 add_test(NAME test_lite COMMAND test_lite)
 
+add_executable(test_learned test_learned.cpp)
+target_link_libraries(test_learned PRIVATE hop)
+add_test(NAME test_learned COMMAND test_learned)
+
 add_executable(test_lite_swap test_lite_swap.cpp)
 target_link_libraries(test_lite_swap PRIVATE hop)
 add_test(NAME test_lite_swap COMMAND test_lite_swap)
