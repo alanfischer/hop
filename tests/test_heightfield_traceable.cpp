@@ -152,6 +152,39 @@ static int vertical_ray_misses(bool turned) {
 	return misses;
 }
 
+// The ground is solid below: a thin plate in it is pushed up, though the shorter way out is
+// down. One wholly below it, coming up, is still stopped.
+static bool plate_is_pushed_up() {
+	auto field = make_field({ 0.2, 0.1 }, false);
+	const V up = vec(-0.2, 1, -0.1);
+	bool ok = true;
+	for (T sunk : { 0.0, 0.004, 0.008 }) {
+		hop::solid<T> plate;
+		plate.add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(vec(-0.4, -0.01, -0.07), vec(0.4, 0.01, 0.07))));
+		hop::segment<T> still;
+		still.origin = vec(0.3, 0.09 - sunk, 0.3);  // over the ground, 0.2 * 0.3 + 0.1 * 0.3, by -sunk
+		hop::collision<T> hits[4];
+		const int n = field->trace_solid(hits, 4, &plate, V(), hop::mat3<T>(), still, 0.008, hop::default_trace_query);
+		for (int k = 0; k < n; ++k)
+			if (hop::dot(hits[k].normal, up) < 0) {
+				printf("  FAILED: a plate %.0f mm into the ground is pushed down out of it\n", sunk * 1000);
+				ok = false;
+			}
+		ok = ok && n > 0;
+	}
+	hop::solid<T> box;
+	box.add_shape(std::make_shared<hop::shape<T>>(hop::aa_box<T>(vec(-0.1, -0.1, -0.1), vec(0.1, 0.1, 0.1))));
+	hop::segment<T> rising;
+	rising.origin = vec(0, -1, 0);
+	rising.direction = vec(0, 2, 0);
+	hop::collision<T> hit[1];
+	if (field->trace_solid(hit, 1, &box, V(), hop::mat3<T>(), rising, 0, hop::default_trace_query) != 1 || hit[0].normal.y > 0) {
+		printf("  FAILED: a box rising from below is not stopped at the ground\n");
+		ok = false;
+	}
+	return ok;
+}
+
 int main() {
 	printf("test_heightfield_traceable:\n");
 	const Slope slopes[] = {{0, 0}, {0.36, 0}, {0, 0.36}, {0.2, 0.3}};
@@ -182,6 +215,10 @@ int main() {
 		assert(f == 0 && d == 0);
 	}
 	printf("  vertical rays on grid lines and points hit it\n");
+	const bool pushed_up = plate_is_pushed_up();
+	assert(pushed_up);
+	(void)pushed_up;
+	printf("  a thin plate in the ground is pushed up, and a box from below is stopped\n");
 	printf("ALL PASSED\n");
 	return 0;
 }

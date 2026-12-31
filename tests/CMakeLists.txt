@@ -143,6 +143,10 @@ add_executable(test_gib_spin test_gib_spin.cpp)
 target_link_libraries(test_gib_spin PRIVATE hop)
 add_test(NAME test_gib_spin COMMAND test_gib_spin)
 
+add_executable(test_thin_landing test_thin_landing.cpp)
+target_link_libraries(test_thin_landing PRIVATE hop)
+add_test(NAME test_thin_landing COMMAND test_thin_landing)
+
 add_executable(test_alloc test_alloc.cpp)
 target_link_libraries(test_alloc PRIVATE hop)
 add_test(NAME test_alloc COMMAND test_alloc)
