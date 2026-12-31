@@ -216,6 +216,17 @@ public:
 			manager_->solid_added(s.get());
 	}
 
+	// Wake whatever was touching s, and what rests on that. For a game that moves or
+	// reshapes a solid others may be asleep on: a sleeper does not look at what holds it.
+	void wake_touching(const solid<T, Q> * s) {
+		for (auto & other : solids_)
+			for (int i = 0; i < other->touch_count_; ++i)
+				if (other->touches_[i].partner == s) {
+					wake_with_load(other.get());
+					break;
+				}
+	}
+
 	void remove_solid(solid_ptr s) {
 		// Purge any cached references to this solid from every other body's
 		// contact cache so the solver doesn't dereference a dead partner.
@@ -5735,6 +5746,8 @@ bool simulator<T, Q>::centre_over_support(const vec3<T> & c, const vec3<T> * pts
 // woken layer held level by the sleeping layer above, and that by the next, each still
 // over the layer beneath it. So the walk goes on through what is already awake.
 template <typename T, typename Q> void simulator<T, Q>::wake_with_load(solid<T, Q> * s) {
+	if (s->inv_mass_ <= T {})
+		return; // a floor rests on nothing, and would wake all that sleeps on it
 	auto & q = wake_queue_;
 	q.clear();
 	const unsigned stamp = ++wake_stamp_;

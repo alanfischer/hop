@@ -2541,14 +2541,37 @@ template <typename T> static void test_sleeper_falls_when_support_is_removed(con
 	printf("  sleeper_falls_when_support_is_removed[%s, %s]: ", label, mode == contact_mode::speculative ? "speculative" : "sweep_slide");
 	sleeper_scene<T> scene(mode);
 	auto lower = scene.ball(0.0f, 0.28f);
-	auto upper = scene.ball(0.0f, 0.84f);
+	auto upper = scene.ball(0.0f, 0.84f), apart = scene.ball(3.0f, 0.28f);
 	scene.run(150);
-	assert(!lower->active() && !upper->active());
+	assert(!lower->active() && !upper->active() && !apart->active());
 	scene.sim.remove_solid(lower);
+	assert(upper->active() && !apart->active()); // not all that sleeps on the same floor
 	scene.run(150);
 	float z = tr::to_float(upper->get_position().z);
 	printf("upper z %.3f\n", z);
 	assert(z < 0.3f);
+}
+
+// Moving an immovable solid leaves what slept on it asleep, in mid-air, until the game wakes it.
+template <typename T> static void test_sleepers_wake_when_told_support_moved(const char * label, contact_mode mode) {
+	using tr = scalar_traits<T>;
+	printf("  sleepers_wake_when_told_support_moved[%s, %s]: ", label, mode == contact_mode::speculative ? "speculative" : "sweep_slide");
+	sleeper_scene<T> scene(mode);
+	auto shelf = scene.ball(0.0f, 0.28f);
+	shelf->set_infinite_mass();
+	shelf->set_coefficient_of_gravity(T {});
+	auto lower = scene.ball(0.0f, 0.84f), apart = scene.ball(3.0f, 0.28f);
+	// Of two contacts at once a sweep records one, so only the solve has a stack here.
+	auto upper = mode == contact_mode::speculative ? scene.ball(0.0f, 1.40f) : nullptr;
+	scene.run(150);
+	assert(!lower->active() && !apart->active() && !(upper && upper->active()));
+	shelf->set_position(vec3<T>(tr::from_int(-3), T {}, tr::from_milli(280)));
+	scene.sim.wake_touching(shelf.get());
+	assert(lower->active() && !apart->active());
+	scene.run(150);
+	float lz = tr::to_float(lower->get_position().z), uz = upper ? tr::to_float(upper->get_position().z) : 0.0f;
+	printf("lower z %.3f, upper z %.3f\n", lz, uz);
+	assert(lz < 0.3f && uz < 0.86f);
 }
 
 // An awake body pressed against a sleeper it is not heading toward still collides with
@@ -3224,6 +3247,7 @@ int main() {
 		test_sleeper_holds_a_resting_body<float>("float", mode);
 		test_steady_push_wakes_a_sleeper<float>("float", mode);
 		test_sleeper_falls_when_support_is_removed<float>("float", mode);
+		test_sleepers_wake_when_told_support_moved<float>("float", mode);
 	}
 	test_landed_body_rests_on_surface<float>("float");
 	test_awake_body_collides_with_sleeper_above<float>("float");
@@ -3319,6 +3343,7 @@ int main() {
 		test_rested_body_still_slides<fixed16>("fixed16", mode);
 		test_steady_push_wakes_a_sleeper<fixed16>("fixed16", mode);
 		test_sleeper_falls_when_support_is_removed<fixed16>("fixed16", mode);
+		test_sleepers_wake_when_told_support_moved<fixed16>("fixed16", mode);
 	}
 	test_sleeper_holds_a_resting_body<fixed16>("fixed16", contact_mode::speculative);
 	test_landed_body_rests_on_surface<fixed16>("fixed16");
