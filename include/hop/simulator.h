@@ -659,6 +659,12 @@ private:
 	// the solved velocity and handles deactivation.
 	void integrate_and_discover(solid<T, Q> * body, T dt);
 	void commit_solid(solid<T, Q> * body, T dt);
+	static bool surrounds(const contact_point<T> * points, int count, const vec3<T> & middle, const vec3<T> & normal);
+	// Adds a body's core (core_point_id) to the points it was found to have against a
+	// partner, if this tick's motion could put its middle through that partner.
+	void add_core_point(contact_point<T> * points, int & count, const solid<T, Q> * body, solid<T, Q> * partner,
+	                    const vec3<T> & middle, const vec3<T> & delta, const collision<T, Q> & col,
+	                    const trace_query & query) const;
 	// Dynamic rotation step: integrate angular_velocity from torque/inertia and
 	// orientation from angular_velocity. Exact no-op for the default body
 	// (inv_inertia == 0). Called in the integrate pass by both contact modes, after the linear
@@ -856,11 +862,21 @@ private:
 		                intra_merge::average, true, query, extras);
 	}
 
-	// Each component of v clamped to ±value; v in T, or a spin in Q.
-	template <typename X> static void cap_vec3(vec3<X> & v, X value) {
-		v.x = scalar_traits<X>::cap(v.x, value);
-		v.y = scalar_traits<X>::cap(v.y, value);
-		v.z = scalar_traits<X>::cap(v.z, value);
+	// A spin slowed till no component is over ±value, about the same axis: cut component by
+	// component it would turn toward an axis the body is harder to spin about, and a thin
+	// plate gains energy by it.
+	static void cap_spin(vec3<Q> & w, Q value) {
+		using qr = scalar_traits<Q>;
+		const Q top = qr::max_val(qr::abs(w.x), qr::max_val(qr::abs(w.y), qr::abs(w.z)));
+		if (top > value)
+			mul(w, value / top);
+	}
+
+	// Each component of v clamped to ±value.
+	static void cap_vec3(vec3<T> & v, T value) {
+		v.x = tr::cap(v.x, value);
+		v.y = tr::cap(v.y, value);
+		v.z = tr::cap(v.z, value);
 	}
 
 	// Extra broad-phase reach for a spinning body. A surface point can sweep
@@ -1306,6 +1322,7 @@ private:
 		T kt11 {}, kt12 {}, kt22 {};
 		T at1 {}, at2 {};            // accum_t in the rows; accum_t itself is synced after the sweeps
 		bool friction_rows = false;
+		bool core = false;           // the middle of a body, held from passing through (core_point_id)
 		vec3<T> ang_t1_a, ang_t2_a, ang_t1_b, ang_t2_b;
 		// Angular response (only used when has_angular). Lever arms from each
 		// body's center to the contact point, and the effective normal mass including
@@ -1751,7 +1768,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_angular(solid<
 	vec3<Q> w;
 	mul(w, R, wb);
 	if (config_.max_angular_velocity_component > Q {})
-		cap_vec3(w, config_.max_angular_velocity_component);
+		cap_spin(w, config_.max_angular_velocity_component);
 	body->angular_velocity_.set(w);
 
 	// Exponential orientation step (drift-free for constant ω): q ← dq · q, with dq
@@ -2309,6 +2326,87 @@ template <typename T, typename Q> void simulator<T, Q>::sleep_with_partners(soli
 		b->deactivate();
 }
 
+// Whether contact points lie all round a middle, seen along a normal, rather than all to one
+// side of it. (centre_over_support looks along gravity, and lets a middle be a margin out.)
+template <typename T, typename Q>
+bool simulator<T, Q>::surrounds(const contact_point<T> * points, int count, const vec3<T> & middle, const vec3<T> & normal) {
+	for (int i = 0; i < count; ++i) {
+		vec3<T> out, across, other;
+		sub(out, points[i].impact, middle);
+		cross(across, normal, out);
+		bool left = false, right = false;
+		for (int j = 0; j < count; ++j) {
+			if (j == i)
+				continue;
+			sub(other, points[j].impact, middle);
+			const T side = dot(across, other);
+			left = left || side > T {};
+			right = right || side < T {};
+		}
+		if (!(left && right))
+			return false;
+	}
+	return true;
+}
+
+// What stops a landing body is the corner that gets there first, and the body is spun about
+// that corner while its middle goes on down. A thick body's middle is still above the
+// surface when its other corners land. A thin one's goes through, and from there a mesh or a
+// heightfield pushes it out of its far side, if it pushes at all.
+//
+// Holding the other corners ahead of their landing keeps it up too, but it is the wrong
+// landing: they are not down yet, and a tilted box held at all four loses its bounce or
+// tips over, which it does not at a fine time step. The core holds nothing but the middle,
+// and only when that is about to go through, so other landings are left as they were.
+//
+// Only an immovable partner is worth it: two free bodies push each other out either way.
+// Geometry a manager traces itself, with no solid to it, gets none.
+template <typename T, typename Q>
+void simulator<T, Q>::add_core_point(contact_point<T> * points, int & count, const solid<T, Q> * body,
+                                     solid<T, Q> * partner, const vec3<T> & middle, const vec3<T> & delta,
+                                     const collision<T, Q> & col, const trace_query & query) const {
+	const T zero {};
+	const T closing = -dot(delta, col.normal);
+	if (max_manifold_points <= 1 || closing <= zero || !partner || !partner->has_infinite_mass() ||
+	    !body->rotates_dynamically())
+		return;
+	// Half of its thinnest half: as near as its middle may come.
+	const aa_box<T> & b = body->local_bound_;
+	const T keep = tr::half() * tr::min_val(tr::min_val(tr::min_val(b.maxs.x, -b.mins.x), tr::min_val(b.maxs.y, -b.mins.y)),
+	                                        tr::min_val(b.maxs.z, -b.mins.z));
+	if (keep <= zero)
+		return;
+	const T reach = keep + closing;
+	segment<T> down;
+	down.origin.set(middle);
+	mul(down.direction, col.normal, -reach);
+	collision<T, Q> under;
+	under.reset();
+	under.time = tr::one();
+	hop::test_segment(under, down, partner, config_.epsilon, query);
+	const T facing = dot(under.normal, col.normal);
+	if (under.time >= tr::one() || facing <= zero)
+		return;
+
+	int at = 0;
+	if (count < max_manifold_points) {
+		at = count++;
+	} else {
+		// No room. Points all round the middle hold it up already. If they are all to one
+		// side of it, as those at the landed end of a plank are, it takes the place of the
+		// one furthest from landing.
+		if (surrounds(points, count, middle, col.normal))
+			return;
+		for (int i = 1; i < count; ++i)
+			if (points[i].separation > points[at].separation)
+				at = i;
+	}
+	points[at].impact.set(col.point); // the body's own middle as it lands: no lever, so no turning
+	points[at].normal.set(under.normal);
+	points[at].separation = under.time * reach * facing - keep;
+	points[at].id = core_point_id;
+}
+
 // Speculative integrate pass: integrate velocity (semi-implicit Euler) and discover
 // contacts along the predicted motion WITHOUT moving the body. Each contact is
 // recorded in the touch cache with its signed gap (separation), which
@@ -2455,6 +2553,7 @@ template <typename T, typename Q> void simulator<T, Q>::integrate_and_discover(s
 			}
 			manifold_count = 1;
 		}
+		add_core_point(manifold, manifold_count, body, partner, old_pos, delta, col, query);
 	};
 
 	// Record one discovered contact, or hand it to the manager's custom response.
@@ -4105,9 +4204,12 @@ void simulator<T, Q>::build_contact_pairs(int nsolids) {
 				case restitution_combine::average:
 				default: p.cor = (ca + cb) * tr::half(); break;
 				}
-				p.mu_s = (a->material_.static_friction + b->material_.static_friction) * tr::half();
-				p.mu_d = (a->material_.dynamic_friction + b->material_.dynamic_friction) * tr::half();
-				p.mu_roll = (a->material_.rolling_friction + b->material_.rolling_friction) * tr::half();
+				p.core = pt.id == core_point_id;
+				if (!p.core) {
+					p.mu_s = (a->material_.static_friction + b->material_.static_friction) * tr::half();
+					p.mu_d = (a->material_.dynamic_friction + b->material_.dynamic_friction) * tr::half();
+					p.mu_roll = (a->material_.rolling_friction + b->material_.rolling_friction) * tr::half();
+				}
 				// A sleeping body is an anchor for the tick: it takes no gravity and its own
 				// supports are not in the solve, so a finite mass here would yield under a
 				// load it is in fact holding and the awake body on top would sink into it.
@@ -4297,7 +4399,9 @@ void simulator<T, Q>::prepare_contact_pairs(T dt) {
 		// Existing penetration is removed positionally by correct_positions (NGS),
 		// not here, so the velocity solve adds no energy.
 		const T gap = p.separation;
-		if (-vn_rest > config_.micro_collision_threshold) {
+		if (p.core) {
+			p.target = -tr::max_val(gap, zero_val) * inv_dt;
+		} else if (-vn_rest > config_.micro_collision_threshold) {
 			// Genuine closing collision: bounce at cor times the inbound speed even
 			// when a speculative gap still remains. Withholding restitution until
 			// gap<=slop would let the approach cap below bleed off the entire
@@ -5679,7 +5783,7 @@ void simulator<T, Q>::finalize_solver_velocities(int nsolids) {
 		// bound (max_angular_velocity_component, 0 = off), the rotational twin of the
 		// linear knob. No-op for the non-rotating default (inv_inertia == 0).
 		if (do_cap_w && s->rotates_dynamically())
-			cap_vec3(state.angular_velocity, config_.max_angular_velocity_component);
+			cap_spin(state.angular_velocity, config_.max_angular_velocity_component);
 	};
 	for (auto & p : contact_pairs_) {
 		finalize(p.a, p.index_a, p.inv_ma);

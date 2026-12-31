@@ -23,6 +23,11 @@ inline constexpr int max_manifold_points = HOP_MAX_MANIFOLD_POINTS;
 static_assert(max_manifold_points >= 1 && max_manifold_points <= 8,
               "HOP_MAX_MANIFOLD_POINTS must be in [1, 8]");
 
+// The feature ID of a body's core: the one contact point that is not on its surface but at
+// its middle, there only to keep that from passing through an immovable partner. It limits
+// how far the body comes and does nothing else: no bounce, no friction, no turning.
+inline constexpr uint32_t core_point_id = 0xFFFFFFFFu;
+
 // One point of a contact manifold, in the form the discovery pass hands the touch
 // cache. Each point carries its OWN normal and its OWN signed gap — that is what lets
 // four rows under a box see four different gaps and level it, where one row can only

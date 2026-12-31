@@ -140,7 +140,7 @@ public:
 	                const hop::vec3<T> & position,
 	                const hop::mat3<Q> & orientation,
 	                const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
-		return tri::trace_solid_triangles(out, max_out, s, position, orientation, seg, margin, query,
+		return tri::trace_solid_triangles(out, max_out, s, position, orientation, seg, margin, query, /*ground*/ false,
 		    [&](const hop::aa_box<T> & q, auto && visit) {
 			    bvh_.query_aabb(q, [&](int tri_idx) {
 				    if (!meets(query, tri_idx))

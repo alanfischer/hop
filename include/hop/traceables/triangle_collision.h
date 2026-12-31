@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <hop/force_inline.h>
 #include <hop/hop.h>
 #include <cstdint>
@@ -481,13 +482,14 @@ inline bool mover_local_polytope(local_polytope<T> & out, hop::solid<T, Q> * s, 
 // Per-(polytope, triangle) swept/recover in the target's local frame, for the mover
 // in `scratch.mover`. Writes local results like capsule_local_vs_triangle. `active` is
 // the triangle's active-edge mask. `touch`, when given, receives the contact the mover
-// has at the start (time 0) or keeps time 1 for none: the same CSO answers both.
+// has at the start (time 0) or keeps time 1 for none: the same CSO answers both. For
+// `ground`, see trace_solid_triangles.
 template <typename T, typename Q>
 inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop::segment<T> & local_seg,
                                        bool is_static, T margin, const hop::vec3<T> & a, const hop::vec3<T> & b,
                                        const hop::vec3<T> & c, const hop::vec3<T> & face_n, unsigned active,
                                        hop::collision<T, Q> & result, bool & found, T & best_depth,
-                                       hop::collision<T, Q> * touch = nullptr) {
+                                       bool ground, hop::collision<T, Q> * touch = nullptr) {
 	using tr = hop::scalar_traits<T>;
 	const local_polytope<T> & mover = scratch.mover;
 	const hop::vec3<T> & o = local_seg.origin;
@@ -534,6 +536,14 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 	}
 	hop::add_cso_edge_planes(cso, mover.shape, scratch.triangle, contact_eps<T>());
 
+	// Ground the mover is in at the start, behind every plane, has no way out of its back.
+	auto & planes = cso.planes;
+	const bool up_only = ground && std::all_of(planes.begin(), planes.end(), [](const auto & p) { return p.distance >= T {}; });
+	if (up_only)
+		planes.erase(std::remove_if(planes.begin(), planes.end(),
+		                            [&](const auto & p) { return hop::dot(p.normal, face_n) < T {}; }),
+		             planes.end());
+
 	// The normal a contact reports. Distances and times always come from the CSO, so a
 	// contact exists only where the mover truly touches the triangle. If what it
 	// touches is an inactive edge, or a corner on two of them, the contact takes the
@@ -541,9 +551,13 @@ inline void polytope_local_vs_triangle(polytope_scratch<T> & scratch, const hop:
 	auto on_seam = [&](const hop::vec3<T> & x, hop::vec3<T> & n) {
 		if (!touches_seam(corner, n, active))
 			return false;
-		hop::vec3<T> centre;
-		hop::add(centre, mover.centre, x);
-		face_side(n, corner, face_n, centre);
+		if (up_only) {
+			n = face_n;
+		} else {
+			hop::vec3<T> centre;
+			hop::add(centre, mover.centre, x);
+			face_side(n, corner, face_n, centre);
+		}
 		return true;
 	};
 
@@ -655,11 +669,17 @@ inline void spine_aabb(hop::aa_box<T> & box, const hop::vec3<T> & p1,
 // Fills out[0..count) in world space with traceable::trace_solid's contract: the
 // blocking hit, then the surfaces touched at the start, one per normal, the deepest of
 // each. With no blocking hit, the deepest of those comes first.
+//
+// `ground` says the triangles are the top of something solid, all facing out of it. A box
+// or convex shape that is in one is then pushed out of its front, however little of it is
+// left there. The shortest way out of a thin one is as often the back, and lying across a
+// ridge it would be pushed up by one triangle and down by the next, until it was through.
+// (Spheres and capsules are only ever pushed out of a front.)
 template <typename T, typename Q, typename Enumerate>
 inline int trace_solid_triangles(hop::collision<T, Q> out[], int max_out, hop::solid<T, Q> * s,
                                  const hop::vec3<T> & position, const hop::mat3<Q> & orientation,
                                  const hop::segment<T> & seg, T margin, const hop::trace_query & query,
-                                 Enumerate && enumerate) {
+                                 bool ground, Enumerate && enumerate) {
 	using tr = hop::scalar_traits<T>;
 	if (max_out < 1)
 		return 0;
@@ -731,7 +751,7 @@ inline int trace_solid_triangles(hop::collision<T, Q> out[], int max_out, hop::s
 					    a, b, c, face_n, active, local, found, best_depth);
 				else
 					polytope_local_vs_triangle(scratch, local_seg, is_static, margin, a, b, c, face_n, active,
-					    local, found, best_depth, keep > 0 ? &touch : nullptr);
+					    local, found, best_depth, ground, keep > 0 ? &touch : nullptr);
 			});
 			if (keep <= 0)
 				return;

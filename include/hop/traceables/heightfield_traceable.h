@@ -119,7 +119,7 @@ public:
 	                const hop::vec3<T> & position,
 	                const hop::mat3<Q> & orientation,
 	                const hop::segment<T> & seg, T margin, const hop::trace_query & query) override {
-		return tri::trace_solid_triangles(out, max_out, s, position, orientation, seg, margin, query,
+		return tri::trace_solid_triangles(out, max_out, s, position, orientation, seg, margin, query, /*ground*/ true,
 		    [&](const hop::aa_box<T> & q, auto && visit) {
 			    int i0, i1, j0, j1;
 			    if (!cell_range(q, i0, i1, j0, j1))
