@@ -1114,34 +1114,77 @@ template <typename T> static void test_capsule_wedged_in_corner(const char * lab
 	printf("OK\n");
 }
 
-// Two capsules crossed between their ends are pushed apart, turned or not. The sweep looked for
-// the crossing ahead only, so a pair that began crossed went on through each other.
-template <typename T> static void test_crossed_capsules_separate(const char * label) {
+// Two capsules that cross between their ends collide, turned or not, in either mode, whether
+// they start clear or crossed. Only the ends of a slow pair were ever tested, and not a pair
+// already crossed, so one went on through the other.
+template <typename T> static void test_crossed_capsules_collide(const char * label) {
 	using tr = scalar_traits<T>;
-	printf("  crossed_capsules_separate[%s]: ", label);
-	for (int turned = 0; turned < 2; ++turned)
-		for (int overlap : { 10, 300, 600 }) { // mm; at 600 the spines meet
-			simulator<T> sim;
-			{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
-			// Lying along y, by its shape or by a quarter turn about x.
-			auto still = sim.add_body(rounded_box<T>::capsule(turned ? 2 : 1, tr::one(), tr::from_milli(300)), { T {}, T {}, T {} }, T {}, body_static);
-			if (turned) {
-				quat<T> q;
-				set_quat_from_axis_angle(q, vec3<T>(tr::one(), T {}, T {}), tr::from_milli(1571));
-				still->set_orientation_from_quat(q);
+	printf("  crossed_capsules_collide[%s]: ", label);
+	for (auto mode : { contact_mode::sweep_slide, contact_mode::speculative })
+		for (int turned = 0; turned < 2; ++turned)
+			for (int overlap : { -400, 10, 300, 600 }) { // mm: clear, then in; at 600 the spines meet
+				simulator<T> sim;
+				{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
+				// Lying along y, by its shape or by a quarter turn about x.
+				auto still = sim.add_body(rounded_box<T>::capsule(turned ? 2 : 1, tr::one(), tr::from_milli(300)), { T {}, T {}, T {} }, T {}, body_static);
+				if (turned) {
+					quat<T> q;
+					set_quat_from_axis_angle(q, vec3<T>(tr::one(), T {}, T {}), tr::from_milli(1571));
+					still->set_orientation_from_quat(q);
+				}
+				auto body = sim.add_body(rounded_box<T>::capsule(2, tr::one(), tr::from_milli(300)), { tr::from_milli(600 - overlap), T {}, T {} }, tr::one());
+				body->set_contact_mode(mode);
+				body->set_velocity({ -tr::one(), T {}, T {} }); // 1 cm a tick
+				if (overlap > 0) {
+					collision<T> c;
+					segment<T> point;
+					point.origin = body->get_position();
+					test_solid(c, body.get(), point, still.get(), sim.get_config().epsilon);
+					assert(c.time == T {} && c.collider == still.get());
+					assert(std::abs(tr::to_float(c.depth) - overlap * 0.001f) < 0.02f);
+				}
+				for (int i = 0; i < 100; ++i)
+					sim.update(tr::from_milli(10));
+				assert(std::abs(tr::to_float(body->get_position().x)) > 0.55f);
+				if (overlap < 600)
+					assert(body->get_position().x > T {}); // the side it came from
 			}
-			auto body = sim.add_body(rounded_box<T>::capsule(2, tr::one(), tr::from_milli(300)), { tr::from_milli(600 - overlap), T {}, T {} }, tr::one());
-			body->set_velocity({ -tr::one(), T {}, T {} });
-			collision<T> c;
-			segment<T> point;
-			point.origin = body->get_position();
-			test_solid(c, body.get(), point, still.get(), sim.get_config().epsilon);
-			assert(c.time == T {} && c.collider == still.get());
-			assert(std::abs(tr::to_float(c.depth) - overlap * 0.001f) < 0.02f);
-			for (int i = 0; i < 60; ++i)
-				sim.update(tr::from_milli(10));
-			assert(tr::to_float(body->get_position().x) > 0.55f);
-		}
+	printf("OK\n");
+}
+
+// A capsule hit on its side is touched there, not at a tip, and a capsule laid across another
+// balances on it.
+template <typename T> static void test_capsule_side_contact_point(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  capsule_side_contact_point[%s]: ", label);
+	for (int kind = 0; kind < 3; ++kind) { // dropped off centre on a sphere, across a capsule, along one
+		simulator<T> sim;
+		const T r = tr::from_milli(300);
+		auto under = sim.add_body(kind == 0 ? rounded_box<T>::sphere(r) : rounded_box<T>::capsule(kind == 1 ? 1 : 0, tr::one(), r), { T {}, T {}, T {} }, T {}, body_static);
+		auto body = sim.add_body(rounded_box<T>::capsule(0, tr::one(), r), { tr::from_milli(400), T {}, tr::one() }, tr::one());
+		segment<T> down;
+		down.origin = body->get_position();
+		down.direction.set(T {}, T {}, -tr::one());
+		collision<T> c;
+		test_solid(c, body.get(), down, under.get(), sim.get_config().epsilon);
+		assert(c.time < tr::one());
+		// Along it they share -0.6 to 1, whose middle is 0.2.
+		assert(std::abs(tr::to_float(c.impact.x) - (kind == 2 ? 0.2f : 0.0f)) < 0.02f);
+		assert(std::abs(tr::to_float(c.impact.z) - 0.3f) < 0.02f);
+	}
+	for (auto mode : { contact_mode::sweep_slide, contact_mode::speculative }) {
+		simulator<T> sim;
+		const T r = tr::from_milli(300);
+		sim.add_body(rounded_box<T>::capsule(1, tr::one(), r), { T {}, T {}, T {} }, T {}, body_static);
+		auto body = sim.add_body(rounded_box<T>::capsule(0, tr::one(), r), { T {}, T {}, tr::from_milli(650) }, tr::one());
+		body->set_inertia({ tr::from_milli(100), tr::from_milli(400), tr::from_milli(400) });
+		body->set_contact_mode(mode);
+		for (int i = 0; i < 100; ++i)
+			sim.update(tr::from_milli(10));
+		const float z = tr::to_float(body->get_position().z);
+		printf("z=%.3f ", z);
+		assert(z > 0.58f && z < 0.63f);
+	}
 	printf("OK\n");
 }
 
@@ -1982,7 +2025,8 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_tilted_capsule_rounded_pairs<T>(label);
 	test_capsule_end_deep_in_box<T>(label);
 	test_capsule_wedged_in_corner<T>(label);
-	test_crossed_capsules_separate<T>(label);
+	test_crossed_capsules_collide<T>(label);
+	test_capsule_side_contact_point<T>(label);
 	test_offset_sphere_turned<T>(label);
 	test_pushed_out_of_a_seam_once<T>(label);
 	test_pinched_not_pushed_into_wall<T>(label);

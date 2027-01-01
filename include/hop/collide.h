@@ -194,126 +194,64 @@ void trace_capsule_capsule(collision<T, Q> & c,
 	// V1->V2 = capsule(base + D2, -D1, R) — sh2-end vs sh1-spine
 	trace_edge(v1, neg_D1);
 
-	// Interior-interior analytical solve:
-	// When both closest-point parameters s,u are in (0,1), the closest-point
-	// vector between the two spines is:
-	//   diff(t) = G(t) + s(t)*D1 - u(t)*D2
-	// where G(t) = seg.origin + t*V - base (moving point minus base), and
-	// s(t), u(t) are linear in t from the 2x2 Cramer system.
-	// We solve |diff(t)|² = R² as a quadratic in t.
-
-	T a11 = dot(D1, D1); // |D1|²
-	T a12 = dot(D1, D2); // D1·D2
-	T a22 = dot(D2, D2); // |D2|²
-	T det = a11 * a22 - a12 * a12;
-
-	// Skip if spines are (nearly) parallel — edges already cover this case
-	if (tr::abs(det) > epsilon) {
-		T inv_det = one / det;
-		vec3<T> V;
-		V.set(seg.direction); // motion direction
-
-		// G0 = seg.origin - base (initial vector from base to moving point)
-		vec3<T> G0;
-		sub(G0, seg.origin, base);
-
-		// The closest-point system gives:
-		//   s*a11 - u*a12 = -(D1·G)   =>  g1 - t*v1
-		//   s*a12 - u*a22 = -(D2·G)   =>  g2 - t*v2
-		// where g1 = -D1·G0 = D1·(base-seg.origin), v1 = D1·V, etc.
-		T v1 = dot(D1, V);
-		T v2 = dot(D2, V);
-		T g1 = -dot(D1, G0);
-		T g2 = -dot(D2, G0);
-
-		// Cramer's rule for s0, u0 (at t=0):
-		T s0 = (a22 * g1 - a12 * g2) * inv_det;
-		T u0 = (a12 * g1 - a11 * g2) * inv_det;
-		// Rates ds/dt, du/dt:
-		T ds = (-a22 * v1 + a12 * v2) * inv_det;
-		T du = (-a12 * v1 + a11 * v2) * inv_det;
-
-		// P0 = diff(0) = G0 + s0*D1 - u0*D2
-		vec3<T> P0;
-		P0.set(G0);
-		vec3<T> tmp;
-		mul(tmp, D1, s0);
-		add(P0, tmp);
-		mul(tmp, D2, u0);
-		sub(P0, tmp);
-
-		// Crossed already, between the ends of both: the quadratic below only finds a crossing
-		// still to come, and the edges only the ends. P0 is the shortest way apart, so this
-		// answers as trace_sphere does for a start inside, in place of whatever an edge said.
-		// The exact sweep only: speculative discovery goes on as it was.
-		if (exact && s0 > zero_val && s0 < one && u0 > zero_val && u0 < one && length_squared(P0) < radius * radius) {
-			vec3<T> n(P0);
-			const T dist = length(P0);
-			if (!normalize_carefully(n, epsilon)) {
-				// The spines meet: either way along their common perpendicular is out.
-				cross(n, D1, D2);
-				normalize(n);
-				if (dot(n, V) > zero_val)
-					neg(n);
-			}
-			const T d = dot(n, V);
-			const bool blocked = is_zero(V) || d < zero_val;
-			c.started_inside = true;
-			c.time = blocked ? zero_val : one;
-			c.depth = blocked ? radius - dist : zero_val;
-			if (blocked) {
-				c.point.set(seg.origin);
-				c.normal.set(n);
-			}
-			return;
-		}
-
-		// dP = d(diff)/dt = V + ds*D1 - du*D2
-		vec3<T> dP;
-		dP.set(V);
-		mul(tmp, D1, ds);
-		add(dP, tmp);
-		mul(tmp, D2, du);
-		sub(dP, tmp);
-
-		// Quadratic: |P0 + t*dP|² = R²
-		// A*t² + B*t + C = 0
-		T A = dot(dP, dP);
-		T B = tr::two() * dot(P0, dP);
-		T C = dot(P0, P0) - radius * radius;
-
-		T disc;
-		if constexpr (is_fixed_scalar_v<T>)
-			disc = B * B - tr::four() * A * C;
-		else // = 4·(b² − A·C) with b = B/2, the power-of-two scaling exact
-			disc = tr::four() * detail::sphere_discriminant(P0, dP, A, B * tr::half(), radius, C);
-		if (disc >= zero_val && A > epsilon) {
-			T sqrt_disc = tr::sqrt(disc);
-			T t_hit = (-B - sqrt_disc) / (tr::two() * A);
-
-			if (t_hit >= zero_val && t_hit < c.time) {
-				// Validate s(t) and u(t) are in [0,1]
-				T s_t = s0 + ds * t_hit;
-				T u_t = u0 + du * t_hit;
-
-				if (s_t > zero_val && s_t < one && u_t > zero_val && u_t < one) {
-					// Normal = normalized diff(t_hit)
-					vec3<T> diff;
-					mul(diff, dP, t_hit);
-					add(diff, P0);
-
-					vec3<T> norm;
-					norm.set(diff);
-					if (normalize_carefully(norm, epsilon)) {
-						c.time = t_hit;
-						mul(c.point, seg.direction, t_hit);
-						add(c.point, seg.origin);
-						c.normal.set(norm);
-					}
-				}
-			}
-		}
+	// Between the ends of both, the two are closest along the spines' common perpendicular
+	// n, so what's left is a slab: the moving point (relative to base) is |n·G| from the
+	// parallelogram's plane, which shrinks linearly in t, and meets it where the nearest
+	// points of both spines lie within them. Linear, so neither a slow mover nor fixed
+	// point loses it to a squared motion.
+	vec3<T> u1(D1), u2(D2), n;
+	const T l1 = length(D1), l2 = length(D2);
+	if (!normalize_carefully(u1, epsilon) || !normalize_carefully(u2, epsilon))
+		return; // one is a sphere: the edges were all of it
+	const T d12 = dot(u1, u2);
+	const T den = one - d12 * d12; // sin² of the angle between them
+	cross(n, u1, u2);
+	if (den <= epsilon || !normalize_carefully(n, epsilon))
+		return; // (nearly) parallel: the edges cover it
+	vec3<T> G;
+	sub(G, seg.origin, base);
+	T h = dot(G, n);
+	T closing = -dot(seg.direction, n);
+	if (h < zero_val || (h == zero_val && closing < zero_val)) { // n from the other spine to this; if they meet, back the way it came
+		neg(n);
+		h = -h;
+		closing = -closing;
 	}
+	// Are the nearest points of the two spines, with the mover at G, within both?
+	auto between_ends = [&](const vec3<T> & at) {
+		const T g1 = dot(at, u1), g2 = dot(at, u2);
+		const T s = d12 * g2 - g1, u = g2 - d12 * g1; // along each, times den
+		return s > zero_val && s < l1 * den && u > zero_val && u < l2 * den;
+	};
+	if (h < radius) {
+		// Crossed already. The perpendicular is the shortest way apart, so this answers as
+		// trace_sphere does for a start inside, in place of whatever an edge said.
+		if (!between_ends(G))
+			return;
+		const bool blocked = exact ? (is_zero(seg.direction) || closing > zero_val) : closing >= -epsilon;
+		c.started_inside = true;
+		c.time = blocked ? zero_val : one;
+		c.depth = blocked ? radius - h : zero_val;
+		if (blocked) {
+			c.point.set(seg.origin);
+			c.normal.set(n);
+		}
+		return;
+	}
+	const T gap = h - radius;
+	if (gap >= closing) // (so the division's quotient is under one)
+		return;
+	const T t_hit = gap / closing;
+	if (t_hit >= c.time)
+		return;
+	vec3<T> travel;
+	mul(travel, seg.direction, t_hit);
+	add(G, travel);
+	if (!between_ends(G))
+		return;
+	c.time = t_hit;
+	add(c.point, seg.origin, travel);
+	c.normal.set(n);
 }
 
 template <typename T, typename Q>
@@ -1770,6 +1708,65 @@ inline void rounded_core_offset(vec3<T> & o, vec3<T> & d, T & radius, const soli
 	add(o, core);
 }
 
+// The stretch of `a` that runs beside `b`, as fractions of a's length. False when there is
+// none: they meet end on, or square across each other.
+template <typename T>
+inline bool shared_stretch(T & lo, T & hi, const segment<T> & a, const segment<T> & b, T epsilon) {
+	using tr = scalar_traits<T>;
+	vec3<T> ua(a.direction), r;
+	const T la = length(ua);
+	if (!normalize_carefully(ua, epsilon))
+		return false;
+	sub(r, b.origin, a.origin);
+	lo = dot(r, ua); // b's two ends along a
+	hi = lo + dot(b.direction, ua);
+	if (hi < lo)
+		std::swap(lo, hi);
+	lo = tr::max_val(lo, T {});
+	hi = tr::min_val(hi, la);
+	if (hi - lo <= epsilon)
+		return false;
+	lo = lo / la;
+	hi = hi / la;
+	return true;
+}
+
+// Do the two lie along each other, within 11 degrees?
+template <typename T>
+inline bool lie_together(const segment<T> & a, const segment<T> & b, T epsilon) {
+	using tr = scalar_traits<T>;
+	vec3<T> ua(a.direction), ub(b.direction);
+	return normalize_carefully(ua, epsilon) && normalize_carefully(ub, epsilon) &&
+	       tr::abs(dot(ua, ub)) > tr::from_milli(980);
+}
+
+// Where two capsules touch, s1 standing at `at`: on s1's surface, off the point of its spine
+// nearest the other's, or halfway along the stretch they share when they lie side by side.
+// `n` runs from s2 to s1.
+template <typename T, typename Q>
+inline void capsule_pair_contact_point(const solid<T, Q> * s1, const shape<T, Q> * sh1, const vec3<T> & at,
+                                       const solid<T, Q> * s2, const shape<T, Q> * sh2, const vec3<T> & n,
+                                       T epsilon, vec3<T> & out) {
+	// About s2's position, so fixed point's products stay small far from the origin.
+	segment<T> a, b;
+	T r1, r2;
+	rounded_core_offset(a.origin, a.direction, r1, s1, sh1);
+	rounded_core_offset(b.origin, b.direction, r2, s2, sh2);
+	add(a.origin, at);
+	sub(a.origin, s2->get_position());
+	vec3<T> on_a, on_b, off;
+	T lo, hi;
+	if (lie_together(a, b, epsilon) && shared_stretch(lo, hi, a, b, epsilon)) {
+		mul(on_a, a.direction, (lo + hi) * scalar_traits<T>::half());
+		add(on_a, a.origin);
+	} else {
+		project(on_a, on_b, a, b, epsilon);
+	}
+	mul(off, n, r1);
+	sub(on_a, off);
+	add(out, on_a, s2->get_position());
+}
+
 // Would the axis-aligned rounded×rounded branches in test_solid be wrong for this pair?
 // They take a capsule's spine and every offset as they are in the shape's own frame, which
 // is the world's only while nothing is turned. Two bare spheres on their centres don't care.
@@ -2503,6 +2500,54 @@ inline int witnesses_against_face(contact_point<T> * out, int max_out,
 	return keep_manifold(out, max_out, scratch, nscratch);
 }
 
+// Two capsules side by side touch in a line, and one point can't hold that: it lands at one
+// tip, then the other, and the pair rocks on it until they have worked their way into each
+// other. So a point at each end of the stretch they share, and one where they are closest,
+// each with the gap there. At an angle the ends' gaps are wide and only the closest bears,
+// so a pair goes from lying together to crossing without a jump. End on, or square across,
+// it is one point, and this returns 0. `n` runs from b toward a.
+template <typename T, typename Q>
+inline int manifold_for_capsules(contact_point<T> * out, int max_out,
+                                 const shape<T, Q> * sa, const mat3<Q> & Ra, const vec3<T> & base_a, int index_a,
+                                 const shape<T, Q> * sb, const mat3<Q> & Rb, const vec3<T> & base_b, int index_b,
+                                 const vec3<T> & n, const vec3<T> & origin, T epsilon) {
+	if (max_out < 3)
+		return 0;
+	const auto & ca = sa->get_capsule();
+	const auto & cb = sb->get_capsule();
+	segment<T> a, b;
+	mul(a.origin, Ra, ca.origin);
+	add(a.origin, base_a);
+	mul(a.direction, Ra, ca.direction);
+	mul(b.origin, Rb, cb.origin);
+	add(b.origin, base_b);
+	mul(b.direction, Rb, cb.direction);
+	T lo, hi;
+	if (!shared_stretch(lo, hi, a, b, epsilon))
+		return 0;
+	const T radii = ca.radius + cb.radius;
+	for (int i = 0; i < 3; ++i) {
+		vec3<T> on_a, on_b, apart, off;
+		if (i < 2) {
+			mul(on_a, a.direction, i ? hi : lo);
+			add(on_a, a.origin);
+			project(on_b, b, on_a, true);
+		} else {
+			project(on_a, on_b, a, b, epsilon);
+		}
+		sub(apart, on_a, on_b);
+		const T along = dot(apart, n); // not positive once one spine is through the other
+		contact_point<T> & cp = out[i];
+		cp.separation = (along > T {} ? length(apart) : along) - radii;
+		cp.normal.set(n);
+		mul(off, n, cb.radius);
+		add(on_b, off);
+		add(cp.impact, origin, on_b); // on b's surface
+		cp.id = manifold_feature_id(/*ref_is_partner*/ true, index_a, index_b, 0, 0, i, 0x3F);
+	}
+	return 3;
+}
+
 // A manifold seen from the other side of its pair: the same points, normals reversed.
 template <typename T>
 inline void flip_manifold_normals(contact_point<T> * pts, int count) {
@@ -2555,7 +2600,7 @@ inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
 		return clip_manifold(out, max_out, sa, Ra, base_a, index_a, sb, Rb, base_b, index_b,
 		                     n, origin, keep_gap, epsilon);
 
-	// A capsule has witnesses and no polygon, so the polytope brings the reference face
+	// A capsule has witnesses and no polygon, so a polytope brings the reference face
 	// whichever side of the pair each is on.
 	if (ta == shape_type::capsule && is_polytope_shape(tb))
 		return witnesses_against_face(out, max_out, sa, Ra, base_a, index_a,
@@ -2566,6 +2611,9 @@ inline int manifold_for_shape_pair(contact_point<T> * out, int max_out, T depth,
 		flip_manifold_normals(out, got);
 		return got;
 	}
+	if (ta == shape_type::capsule && tb == shape_type::capsule)
+		return manifold_for_capsules(out, max_out, sa, Ra, base_a, index_a, sb, Rb, base_b, index_b,
+		                             n, origin, epsilon);
 	return 0;  // no face anywhere: one point is honest, and the caller already has it
 }
 
@@ -3192,9 +3240,16 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 			// A rounded shape has no such degeneracy: its support along any direction is a
 			// single point. So whenever the polytope is the one being traced and the partner
 			// is rounded, the contact point comes from the partner instead.
-			if (col.time < one && sh1->get_type() != shape_type::traceable
-			    && sh2->get_type() != shape_type::traceable
-			    && !is_rounded_shape(sh1->get_type()) && is_rounded_shape(sh2->get_type())) {
+			//
+			// A capsule is only half rounded: hit on its side, its support is a tie between
+			// the two ends, and the point landed on a tip. Against a sphere the sphere has
+			// the point; against a capsule it is where the two spines are closest.
+			if (col.time < one && sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::capsule) {
+				capsule_pair_contact_point(s1, sh1, col.point, s2, sh2, col.normal, epsilon, col.impact);
+			} else if (col.time < one && sh1->get_type() != shape_type::traceable
+			           && sh2->get_type() != shape_type::traceable
+			           && ((!is_rounded_shape(sh1->get_type()) && is_rounded_shape(sh2->get_type()))
+			               || (sh1->get_type() == shape_type::capsule && sh2->get_type() == shape_type::sphere))) {
 				rounded_contact_point(s2, sh2, lp2, col.normal, col.impact);
 			} else if (col.time < one && sh1->get_type() != shape_type::traceable && sh2->get_type() != shape_type::traceable) {
 				mat3<Q> R1;
