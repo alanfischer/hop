@@ -1164,6 +1164,52 @@ template <typename T> static void test_offset_sphere_turned(const char * label) 
 	printf("OK\n");
 }
 
+// A body sunk into the seam of two floor tiles comes up to the floor, not as far again above it.
+template <typename T> static void test_pushed_out_of_a_seam_once(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  pushed_out_of_a_seam_once[%s]: ", label);
+	for (int kind = 0; kind < 2; ++kind) {
+		simulator<T> sim;
+		{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
+		for (int side = -1; side < 2; side += 2)
+			sim.add_body(rounded_box<T>::box({ tr::from_int(2), tr::from_int(2), tr::one() }), { tr::from_int(2 * side), T {}, -tr::one() }, T {}, body_static);
+		auto body = sim.add_body(kind ? rounded_box<T>::capsule(0, tr::half(), tr::from_milli(300)) : rounded_box<T>::sphere(tr::from_milli(300)),
+		                         { T {}, T {}, tr::from_milli(250) }, tr::one());
+		sim.update(tr::from_milli(10));
+		const float z = tr::to_float(body->get_position().z);
+		printf("%s z=%.3f ", kind ? "capsule" : "sphere", z);
+		assert(z > 0.29f && z < 0.31f);
+	}
+	printf("OK\n");
+}
+
+// A body between a wall and another body, in both, is not pushed out of the other into the wall.
+template <typename T> static void test_pinched_not_pushed_into_wall(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  pinched_not_pushed_into_wall[%s]: ", label);
+	float worst = 0;
+	for (int order = 0; order < 6; ++order) // whichever of the three is met first
+		for (int off = -3; off < 4; ++off) {
+			simulator<T> sim;
+			{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
+			typename simulator<T>::solid_ptr body;
+			static const int orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+			for (int which : orders[order]) {
+				if (which == 0)
+					sim.add_body(rounded_box<T>::box({ tr::from_milli(250), tr::from_int(5), tr::from_int(5) }), { -tr::from_milli(250), T {}, T {} }, T {}, body_static);
+				else if (which == 1) // 5 cm into the wall
+					body = sim.add_body(rounded_box<T>::sphere(tr::half()), { tr::from_milli(450), T {}, T {} }, tr::one());
+				else // 30 cm into the body
+					sim.add_body(rounded_box<T>::sphere(tr::half()), { tr::from_milli(1150), tr::from_milli(50 * off), T {} }, tr::one());
+			}
+			sim.update(tr::from_milli(10));
+			worst = std::max(worst, 0.5f - tr::to_float(body->get_position().x));
+		}
+	printf("deepest %.3f ", worst);
+	assert(worst < 0.055f); // no deeper than it began
+	printf("OK\n");
+}
+
 // Test: two parallel capsules head-on
 template <typename T> static void test_capsule_capsule_parallel(const char * label) {
 	using tr = scalar_traits<T>;
@@ -1938,6 +1984,8 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_capsule_wedged_in_corner<T>(label);
 	test_crossed_capsules_separate<T>(label);
 	test_offset_sphere_turned<T>(label);
+	test_pushed_out_of_a_seam_once<T>(label);
+	test_pinched_not_pushed_into_wall<T>(label);
 	test_capsule_box_collision<T>(label);
 	test_inelastic_collision<T>(label);
 	test_deactivation<T>(label);
