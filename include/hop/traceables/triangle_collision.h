@@ -35,7 +35,8 @@ template <typename T> inline T contact_eps() {
 template <typename T>
 inline T ray_triangle(const hop::segment<T> & seg, const hop::vec3<T> & v0,
                       const hop::vec3<T> & v1, const hop::vec3<T> & v2,
-                      const hop::vec3<T> & face_normal, hop::vec3<T> & point, hop::vec3<T> & normal) {
+                      const hop::vec3<T> & face_normal, hop::vec3<T> & point, hop::vec3<T> & normal,
+                      T slack = T {}) {
 	using tr = hop::scalar_traits<T>;
 	const T zero {};
 	hop::vec3<T> e1, e2;
@@ -55,7 +56,8 @@ inline T ray_triangle(const hop::segment<T> & seg, const hop::vec3<T> & v0,
 		return tr::one();
 	// Edges and corners count as inside, with room for rounding: a ray along an edge shared by
 	// two triangles (a heightfield's grid line, a trimesh's seam) is tested against only one
-	// of them, and rounding could put it a hair outside that one.
+	// of them, and rounding could put it a hair outside that one. `slack`, a share of the
+	// triangle's edges, is more room, for a caller whose coordinates are large beside them.
 	T edge;
 	if constexpr (std::is_same_v<T, hop::fixed16>)
 		edge = hop::fixed16::from_raw(4);
@@ -65,6 +67,8 @@ inline T ray_triangle(const hop::segment<T> & seg, const hop::vec3<T> & v0,
 		edge = T(1e-5);
 	else
 		edge = T(1e-9);
+	if (slack > edge)
+		edge = slack;
 	T inv_a = tr::one() / a;
 	hop::vec3<T> s_vec;
 	hop::sub(s_vec, seg.origin, v0);
