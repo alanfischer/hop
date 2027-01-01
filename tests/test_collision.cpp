@@ -1056,6 +1056,31 @@ template <typename T> static void test_tilted_capsule_rounded_pairs(const char *
 	printf("OK\n");
 }
 
+// A capsule whose end is deep in a box overlaps it, at either end. Past GJK's reach (the core
+// inside the box) the plane-inflation backstop took the spine as running back from its start,
+// not on along it, so only an end on one side was seen.
+template <typename T> static void test_capsule_end_deep_in_box(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  capsule_end_deep_in_box[%s]: ", label);
+	for (int accurate = 0; accurate < 2; ++accurate)
+		for (int side = 0; side < 2; ++side) {
+			simulator_config<T> c;
+			c.gravity = { T {}, T {}, T {} };
+			c.accurate_narrowphase = accurate;
+			simulator<T> sim(c);
+			// Spine along x from -1 to 1, turned a hair so the pair takes the oriented paths.
+			auto cap = sim.add_body(rounded_box<T>::capsule(0, tr::one(), tr::from_milli(200)), { T {}, T {}, T {} }, tr::one());
+			quat<T> q;
+			set_quat_from_axis_angle(q, vec3<T>(T {}, T {}, tr::one()), tr::from_milli(10));
+			cap->set_orientation_from_quat(q);
+			// A box from 0.5 to 3 along x, or from -3 to -0.5: one end 0.5 into it.
+			const T x = side ? -tr::from_milli(1750) : tr::from_milli(1750);
+			auto box = sim.add_body(rounded_box<T>::box({ tr::from_milli(1250), tr::one(), tr::one() }), { x, T {}, T {} }, T {}, body_static);
+			assert(sim.overlaps(cap, box) && sim.overlaps(box, cap));
+		}
+	printf("OK\n");
+}
+
 // Test: two parallel capsules head-on
 template <typename T> static void test_capsule_capsule_parallel(const char * label) {
 	using tr = scalar_traits<T>;
@@ -1826,6 +1851,7 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_box_box_collision<T>(label);
 	test_sphere_sphere_collision<T>(label);
 	test_tilted_capsule_rounded_pairs<T>(label);
+	test_capsule_end_deep_in_box<T>(label);
 	test_capsule_box_collision<T>(label);
 	test_inelastic_collision<T>(label);
 	test_deactivation<T>(label);

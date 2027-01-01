@@ -488,7 +488,7 @@ inline void inflate_convex_world(convex_solid<T> & out, const convex_solid<T> & 
 		// start can sit as far as the spine's length behind a face the end touches:
 		// the configuration-space obstacle reaches out by max(0, -n·D), not +n·D.
 		if (is_capsule)
-			d = d + tr::max_val(T {}, dot(nw, D_world));
+			d = d + tr::max_val(T {}, -dot(nw, D_world));
 		out.planes[i].normal.set(nw);
 		out.planes[i].distance = d;
 	}
