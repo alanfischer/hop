@@ -232,15 +232,13 @@ private:
 
 	// How far outside a triangle, as a share of a cell, rounding can put a ray that lies on its
 	// edge: a float keeps so many digits of a coordinate, so the more cells a coordinate is out
-	// from its origin, the more of a cell the last one is worth. Fixed point rounds the same
+	// from its origin, the more of a cell the last one is worth. Height counts as the rest does: a
+	// slanted ray, or any on a tilted grid, comes sideways from it. Fixed point rounds the same
 	// everywhere, which ray_triangle's own room covers.
 	T ray_slack(const hop::vec3<T> & local, const hop::vec3<T> & position) const {
 		if constexpr (std::is_floating_point_v<T>) {
-			auto cells = [](T at, T placed, T centre, T cell) {
-				return (std::abs(at) + std::abs(placed) + std::abs(centre)) / std::abs(cell);
-			};
-			const T out = std::max(cells(local.x, position.x, origin_.x, cell_x_),
-			                       cells(local.z, position.z, origin_.z, cell_z_));
+			auto size = [](const hop::vec3<T> & v) { return std::abs(v.x) + std::abs(v.y) + std::abs(v.z); };
+			const T out = (size(local) + size(position) + size(origin_)) / std::min(std::abs(cell_x_), std::abs(cell_z_));
 			return std::min(std::numeric_limits<T>::epsilon() * 2 * (out + T(width_ + depth_)), T(0.01));
 		} else {
 			return T {};

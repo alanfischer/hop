@@ -155,6 +155,43 @@ static int vertical_ray_misses(int n, bool turned, S aside) {
 	return misses;
 }
 
+// The same from far off, square to a tilted grid: where the ray starts is far out along the world's axes
+// and at the middle of the grid's own, so only the height there tells how much was rounded.
+static int square_ray_misses(int n, double tilt_x, double tilt_z, double away) {
+	using S = float;
+	using W = hop::vec3<S>;
+	auto v = [](double x, double y, double z) { W w; w.x = (S)x; w.y = (S)y; w.z = (S)z; return w; };
+	const double cell = 0.4;
+	std::vector<float> h(n * n, 0.0f);
+	auto f = std::make_unique<hop::heightfield_traceable<S>>();
+	f->build(n, n, h.data(), v(cell, 1, cell), W());
+	const double cx = std::cos(tilt_x), sx = std::sin(tilt_x), cz = std::cos(tilt_z), sz = std::sin(tilt_z);
+	const double m[9] = {cz, -sz * cx, sz * sx, sz, cz * cx, -cz * sx, 0, sx, cx};
+	hop::simulator<S> sim;
+	auto ground = std::make_shared<hop::solid<S>>();
+	ground->set_infinite_mass();
+	ground->add_shape(std::make_shared<hop::shape<S>>(std::move(f)));
+	ground->set_orientation(hop::mat3<S>((S)m[0], (S)m[1], (S)m[2], (S)m[3], (S)m[4], (S)m[5], (S)m[6], (S)m[7], (S)m[8]));
+	sim.add_solid(ground);
+	int misses = 0;
+	const int out = n / 2 - 1;
+	for (int i = -out; i <= out; ++i)
+		for (int kind = 0; kind < 3; ++kind) {
+			const double x = i * cell + (kind == 1 ? 0.137 : 0.0);
+			const double z = (i * 7) % out * cell + (kind == 0 ? 0.071 : 0.0);
+			auto at = [&](double up) {
+				return v(m[0] * x + m[1] * up + m[2] * z, m[3] * x + m[4] * up + m[5] * z, m[6] * x + m[7] * up + m[8] * z);
+			};
+			hop::segment<S> seg;
+			seg.set_start_end(at(away), at(-50));
+			hop::collision<S> r;
+			sim.test_segment(r, seg, ground.get());
+			if (!(r.time < hop::scalar_traits<S>::one()))
+				++misses;
+		}
+	return misses;
+}
+
 // The ground is solid below: a thin plate in it is pushed up, though the shorter way out is
 // down. One wholly below it, coming up, is still stopped.
 static bool plate_is_pushed_up() {
@@ -220,6 +257,13 @@ int main() {
 					printf("  FAIL n=%d turned=%d aside=%g: vertical rays on grid lines fell through: %d float, %d double\n", n, turned, aside, f, d);
 				fell += f + d;
 			}
+	for (int n : {17, 65, 129})
+		for (double tilt : {0.2, 0.5, 0.8})
+			for (double away : {100.0, 300.0, 1000.0})
+				if (int f = square_ray_misses(n, tilt, 0.6 * tilt, away)) {
+					printf("  FAIL n=%d tilt=%g: rays from %g square to the grid fell through: %d\n", n, tilt, away, f);
+					fell += f;
+				}
 	assert(fell == 0);
 	printf("  vertical rays on grid lines and points hit it\n");
 	const bool pushed_up = plate_is_pushed_up();
