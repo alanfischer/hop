@@ -116,12 +116,14 @@ static Drop drop(const Slope & s, bool turned, bool box, T hx, T hy, T hz, T yaw
 // A ray straight down exactly on a grid line (or through a grid point) lies on the edge of the
 // cells either side. The DDA visits one of them, and rounding put the ray a hair outside the
 // triangle there: the ray fell through the ground. As a game sets one up: float, the grid turned
-// 180° about Y and lifted, heights stretched, rays from high above.
+// 180° about Y and lifted, heights stretched, rays from high above. On a grid of `n` points a side,
+// out to its edges: the further out, the more of a cell a float's rounding is. `aside` is how far the
+// grid is off the lines, as rounding leaves one that an importer centred.
 template <typename S>
-static int vertical_ray_misses(bool turned) {
+static int vertical_ray_misses(int n, bool turned, S aside) {
 	using W = hop::vec3<S>;
 	auto v = [](S x, S y, S z) { W w; w.x = x; w.y = y; w.z = z; return w; };
-	const int n = 129;
+	const int out = n / 2 - 1;
 	const S cell = S(0.4);
 	std::vector<float> h(n * n);
 	for (int k = 0; k < n * n; ++k)
@@ -134,16 +136,54 @@ static int vertical_ray_misses(bool turned) {
 	ground->add_shape(std::make_shared<hop::shape<S>>(std::move(f)));
 	if (turned)
 		ground->set_orientation(hop::mat3<S>(-1, 0, 0, 0, 1, 0, 0, 0, -1));
-	ground->set_position(v(S(-0.000003), S(2.8), S(-0.000003)));
+	ground->set_position(v(aside, S(2.8), aside));
 	sim.add_solid(ground);
 	int misses = 0;
-	for (int i = -60; i <= 60; ++i)
+	for (int i = -out; i <= out; ++i)
 		for (int kind = 0; kind < 3; ++kind) {
 			// On a line of constant x, of constant z, or through a grid point.
-			S x = S(i) * cell + (kind == 1 ? S(0.137) : S(0));
-			S z = S(((i * 7) % 29 + 29) % 29 - 14) * cell + (kind == 0 ? S(0.071) : S(0));
+			// Where a game has it, rounded once, which is not always where the grid's own sum puts it.
+			S x = S(i * 0.4 + (kind == 1 ? 0.137 : 0.0));
+			S z = S((i * 7) % out * 0.4 + (kind == 0 ? 0.071 : 0.0));
 			hop::segment<S> seg;
 			seg.set_start_end(v(x, S(30), z), v(x, S(-50), z));
+			hop::collision<S> r;
+			sim.test_segment(r, seg, ground.get());
+			if (!(r.time < hop::scalar_traits<S>::one()))
+				++misses;
+		}
+	return misses;
+}
+
+// The same from far off, square to a tilted grid: where the ray starts is far out along the world's axes
+// and at the middle of the grid's own, so only the height there tells how much was rounded.
+static int square_ray_misses(int n, double tilt_x, double tilt_z, double away) {
+	using S = float;
+	using W = hop::vec3<S>;
+	auto v = [](double x, double y, double z) { W w; w.x = (S)x; w.y = (S)y; w.z = (S)z; return w; };
+	const double cell = 0.4;
+	std::vector<float> h(n * n, 0.0f);
+	auto f = std::make_unique<hop::heightfield_traceable<S>>();
+	f->build(n, n, h.data(), v(cell, 1, cell), W());
+	const double cx = std::cos(tilt_x), sx = std::sin(tilt_x), cz = std::cos(tilt_z), sz = std::sin(tilt_z);
+	const double m[9] = {cz, -sz * cx, sz * sx, sz, cz * cx, -cz * sx, 0, sx, cx};
+	hop::simulator<S> sim;
+	auto ground = std::make_shared<hop::solid<S>>();
+	ground->set_infinite_mass();
+	ground->add_shape(std::make_shared<hop::shape<S>>(std::move(f)));
+	ground->set_orientation(hop::mat3<S>((S)m[0], (S)m[1], (S)m[2], (S)m[3], (S)m[4], (S)m[5], (S)m[6], (S)m[7], (S)m[8]));
+	sim.add_solid(ground);
+	int misses = 0;
+	const int out = n / 2 - 1;
+	for (int i = -out; i <= out; ++i)
+		for (int kind = 0; kind < 3; ++kind) {
+			const double x = i * cell + (kind == 1 ? 0.137 : 0.0);
+			const double z = (i * 7) % out * cell + (kind == 0 ? 0.071 : 0.0);
+			auto at = [&](double up) {
+				return v(m[0] * x + m[1] * up + m[2] * z, m[3] * x + m[4] * up + m[5] * z, m[6] * x + m[7] * up + m[8] * z);
+			};
+			hop::segment<S> seg;
+			seg.set_start_end(at(away), at(-50));
 			hop::collision<S> r;
 			sim.test_segment(r, seg, ground.get());
 			if (!(r.time < hop::scalar_traits<S>::one()))
@@ -208,12 +248,23 @@ int main() {
 					++cases;
 				}
 	printf("  %d drops rest on the grid\n", cases);
-	for (bool turned : {false, true}) {
-		int f = vertical_ray_misses<float>(turned), d = vertical_ray_misses<double>(turned);
-		if (f || d)
-			printf("  FAIL turned=%d: vertical rays on grid lines fell through: %d float, %d double\n", turned, f, d);
-		assert(f == 0 && d == 0);
-	}
+	int fell = 0;
+	for (int n : {129, 509, 1025})
+		for (bool turned : {false, true})
+			for (double aside : {-0.000003, 0.0, 0.00000304}) {
+				int f = vertical_ray_misses<float>(n, turned, (float)aside), d = vertical_ray_misses<double>(n, turned, aside);
+				if (f || d)
+					printf("  FAIL n=%d turned=%d aside=%g: vertical rays on grid lines fell through: %d float, %d double\n", n, turned, aside, f, d);
+				fell += f + d;
+			}
+	for (int n : {17, 65, 129})
+		for (double tilt : {0.2, 0.5, 0.8})
+			for (double away : {100.0, 300.0, 1000.0})
+				if (int f = square_ray_misses(n, tilt, 0.6 * tilt, away)) {
+					printf("  FAIL n=%d tilt=%g: rays from %g square to the grid fell through: %d\n", n, tilt, away, f);
+					fell += f;
+				}
+	assert(fell == 0);
 	printf("  vertical rays on grid lines and points hit it\n");
 	const bool pushed_up = plate_is_pushed_up();
 	assert(pushed_up);

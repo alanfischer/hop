@@ -1,7 +1,10 @@
 #pragma once
 
 #include <hop/hop.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -87,6 +90,7 @@ public:
 			local.direction = seg.direction;
 		}
 
+		const T slack = ray_slack(local.origin, position);
 		// Walk only the cells the ray crosses (Amanatides–Woo over the XZ grid).
 		dda_cells(local, [&](int i, int j) -> bool {
 			hop::vec3<T> a, b, c, n, point, normal;
@@ -94,7 +98,7 @@ public:
 				cell_triangle(i, j, t, a, b, c, n);
 				if (tri::culls_ray(query, n, local.direction))
 					continue;
-				T th = tri::ray_triangle(local, a, b, c, n, point, normal);
+				T th = tri::ray_triangle(local, a, b, c, n, point, normal, slack);
 				if (th < result.time && query.accepts(triangle_id(i, j, t))) {
 					result.time = th;
 					result.user_id = triangle_id(i, j, t);
@@ -224,6 +228,21 @@ private:
 				active &= ~(1u << k);
 		}
 		return active;
+	}
+
+	// How far outside a triangle, as a share of a cell, rounding can put a ray that lies on its
+	// edge: a float keeps so many digits of a coordinate, so the more cells a coordinate is out
+	// from its origin, the more of a cell the last one is worth. Height counts as the rest does: a
+	// slanted ray, or any on a tilted grid, comes sideways from it. Fixed point rounds the same
+	// everywhere, which ray_triangle's own room covers.
+	T ray_slack(const hop::vec3<T> & local, const hop::vec3<T> & position) const {
+		if constexpr (std::is_floating_point_v<T>) {
+			auto size = [](const hop::vec3<T> & v) { return std::abs(v.x) + std::abs(v.y) + std::abs(v.z); };
+			const T out = (size(local) + size(position) + size(origin_)) / std::min(std::abs(cell_x_), std::abs(cell_z_));
+			return std::min(std::numeric_limits<T>::epsilon() * 2 * (out + T(width_ + depth_)), T(0.01));
+		} else {
+			return T {};
+		}
 	}
 
 	// Continuous grid coords of a local x/z.
