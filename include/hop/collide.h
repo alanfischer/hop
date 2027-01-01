@@ -484,6 +484,9 @@ inline void inflate_convex_world(convex_solid<T> & out, const convex_solid<T> & 
 		vec3<T> nw;
 		mul(nw, Rc, in.planes[i].normal);
 		T d = in.planes[i].distance + radius + margin;
+		// The reference point is the spine's start and the spine runs on along D, so the
+		// start can sit as far as the spine's length behind a face the end touches:
+		// the configuration-space obstacle reaches out by max(0, -n·D), not +n·D.
 		if (is_capsule)
 			d = d + tr::max_val(T {}, dot(nw, D_world));
 		out.planes[i].normal.set(nw);
@@ -1720,6 +1723,74 @@ inline bool pair_is_oriented(const solid<T, Q> * s1, const solid<T, Q> * s2,
 	return s1->is_oriented() || s2->is_oriented() || sh1->is_rotated() || sh2->is_rotated();
 }
 
+// A rounded shape's core in the world, relative to its solid's position: the sphere's
+// centre or the capsule's spine start in `o`, the spine in `d` (zero for a sphere).
+template <typename T, typename Q>
+inline void rounded_core_offset(vec3<T> & o, vec3<T> & d, T & radius, const solid<T, Q> * s, const shape<T, Q> * sh) {
+	mat3<Q> R;
+	world_rotation(R, s, sh);
+	mul(o, s->get_orientation(), sh->get_local_position());
+	vec3<T> core;
+	if (sh->get_type() == shape_type::capsule) {
+		const auto & c = sh->get_capsule();
+		mul(core, R, c.origin);
+		mul(d, R, c.direction);
+		radius = c.radius;
+	} else {
+		mul(core, R, sh->get_sphere().origin);
+		d.reset();
+		radius = sh->get_sphere().radius;
+	}
+	add(o, core);
+}
+
+// Would the axis-aligned rounded×rounded branches in test_solid be wrong for this pair?
+// They take a capsule's spine and every offset as they are in the shape's own frame, which
+// is the world's only while nothing is turned. Two bare spheres on their centres don't care.
+template <typename T, typename Q>
+inline bool rounded_pair_needs_orientation(const solid<T, Q> * s1, const solid<T, Q> * s2,
+                                           const shape<T, Q> * sh1, const shape<T, Q> * sh2) {
+	if (!is_rounded_shape(sh1->get_type()) || !is_rounded_shape(sh2->get_type()) || !pair_is_oriented(s1, s2, sh1, sh2))
+		return false;
+	if (sh1->get_type() == shape_type::capsule || sh2->get_type() == shape_type::capsule)
+		return true;
+	return !is_zero(sh1->get_local_position()) || !is_zero(sh2->get_local_position()) ||
+	       !is_zero(sh1->get_sphere().origin) || !is_zero(sh2->get_sphere().origin);
+}
+
+// Sweep s1's rounded shape along seg against s2's, both cores turned into the world.
+// The same exact analytic traces as the axis-aligned branches (sphere, capsule, and
+// the two-spine parallelogram), fed world-space spines.
+template <typename T, typename Q>
+void trace_pair_oriented_rounded(collision<T, Q> & col, const segment<T> & seg, const solid<T, Q> * s1,
+                                 const solid<T, Q> * s2, const shape<T, Q> * sh1, const shape<T, Q> * sh2,
+                                 T margin, T epsilon, bool exact) {
+	vec3<T> o1, d1, o2, d2;
+	T r1, r2;
+	rounded_core_offset(o1, d1, r1, s1, sh1);
+	rounded_core_offset(o2, d2, r2, s2, sh2);
+	// Where s1's reference point stands when its core's start touches s2's core start.
+	vec3<T> base;
+	add(base, s2->get_position(), o2);
+	sub(base, o1);
+	const T r = r1 + r2 + margin;
+	const bool cap1 = sh1->get_type() == shape_type::capsule, cap2 = sh2->get_type() == shape_type::capsule;
+	if (cap1 && cap2) {
+		trace_capsule_capsule(col, seg, base, d1, d2, r, epsilon, exact);
+	} else if (cap1 || cap2) {
+		vec3<T> dir(d2);
+		if (cap1)
+			neg(dir, d1);
+		capsule<T> cap;
+		cap.set(base, dir, r);
+		trace_capsule(col, seg, cap, epsilon, exact);
+	} else {
+		sphere<T> sph;
+		sph.set(base, r);
+		trace_sphere(col, seg, sph, epsilon, exact);
+	}
+}
+
 // ============================================================================
 // Contact manifolds
 // ============================================================================
@@ -2919,6 +2990,11 @@ void test_solid(collision<T, Q> & result, solid<T, Q> * s1, const segment<T> & s
 					trace_rounded_convex_forward(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
 				else
 					trace_rounded_convex_inverted(col, seg, s1, s2, sh1, sh2, lp1, lp2, margin, epsilon);
+			}
+			// Rounded×rounded with something turned: the branches below read a capsule's
+			// spine in its own frame, so a tilted capsule was traced as if upright.
+			else if (rounded_pair_needs_orientation(s1, s2, sh1, sh2)) {
+				trace_pair_oriented_rounded(col, seg, s1, s2, sh1, sh2, margin, epsilon, exact);
 			}
 			// AABox vs *
 			else if (sh1->get_type() == shape_type::box && sh2->get_type() == shape_type::box) {

@@ -1021,6 +1021,41 @@ template <typename T> static void test_capsule_capsule_perpendicular(const char 
 	printf("OK\n");
 }
 
+// A turned capsule is where its turn puts it, against a sphere and against a capsule. The
+// rounded×rounded pairs read the spine in the shape's own frame, so a capsule turned to lie
+// along y was traced standing along z: a body passing its side went straight through.
+template <typename T> static void test_tilted_capsule_rounded_pairs(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  tilted_capsule_rounded_pairs[%s]: ", label);
+	for (int mover = 0; mover < 2; ++mover) { // a sphere, then a capsule lying along x
+		simulator<T> sim;
+		{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
+		// Spine along z, turned a quarter about x: it lies along y, from -1 to 1.
+		auto cap = sim.add_body(rounded_box<T>::capsule(2, tr::one(), tr::from_milli(300)), { T {}, T {}, T {} }, T {}, body_static);
+		quat<T> q;
+		set_quat_from_axis_angle(q, vec3<T>(tr::one(), T {}, T {}), tr::from_milli(1571));
+		cap->set_orientation_from_quat(q);
+		// Passing 0.9 along y: through the turned spine's side, 0.9 clear of the upright one.
+		const vec3<T> start(tr::from_int(3), tr::from_milli(900), T {});
+		auto body = mover == 0 ? sim.add_body(rounded_box<T>::sphere(tr::from_milli(300)), start, tr::one())
+		                       : sim.add_body(rounded_box<T>::capsule(0, tr::half(), tr::from_milli(300)), start, tr::one());
+		body->set_velocity({ -tr::from_int(5), T {}, T {} });
+		// Standing where it would cross, the two overlap.
+		auto probe = sim.add_body(mover == 0 ? rounded_box<T>::sphere(tr::from_milli(300))
+		                                     : rounded_box<T>::capsule(0, tr::half(), tr::from_milli(300)),
+		                          { T {}, tr::from_milli(900), tr::from_int(20) }, T {}, body_static);
+		probe->set_position({ T {}, tr::from_milli(900), T {} });
+		assert(sim.overlaps(probe, cap) && sim.overlaps(cap, probe));
+		sim.remove_solid(probe);
+		for (int i = 0; i < 100; ++i)
+			sim.update(tr::from_milli(10));
+		float x = tr::to_float(body->get_position().x), vx = tr::to_float(body->get_velocity().x);
+		printf("%s x=%.2f vx=%.2f ", mover == 0 ? "sphere" : "capsule", x, vx);
+		assert(x > 0.5f && vx > 1.0f); // bounced back off it
+	}
+	printf("OK\n");
+}
+
 // Test: two parallel capsules head-on
 template <typename T> static void test_capsule_capsule_parallel(const char * label) {
 	using tr = scalar_traits<T>;
@@ -1790,6 +1825,7 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_corner_bounce_energy_conservation<T>(label);
 	test_box_box_collision<T>(label);
 	test_sphere_sphere_collision<T>(label);
+	test_tilted_capsule_rounded_pairs<T>(label);
 	test_capsule_box_collision<T>(label);
 	test_inelastic_collision<T>(label);
 	test_deactivation<T>(label);
