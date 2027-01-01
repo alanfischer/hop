@@ -508,6 +508,20 @@ static double corner_press(int kind, int walls) {
 			                  (double)-(p.y + bb.mins.y)});
 		}
 	}
+	// Nor into each other: capsules held the walls by sinking 40 cm into their neighbours.
+	double nested = 0;
+	for (size_t i = 0; i < bodies.size(); ++i)
+		for (size_t j = 0; j < i; ++j) {
+			hop::collision<float> c;
+			hop::segment<float> still;
+			still.origin = bodies[i]->get_position();
+			hop::test_solid(c, bodies[i].get(), still, bodies[j].get(), sim.get_config().epsilon);
+			if (c.time <= 0)
+				nested = std::max(nested, (double)c.depth);
+		}
+	if (nested >= 0.03)
+		printf("  FAIL kind %d walls %d: %.4f into each other\n", kind, walls, nested);
+	assert(nested < 0.03 && "a crowd holds itself apart");
 	return worst;
 }
 
