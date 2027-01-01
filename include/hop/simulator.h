@@ -953,7 +953,8 @@ private:
 	                                       solid<T, Q> * s,
 	                                       const segment<T> & seg,
 	                                       const trace_query & query,
-	                                       bool average_normals, solid<T, Q> * ignore = nullptr);
+	                                       bool average_normals, solid<T, Q> * ignore = nullptr,
+	                                       solid<T, Q> * ignore2 = nullptr);
 
 	void constraint_link(vec3<T> & result, solid<T, Q> * s, const vec3<T> & solid_pos, const vec3<T> & solid_vel);
 	// Force one active constraint exerts on `s` at the given trial pos/vel, plus the
@@ -1256,7 +1257,7 @@ private:
 	// heading. `own_gather` gathers around the mover first, since a partner's far side
 	// isn't covered by the current mover's spacials. Returns the fraction of `delta` it
 	// moved: one when nothing was in the way, zero when blocked from the start (as a
-	// mover already overlapping a third body always is).
+	// partner already overlapping a third body always is; the mover is taken out of both).
 	T traced_push(solid<T, Q> * mover, vec3<T> & pos, const vec3<T> & delta, bool own_gather, solid<T, Q> * ignore) {
 		segment<T> seg;
 		vec3<T> end;
@@ -1290,6 +1291,48 @@ private:
 			calculate_epsilon_offset(off, delta);
 			add(pos, pc.point, off);
 			return pc.time;
+		}
+		// Blocked from the start because the mover is inside a third body too: a body in a
+		// corner, pushed out of the floor while it is also in the wall. Staying put left it
+		// in both, a spinning one turning deeper into them tick after tick, until it was far
+		// enough in that the nearest way out was the wall's far side. Take it out of both
+		// at once, traced past both: the push, and what it leaves of the third body's overlap.
+		// (What it leaves, as the two can face the same way, two tiles of one floor, where the
+		// whole of each would throw it clear off the surface.)
+		//
+		// Where out of one is into the other, a body that can't move comes first: pinched
+		// between a wall and another body, the mover leaves the wall, and the other body makes
+		// room. Between two alike there is no telling, and it stays.
+		if (!own_gather && pc.collider && pc.collider != ignore && pc.depth > T {}) {
+			solid<T, Q> * third = pc.collider;
+			const bool third_fixed = third->has_infinite_mass();
+			const bool ignore_fixed = ignore && ignore->has_infinite_mass();
+			const T along = dot(delta, pc.normal);
+			const bool opposed = along < -length(delta) * tr::from_milli(100);
+			vec3<T> both(delta);
+			if (third_fixed || !ignore_fixed) { // else the third can move: its own contact sees to it
+				if (opposed && third_fixed == ignore_fixed)
+					return T {};
+				vec3<T> out;
+				mul(out, pc.normal, tr::max_val(T {}, pc.depth - along)); // un-blended: this trace doesn't average normals
+				add(both, out);
+			}
+			add(end, pos, both);
+			seg.set_start_end(pos, end);
+			collision<T, Q> pc2;
+			trace_solid_with_current_spacials(pc2, mover, seg, trace_query {mover->collide_with_scope_}, false, ignore, third);
+			solid_trace_pair_normal_ = saved_normal;
+			if (pc2.time >= tr::one()) {
+				pos.set(end);
+				if (!opposed || ignore_fixed)
+					return tr::one();
+				// Out of the wall cost it some of its push: the partner takes what it fell short.
+				vec3<T> dir(delta);
+				const T len = length(delta);
+				if (!normalize_carefully(dir, config_.epsilon))
+					return T {};
+				return tr::max_val(T {}, tr::min_val(tr::one(), dot(both, dir) / len));
+			}
 		}
 		return T {}; // blocked from the start: stay put
 	}
@@ -3274,7 +3317,8 @@ void simulator<T, Q>::trace_solid_with_current_spacials(collision<T, Q> & result
                                                      const segment<T> & seg,
                                                      const trace_query & query,
                                                      bool average_normals,
-                                                     solid<T, Q> * ignore) {
+                                                     solid<T, Q> * ignore,
+                                                     solid<T, Q> * ignore2) {
 	result.reset();
 	if (query.collide_with_bits == 0)
 		return;
@@ -3282,7 +3326,7 @@ void simulator<T, Q>::trace_solid_with_current_spacials(collision<T, Q> & result
 	collision<T, Q> col;
 	for (int i = 0; i < num_spacial_collection_; ++i) {
 		auto * s2 = spacial_collection_[i];
-		if (s != s2 && s2 != ignore && query.meets(s2->collision_scope_) && s->should_collide(s2) &&
+		if (s != s2 && s2 != ignore && s2 != ignore2 && query.meets(s2->collision_scope_) && s->should_collide(s2) &&
 		    s2->should_collide(s)) {
 			col.time = tr::one();
 			test_solid(col, s, seg, s2, query);
