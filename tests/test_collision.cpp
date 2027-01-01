@@ -1081,6 +1081,39 @@ template <typename T> static void test_capsule_end_deep_in_box(const char * labe
 	printf("OK\n");
 }
 
+// A capsule touching the floor and a wall at once is pushed out of both. Pushed out of one,
+// its trace started inside the other and it stayed put; spinning, it turned on into them
+// tick after tick, until the nearest way out of the wall was through it.
+template <typename T> static void test_capsule_wedged_in_corner(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  capsule_wedged_in_corner[%s]: ", label);
+	simulator<T> sim;
+	{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
+	auto floor = sim.add_body(rounded_box<T>::box({ tr::from_int(3), tr::from_int(3), tr::half() }), { T {}, T {}, -tr::half() }, T {}, body_static);
+	auto wall = sim.add_body(rounded_box<T>::box({ tr::from_int(3), tr::half(), tr::from_int(3) }), { T {}, -tr::from_milli(3500), tr::from_int(3) }, T {}, body_static);
+	// Spine along z turned 45° about x: its lower end 2 cm into the floor, its upper 2 cm into the wall.
+	auto cap = sim.add_body(rounded_box<T>::capsule(2, tr::from_milli(800), tr::from_milli(300)),
+	                        { T {}, -tr::from_milli(2154), tr::from_milli(846) }, tr::one());
+	cap->set_inertia({ tr::half(), tr::half(), tr::from_milli(100) });
+	quat<T> q;
+	set_quat_from_axis_angle(q, vec3<T>(tr::one(), T {}, T {}), tr::from_milli(785));
+	cap->set_orientation_from_quat(q);
+	// How far in: the depth a trace that doesn't move reports, zero when clear.
+	auto depth = [&](const typename simulator<T>::solid_ptr & b) {
+		collision<T> c;
+		segment<T> still;
+		still.origin = cap->get_position();
+		test_solid(c, cap.get(), still, b.get(), sim.get_config().epsilon);
+		return c.time <= T {} ? tr::to_float(c.depth) : 0.0f;
+	};
+	assert(depth(floor) > 0.015f && depth(wall) > 0.015f);
+	sim.update(tr::from_milli(10));
+	const float in_floor = depth(floor), in_wall = depth(wall);
+	printf("in floor %.1f mm, in wall %.1f mm ", in_floor * 1000, in_wall * 1000);
+	assert(in_floor < 0.002f && in_wall < 0.002f); // out, or touching
+	printf("OK\n");
+}
+
 // Test: two parallel capsules head-on
 template <typename T> static void test_capsule_capsule_parallel(const char * label) {
 	using tr = scalar_traits<T>;
@@ -1852,6 +1885,7 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_sphere_sphere_collision<T>(label);
 	test_tilted_capsule_rounded_pairs<T>(label);
 	test_capsule_end_deep_in_box<T>(label);
+	test_capsule_wedged_in_corner<T>(label);
 	test_capsule_box_collision<T>(label);
 	test_inelastic_collision<T>(label);
 	test_deactivation<T>(label);
