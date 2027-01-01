@@ -242,6 +242,32 @@ void trace_capsule_capsule(collision<T, Q> & c,
 		mul(tmp, D2, u0);
 		sub(P0, tmp);
 
+		// Crossed already, between the ends of both: the quadratic below only finds a crossing
+		// still to come, and the edges only the ends. P0 is the shortest way apart, so this
+		// answers as trace_sphere does for a start inside, in place of whatever an edge said.
+		// The exact sweep only: speculative discovery goes on as it was.
+		if (exact && s0 > zero_val && s0 < one && u0 > zero_val && u0 < one && length_squared(P0) < radius * radius) {
+			vec3<T> n(P0);
+			const T dist = length(P0);
+			if (!normalize_carefully(n, epsilon)) {
+				// The spines meet: either way along their common perpendicular is out.
+				cross(n, D1, D2);
+				normalize(n);
+				if (dot(n, V) > zero_val)
+					neg(n);
+			}
+			const T d = dot(n, V);
+			const bool blocked = is_zero(V) || d < zero_val;
+			c.started_inside = true;
+			c.time = blocked ? zero_val : one;
+			c.depth = blocked ? radius - dist : zero_val;
+			if (blocked) {
+				c.point.set(seg.origin);
+				c.normal.set(n);
+			}
+			return;
+		}
+
 		// dP = d(diff)/dt = V + ds*D1 - du*D2
 		vec3<T> dP;
 		dP.set(V);
@@ -470,7 +496,7 @@ void trace_inverted_convex(collision<T, Q> & col,
 // its distance left unchanged (a pure rotation about the shape's local origin
 // preserves dot(n, x)), then inflated by the primitive's rounded radius, the
 // margin, and — for a capsule — the per-plane support of its spine direction
-// max(0, nw·D_world). Handing the resulting world-oriented planes to the
+// max(0, -nw·D_world). Handing the resulting world-oriented planes to the
 // translate-only trace_forward/inverted_convex is what lets the fallback respect
 // an oriented convex. Identity Rc is plain local-plane inflation, exactly.
 template <typename T, typename Q>

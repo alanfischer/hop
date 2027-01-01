@@ -1114,6 +1114,56 @@ template <typename T> static void test_capsule_wedged_in_corner(const char * lab
 	printf("OK\n");
 }
 
+// Two capsules crossed between their ends are pushed apart, turned or not. The sweep looked for
+// the crossing ahead only, so a pair that began crossed went on through each other.
+template <typename T> static void test_crossed_capsules_separate(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  crossed_capsules_separate[%s]: ", label);
+	for (int turned = 0; turned < 2; ++turned)
+		for (int overlap : { 10, 300, 600 }) { // mm; at 600 the spines meet
+			simulator<T> sim;
+			{ auto cfg = sim.get_config(); cfg.gravity = { T {}, T {}, T {} }; sim.set_config(cfg); }
+			// Lying along y, by its shape or by a quarter turn about x.
+			auto still = sim.add_body(rounded_box<T>::capsule(turned ? 2 : 1, tr::one(), tr::from_milli(300)), { T {}, T {}, T {} }, T {}, body_static);
+			if (turned) {
+				quat<T> q;
+				set_quat_from_axis_angle(q, vec3<T>(tr::one(), T {}, T {}), tr::from_milli(1571));
+				still->set_orientation_from_quat(q);
+			}
+			auto body = sim.add_body(rounded_box<T>::capsule(2, tr::one(), tr::from_milli(300)), { tr::from_milli(600 - overlap), T {}, T {} }, tr::one());
+			body->set_velocity({ -tr::one(), T {}, T {} });
+			collision<T> c;
+			segment<T> point;
+			point.origin = body->get_position();
+			test_solid(c, body.get(), point, still.get(), sim.get_config().epsilon);
+			assert(c.time == T {} && c.collider == still.get());
+			assert(std::abs(tr::to_float(c.depth) - overlap * 0.001f) < 0.02f);
+			for (int i = 0; i < 60; ++i)
+				sim.update(tr::from_milli(10));
+			assert(tr::to_float(body->get_position().x) > 0.55f);
+		}
+	printf("OK\n");
+}
+
+// Spheres off the centre of a turned body are where its turn puts them.
+template <typename T> static void test_offset_sphere_turned(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  offset_sphere_turned[%s]: ", label);
+	simulator<T> sim;
+	auto arm = std::make_shared<solid<T>>();
+	arm->set_infinite_mass();
+	arm->add_shape(std::make_shared<shape<T>>(sphere<T>(vec3<T>(tr::one(), T {}, T {}), tr::from_milli(300))));
+	quat<T> q;
+	set_quat_from_axis_angle(q, vec3<T>(T {}, T {}, tr::one()), tr::from_milli(1571));
+	arm->set_orientation_from_quat(q); // from +x round to +y
+	sim.add_solid(arm);
+	auto at_y = sim.add_body(rounded_box<T>::sphere(tr::from_milli(300)), { T {}, tr::one(), T {} }, T {}, body_static);
+	auto at_x = sim.add_body(rounded_box<T>::sphere(tr::from_milli(300)), { tr::one(), T {}, T {} }, T {}, body_static);
+	assert(sim.overlaps(arm, at_y) && sim.overlaps(at_y, arm));
+	assert(!sim.overlaps(arm, at_x) && !sim.overlaps(at_x, arm));
+	printf("OK\n");
+}
+
 // Test: two parallel capsules head-on
 template <typename T> static void test_capsule_capsule_parallel(const char * label) {
 	using tr = scalar_traits<T>;
@@ -1886,6 +1936,8 @@ template <typename T> static void run_all_tests(const char * label) {
 	test_tilted_capsule_rounded_pairs<T>(label);
 	test_capsule_end_deep_in_box<T>(label);
 	test_capsule_wedged_in_corner<T>(label);
+	test_crossed_capsules_separate<T>(label);
+	test_offset_sphere_turned<T>(label);
 	test_capsule_box_collision<T>(label);
 	test_inelastic_collision<T>(label);
 	test_deactivation<T>(label);
