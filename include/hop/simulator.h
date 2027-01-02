@@ -665,6 +665,9 @@ private:
 	// Those bodies leave the share at 1 and pay the full, conservative subtraction.
 	// Crediting them properly needs the integrate pass to accumulate the earned increment itself.
 	void update_solid(solid<T, Q> * body, T dt, bool whole_tick = true);
+	// sweep_slide: the contacts a body rests on where its sweep left it, one clipped
+	// manifold per partner (see the definition).
+	void rest_contacts(solid<T, Q> * body, const vec3<T> & at);
 	// Speculative path (contact_mode::speculative). The integrate pass integrates velocity and
 	// discovers contacts without moving the body; the commit pass commits the position from
 	// the solved velocity and handles deactivation.
@@ -2257,6 +2260,70 @@ template <typename T, typename Q> void simulator<T, Q>::update_solid(solid<T, Q>
 	try_deactivate(body, new_pos, dt);
 
 	body->set_position_direct(new_pos);
+
+	// Only a body that met something this tick, and only on a whole-tick call (the
+	// angular-CCD sub-steps share one gather, and the last of them places the body).
+	if (whole_tick && !first_contact && body->active_ && body->collide_with_scope_ != 0)
+		rest_contacts(body, new_pos);
+}
+
+// The sweep records one point against the first partner it stops on, and slides on.
+// That is right for a fast body, and wrong for one at rest: a plank across three
+// others touches only one of them per tick, at a corner of the overlap, so the solve
+// can't stop its fall (the impulse there mostly spins it) and the other two never
+// carry it. It keeps its position, because the sweep stops it, and gathers g·dt of
+// velocity a tick until it tips off, with all of that at once: a tower stood for
+// about two seconds and gained kinetic energy throughout.
+//
+// So, once the body is placed, every partner it touches there gets the manifold the
+// speculative path clips (hop::manifold_for_solids), replacing the sweep's single
+// point. Positions are not touched; only what the velocity solve sees changes.
+// Spheres keep the sweep's point, which is their whole contact, and traceables keep
+// theirs (their surfaces are keyed per face; see record_surfaces).
+template <typename T, typename Q> void simulator<T, Q>::rest_contacts(solid<T, Q> * body, const vec3<T> & at) {
+	// A sphere touches anything at one point, which the sweep already found.
+	auto only_spheres = [](const solid<T, Q> * s) {
+		for (const auto & sh : s->get_shapes())
+			if (sh->get_type() != shape_type::sphere)
+				return false;
+		return true;
+	};
+	if (only_spheres(body))
+		return;
+	const trace_query query {body->collide_with_scope_};
+	segment<T> here;
+	here.set_start_end(at, at);
+	collision<T, Q> col;
+	contact_point<T> manifold[max_manifold_points];
+	for (int i = 0; i < num_spacial_collection_; ++i) {
+		auto * s2 = spacial_collection_[i];
+		if (s2 == body || (body->collide_with_scope_ & s2->collision_scope_) == 0)
+			continue;
+		if (!body->should_collide(s2) || !s2->should_collide(body))
+			continue;
+		bool traceable = false;
+		for (const auto & sh : s2->get_shapes())
+			traceable = traceable || sh->get_type() == shape_type::traceable;
+		if (traceable || only_spheres(s2))
+			continue;
+		col.reset();
+		col.time = tr::one();
+		discovery_test(col, body, here, s2, query);
+		if (col.time >= tr::one() && col.depth <= T {})
+			continue;
+		int n = hop::manifold_for_solids(manifold, max_manifold_points, col, body, s2, config_.speculative_margin,
+		                                 config_.epsilon, query);
+		if (n == 0)
+			continue; // keep whatever the sweep recorded
+		// The sweep stops an epsilon short of what it hits, and will never close that
+		// last epsilon: that gap is touching. Left in, the solve read a resting body
+		// as still approaching and let it keep a closing speed it never used.
+		for (int k = 0; k < n; ++k)
+			manifold[k].separation -= config_.epsilon;
+		auto * slot = add_or_refresh_manifold(0, body, s2, manifold, n, at);
+		slot->manifold_tick = current_tick_;
+		sub(slot->offset, at, s2->position_);
+	}
 }
 
 // Deactivation/sleep decision, shared by update_solid and commit_solid.
