@@ -362,6 +362,18 @@ A scene that spins and grips on the simulator builds against lite as it is: lite
 
 lite is the subset. A game that uses what only the simulator has (other shapes and compounds, torques and drag, rigid joints and the constraints' other setters, `remove_solid`, scopes, managers) won't build against lite.
 
+## Learned simulator (experiment)
+
+`hop::learned::simulator` (`include/hop/learned.h`, not in `hop.h`) steps a scene with a small neural net instead of hop's solver: a world model trained on hop's own steps. It takes the same `add_solid`, `get_config`/`set_config` and `update(dt)` calls, so a scene can be built once and run by either. The net in `examples/learned/bounce.mlp` was trained on one sphere bouncing in one box (an MLP of two 256-wide SiLU layers predicting the change in position and velocity per 1/60 s tick, from 1,500 random throws), and that is all it can simulate: the box is learned, not read from the static solids.
+
+```sh
+g++ -O2 -std=c++17 -Iinclude examples/demo_learned_bounce.cpp -o demo_learned_bounce
+./demo_learned_bounce examples/learned/bounce.mlp            # distance from hop over time
+./demo_learned_bounce examples/learned/bounce.mlp --csv 4 2  # one throw, both trajectories
+```
+
+It follows hop closely in free flight (about 5 cm after 1 s) and drifts after bounces, by 1 to 5 m after 2 s: on a contact step, squared error rewards averaging "bounce" and "not yet", so some bounces come back too high and some die, and it stops dead at the walls (0.5% of its training steps were wall contacts). `examples/learned/` has the data generator, the training script (numpy) and the exporter that wrote the weights.
+
 ## Web Playground
 
 **Try it in your browser: [alan.fish/hop](https://alan.fish/hop/).** Pull planks out of a tower, throw balls into a pile, and run any scene in floating or fixed point, on hop or on `hop::lite`. The scenes are those in `examples/scenes.h`, run by hop compiled to WebAssembly and drawn with three.js.
@@ -433,6 +445,7 @@ include/hop/
   scalar_traits.h        # scalar_traits for float, double and each fixed-point type
   material.h             # a body's surface: restitution and friction
   lite.h                 # hop::lite, the translation-only simulator for 8-bit targets (not in hop.h): includes lite/
+  learned.h              # hop::learned, an experiment: a trained neural net stepping a scene behind the simulator's calls (not in hop.h)
   lite/                  # hop::lite's parts, as hop's own files are
     config.h             # the names lite shares with hop, link_type and simulator_config
     sweep.h              # sweep_point_rounded_box, the one pair test
