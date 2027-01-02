@@ -2723,6 +2723,79 @@ template <typename T> static void test_tower_tips_off_one_plank(const char * lab
 	assert(tilt > 10);
 }
 
+// The playground's Jenga tower, 13 layers of three planks, left alone in sweep_slide must
+// stand and go to sleep. It fell within two seconds: the sweep gave each plank one contact
+// point a tick, against whichever plank below it stopped on first, at a corner of the
+// overlap, so the solve spun it rather than held it, and its speed grew by g·dt a tick
+// while the sweep held its position, until it tipped off with all of it at once. Kinetic
+// energy passed 300 J in half a second. It now rests on its clipped manifold (#193).
+template <typename T> static void test_tower_stands_in_sweep_slide(const char * label) {
+	using tr = scalar_traits<T>;
+	printf("  tower_stands_in_sweep_slide[%s]: ", label);
+	auto num = [](double v) { return tr::from_milli(static_cast<int>(std::lround(v * 1000))); };
+	sleeper_scene<T> scene(contact_mode::sweep_slide);
+	material<T> m;
+	m.restitution = num(0.1);
+	m.static_friction = num(0.6);
+	m.dynamic_friction = num(0.5);
+	const int layers = 13;
+	const double len = 1.5, wide = 0.5, thick = 0.3, gap = 0.001;
+	std::vector<std::shared_ptr<solid<T>>> planks;
+	std::vector<vec3<T>> start;
+	for (int L = 0; L < layers; ++L) {
+		const bool along_x = L % 2 == 0;
+		const double hx = (along_x ? len : wide) / 2, hy = (along_x ? wide : len) / 2, hz = thick / 2;
+		for (int i = -1; i <= 1; ++i) {
+			auto s = std::make_shared<solid<T>>();
+			s->set_mass(tr::one());
+			s->set_material(m);
+			s->add_shape(std::make_shared<shape<T>>(aa_box<T>(vec3<T>(-num(hx), -num(hy), -num(hz)), vec3<T>(num(hx), num(hy), num(hz)))));
+			s->set_inertia(vec3<T>(num((4 * hy * hy + 4 * hz * hz) / 12), num((4 * hx * hx + 4 * hz * hz) / 12),
+			                       num((4 * hx * hx + 4 * hy * hy) / 12)));
+			const double across = i * (wide + gap);
+			s->set_position(vec3<T>(num(along_x ? 0 : across), num(along_x ? across : 0), num(hz + gap + L * (thick + gap))));
+			scene.sim.add_solid(s);
+			planks.push_back(s);
+			start.push_back(s->get_position());
+		}
+	}
+	// Kinetic energy, linear and rotational, in double (inertia is diagonal and the
+	// planks turn little while they stand, so the body-frame split doesn't matter here).
+	auto kinetic = [&] {
+		double e = 0;
+		for (auto & p : planks) {
+			const auto v = vec3_cast<double>(p->get_velocity());
+			const auto w = vec3_cast<double>(p->get_angular_velocity());
+			const auto I = vec3_cast<double>(p->get_inertia());
+			e += 0.5 * dot(v, v) + 0.5 * (I.x * w.x * w.x + I.y * w.y * w.y + I.z * w.z * w.z);
+		}
+		return e;
+	};
+	const T dt = tr::one() / tr::from_int(64);
+	double most = 0;
+	for (int i = 0; i < 64 * 8; ++i) {
+		scene.sim.update(dt);
+		most = std::fmax(most, kinetic());
+	}
+	int awake = 0;
+	double drift = 0, tilt = 0;
+	for (size_t i = 0; i < planks.size(); ++i) {
+		awake += planks[i]->active() ? 1 : 0;
+		const auto d = vec3_cast<double>(planks[i]->get_position()) - vec3_cast<double>(start[i]);
+		drift = std::fmax(drift, std::sqrt(d.x * d.x + d.y * d.y));
+		const auto q = planks[i]->get_orientation_quat();
+		const double qx = scalar_cast<double>(q.x), qy = scalar_cast<double>(q.y);
+		tilt = std::fmax(tilt, std::acos(std::fmin(1.0, 1 - 2 * (qx * qx + qy * qy))) * 57.29578);
+	}
+	printf("%d awake after 8 s, most KE %.3f J, drift %.3f m, tilt %.2f deg ", awake, most, drift, tilt);
+	assert(awake == 0);
+	// The planks start a millimetre apart, so settling frees about 2.7 J at most.
+	assert(most < 5);       // was over 3,000 J
+	assert(drift < 0.05);   // was metres: the tower fell
+	assert(tilt < 3);
+	printf("OK\n");
+}
+
 // A sweep_slide sphere or capsule touching a neighbour must be free to slide along it
 // (blocked only by motion INTO the contact, as trace_aa_box already does), and an
 // overlapping capsule pair must report its depth so the push-out can separate it.
@@ -3254,6 +3327,7 @@ int main() {
 	test_pile_comes_to_rest<float>("float");
 	test_tower_tips_off_one_plank<float>("float", false);
 	test_tower_tips_off_one_plank<float>("float", true);
+	test_tower_stands_in_sweep_slide<float>("float");
 	test_touching_rounded_slides<float>("float");
 	for (int kind = 0; kind < 3; ++kind)
 		test_crowd_stays_out_of_walls<float>("float", kind, 0.0005f);
@@ -3351,6 +3425,7 @@ int main() {
 	test_pile_comes_to_rest<fixed16>("fixed16");
 	test_tower_tips_off_one_plank<fixed16>("fixed16", false);
 	test_tower_tips_off_one_plank<fixed16>("fixed16", true);
+	test_tower_stands_in_sweep_slide<fixed16>("fixed16");
 	test_touching_rounded_slides<fixed16>("fixed16");
 	// fixed16's default epsilon is 1/4096 (~0.24 mm) and its sphere crowd still settles
 	// up to ~1.8 mm into the walls. The limit is ~12 epsilons, against 27.8 mm on main.
